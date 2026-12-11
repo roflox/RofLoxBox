@@ -77,13 +77,21 @@ impl RofLoxBoxApp {
             return;
         }
         let (text, error) = (latest.text.clone(), latest.error);
+        let can_undo = self.auto_cue_undo.is_some() && text.starts_with("Auto cues: ");
         let mut open_log = false;
         let mut dismiss = false;
+        let mut undo = false;
         egui::TopBottomPanel::bottom("status").resizable(false).show(ctx, |ui| {
             // × on the right; the message fills the rest of the line, from the left.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 dismiss =
                     ui.small_button("×").on_hover_text("Hide until the next message").clicked();
+                if can_undo {
+                    undo = ui
+                        .button("Undo")
+                        .on_hover_text("Put back the cues these tracks had before")
+                        .clicked();
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let color = if error { WARN } else { ui.visuals().text_color() };
                     let first = text.lines().next().unwrap_or_default();
@@ -105,6 +113,9 @@ impl RofLoxBoxApp {
         });
         if open_log {
             self.status_bar.log_open = true;
+        }
+        if undo {
+            self.undo_auto_cues();
         }
         if dismiss {
             self.status_bar.dismissed = true;

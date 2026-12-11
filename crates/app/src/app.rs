@@ -232,6 +232,9 @@ pub struct RofLoxBoxApp {
     /// Sections and cues being moved by hand on a scrolling waveform.
     waveform_handles: waveform_handles::WaveformHandles,
     status: Option<String>,
+    /// The cues tracks had before the last Set auto cues / Re-cue by rules,
+    /// for its Undo.
+    auto_cue_undo: Option<Vec<(u32, Vec<rofloxbox_library::Cue>)>>,
     screenshot: Option<Screenshot>,
     /// Test aid: the window asks to close at this time.
     close_at: Option<Instant>,
@@ -389,6 +392,7 @@ impl RofLoxBoxApp {
             pad_held: [[None; HOT_CUES]; DECKS],
             seconds_visible: keyboard::DEFAULT_SECONDS_VISIBLE,
             status: None,
+            auto_cue_undo: None,
             close_at: std::env::var("ROFLOXBOX_CLOSE_AFTER")
                 .ok()
                 .and_then(|s| s.parse().ok())

@@ -11,6 +11,7 @@ pub const VERSION: &str = env!("ROFLOXBOX_VERSION");
 mod analyze;
 mod app;
 mod artwork;
+mod auto_cues;
 mod browser;
 mod config;
 mod convert;

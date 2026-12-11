@@ -78,6 +78,16 @@ the first start, sections and queuing, stems, EDIT and controllers.
   **Preferences → Analysis → Sections** chooses between RofLoxBox's
   sections and the ones already in the analysis files; sections you set by
   hand always win.
+- **Auto cues** (Preferences → Analysis): rules that set hot cues and memory
+  cues from a track's sections as they are found, e.g. "hot cue B at the
+  1st build-up", "hot cue D 16 bars before the 1st drop", "memory cues on
+  every drop and every 16 bars around it". Off until you turn it on; then
+  they're set on new tracks that aren't cued yet (only empty pads). Right-click tracks → **Set auto cues** for tracks
+  you already have, or **Re-cue by rules** to replace what the rules set
+  before (hot cues, memory cues or both; other pads stay). **Undo** puts
+  them back; the collection's **…** menu backs up and restores every cue.
+  **Suggest auto cue rules** (the **…** menu, or right-click a playlist)
+  offers rules learned from how your tracks are already cued.
 
 ### Mixer and effects
 

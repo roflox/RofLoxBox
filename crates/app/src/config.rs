@@ -325,6 +325,8 @@ pub struct Preferences {
     /// Auto Cue per deck: the cue goes to the first sound louder than the level.
     pub auto_cue: [bool; 4],
     pub auto_cue_level_db: f32,
+    /// Hot cues and memory cues set from tracks' sections by rules.
+    pub auto_cues: crate::auto_cues::AutoCues,
     /// Vinyl Speed Adjust, seconds: starting up, and stopping (brake).
     pub vinyl_start: f32,
     pub vinyl_brake: f32,
@@ -423,6 +425,7 @@ impl Default for Preferences {
             instant_doubles: false,
             auto_cue: [false; 4],
             auto_cue_level_db: -60.0,
+            auto_cues: Default::default(),
             vinyl_start: 0.0,
             vinyl_brake: 0.0,
             scratch_sensitivity: 1.0,

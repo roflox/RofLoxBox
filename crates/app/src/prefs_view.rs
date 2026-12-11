@@ -184,6 +184,21 @@ pub fn analysis_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
             help(ui, "Only for tracks missing them; edited ones are kept.");
         });
     });
+    section(ui, "Auto cues", "Hot cues and memory cues set from a track's sections.", |ui| {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut p.auto_cues.enabled, "Set them on new tracks as their sections are found");
+            help(
+                ui,
+                "Only tracks added to the library while this is on, and only if they aren't \
+                 cued yet (no memory cues, nothing on the rules' pads). Tracks you already have \
+                 are never changed by themselves: right-click them > Set auto cues, or Re-cue by \
+                 rules. Sections aren't always right, so check the cues. Rules for the same \
+                 pad: the first that finds its section wins. To start from how your tracks \
+                 are cued already: the collection's … menu > Suggest auto cue rules from my cues.",
+            );
+        });
+        auto_cue_rules(ui, &mut p.auto_cues.rules);
+    });
     ui.add_space(8.0);
     if ui.button("Reset to defaults").clicked() {
         let defaults = Preferences::default();
@@ -423,6 +438,243 @@ pub fn mixer_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
 
 /// The tempo ranges to step through: common ones to tick, others to add;
 /// the last one left cannot be taken away.
+/// The auto cue rules, one a row: "Hot cue D | 16 bars before | the 1st |
+/// Drop".
+fn auto_cue_rules(ui: &mut Ui, rules: &mut Vec<crate::auto_cues::Rule>) {
+    use crate::auto_cues::{Rule, Target, Which};
+    /// Where on the section: at its start, or bars before or after.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Place {
+        At,
+        Before,
+        After,
+        End,
+        BeforeEnd,
+        AfterEnd,
+    }
+    let mut delete = None;
+    let mut swap = None;
+    egui::Grid::new("auto cue rules").num_columns(6).striped(true).spacing([6.0, 4.0]).show(
+        ui,
+        |ui| {
+            let count = rules.len();
+            for (i, rule) in rules.iter_mut().enumerate() {
+                egui::ComboBox::from_id_salt(("auto cue target", i))
+                    .selected_text(rule.target.label())
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for n in 0..crate::deck::HOT_CUES as u8 {
+                            ui.selectable_value(
+                                &mut rule.target,
+                                Target::Hot(n),
+                                Target::Hot(n).label(),
+                            );
+                        }
+                        ui.selectable_value(
+                            &mut rule.target,
+                            Target::Memory,
+                            Target::Memory.label(),
+                        );
+                    });
+                if rule.target != Target::Memory
+                    && matches!(rule.which, Which::Every | Which::EveryBars(_))
+                {
+                    rule.which = Which::Nth(1);
+                }
+                ui.horizontal(|ui| {
+                    let mut place = match (rule.from_end, rule.bars.signum()) {
+                        (false, 0) => Place::At,
+                        (false, -1) => Place::Before,
+                        (false, _) => Place::After,
+                        (true, 0) => Place::End,
+                        (true, -1) => Place::BeforeEnd,
+                        (true, _) => Place::AfterEnd,
+                    };
+                    let mut bars = rule.bars.unsigned_abs().max(1);
+                    if !matches!(place, Place::At | Place::End) {
+                        ui.add(egui::DragValue::new(&mut bars).range(1..=256).suffix(" bars"));
+                    }
+                    let text = |p: Place| match p {
+                        Place::At => "at the start of",
+                        Place::Before => "before",
+                        Place::After => "after",
+                        Place::End => "at the end of",
+                        Place::BeforeEnd => "before the end of",
+                        Place::AfterEnd => "after the end of",
+                    };
+                    egui::ComboBox::from_id_salt(("auto cue place", i))
+                        .selected_text(text(place))
+                        .width(130.0)
+                        .show_ui(ui, |ui| {
+                            for p in [
+                                Place::At,
+                                Place::End,
+                                Place::Before,
+                                Place::After,
+                                Place::BeforeEnd,
+                                Place::AfterEnd,
+                            ] {
+                                ui.selectable_value(&mut place, p, text(p));
+                            }
+                        });
+                    let bars = bars.min(256) as i32;
+                    rule.bars = match place {
+                        Place::At | Place::End => 0,
+                        Place::Before | Place::BeforeEnd => -bars,
+                        Place::After | Place::AfterEnd => bars,
+                    };
+                    rule.from_end = matches!(place, Place::End | Place::BeforeEnd | Place::AfterEnd);
+                });
+                egui::ComboBox::from_id_salt(("auto cue which", i))
+                    .selected_text(match rule.which {
+                        Which::Every | Which::EveryBars(_) => rule.which.label(),
+                        _ => format!("the {}", rule.which.label()),
+                    })
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for n in 1..=8 {
+                            ui.selectable_value(
+                                &mut rule.which,
+                                Which::Nth(n),
+                                format!("the {}", Which::Nth(n).label()),
+                            );
+                        }
+                        ui.selectable_value(&mut rule.which, Which::Last, "the last");
+                        if rule.target == Target::Memory {
+                            ui.selectable_value(&mut rule.which, Which::Every, "every");
+                            for n in [8, 16, 32] {
+                                ui.selectable_value(
+                                    &mut rule.which,
+                                    Which::EveryBars(n),
+                                    Which::EveryBars(n).label(),
+                                )
+                                .on_hover_text(
+                                    "Phrases: at each section's start, then every so many bars \
+                                     inside it",
+                                );
+                            }
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt(("auto cue section", i))
+                        .selected_text(&rule.section)
+                        .width(100.0)
+                        .show_ui(ui, |ui| {
+                            let any = crate::auto_cues::ANY_SECTION.to_string();
+                            ui.selectable_value(&mut rule.section, any.clone(), any);
+                            for kind in crate::sections::CHOICES {
+                                let name = kind.name();
+                                ui.selectable_value(&mut rule.section, name.clone(), name);
+                            }
+                        });
+                    // Memory cues: repeated every so many bars around it.
+                    if rule.target == Target::Memory {
+                        let text = |r: Option<u16>| match r {
+                            None => "once".to_string(),
+                            Some(n) => format!("+ every {n} bars around it"),
+                        };
+                        egui::ComboBox::from_id_salt(("auto cue repeat", i))
+                            .selected_text(text(rule.repeat))
+                            .width(170.0)
+                            .show_ui(ui, |ui| {
+                                for r in [None, Some(8), Some(16), Some(32)] {
+                                    ui.selectable_value(&mut rule.repeat, r, text(r));
+                                }
+                            })
+                            .response
+                            .on_hover_text(
+                                "Lines the memory cues up with this point: every so many bars \
+                                 before and after it, over the whole track",
+                            );
+                        if let Some(repeat) = rule.repeat {
+                            let section = rule.section.to_lowercase();
+                            let text = |r: Option<u16>| match r {
+                                None => format!("every {repeat} bars inside the {section} too"),
+                                Some(0) => format!("nothing inside the {section}"),
+                                Some(n) => format!("every {n} bars inside the {section}"),
+                            };
+                            egui::ComboBox::from_id_salt(("auto cue inside", i))
+                                .selected_text(text(rule.inside))
+                                .width(210.0)
+                                .show_ui(ui, |ui| {
+                                    for r in [None, Some(32), Some(64), Some(0)] {
+                                        ui.selectable_value(&mut rule.inside, r, text(r));
+                                    }
+                                })
+                                .response
+                                .on_hover_text(
+                                    "Fewer inside it saves memory cues for the rest of the \
+                                     track; its end always gets one",
+                                );
+                        }
+                    } else {
+                        rule.repeat = None;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(i > 0, egui::Button::new("⏶").small())
+                        .on_hover_text("Move up")
+                        .clicked()
+                    {
+                        swap = Some(i - 1);
+                    }
+                    if ui
+                        .add_enabled(i + 1 < count, egui::Button::new("⏷").small())
+                        .on_hover_text("Move down")
+                        .clicked()
+                    {
+                        swap = Some(i);
+                    }
+                });
+                if ui.small_button("Delete").clicked() {
+                    delete = Some(i);
+                }
+                ui.end_row();
+            }
+        },
+    );
+    if let Some(i) = swap {
+        rules.swap(i, i + 1);
+    }
+    if let Some(i) = delete {
+        rules.remove(i);
+    }
+    if rules.is_empty() {
+        ui.label(RichText::new("No rules yet").weak());
+    }
+    ui.horizontal(|ui| {
+        if ui.button("Add rule").clicked() {
+            // The next empty pad, else a memory cue.
+            let used: Vec<Target> = rules.iter().map(|r| r.target).collect();
+            let target = (0..crate::deck::HOT_CUES as u8)
+                .map(Target::Hot)
+                .find(|t| !used.contains(t))
+                .unwrap_or(Target::Memory);
+            rules.push(Rule {
+                target,
+                section: "Drop".into(),
+                which: Which::Nth(1),
+                bars: 0,
+                from_end: false,
+                repeat: None,
+                inside: None,
+            });
+        }
+        if ui
+            .button("Example rules")
+            .on_hover_text(
+                "B, C 16 bars before the 1st and 2nd drop, D on the 1st drop; memory cues on \
+                 every drop, every 16 bars around it (32 inside), and 16 bars before the \
+                 last drop ends (replaces the rules here)",
+            )
+            .clicked()
+        {
+            *rules = crate::auto_cues::example_rules();
+        }
+    });
+}
+
 fn tempo_ranges(ui: &mut Ui, ranges: &mut Vec<TempoRange>) {
     let last = ranges.len() == 1;
     let mut delete = None;

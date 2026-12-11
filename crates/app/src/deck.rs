@@ -514,6 +514,9 @@ pub struct Deck {
     pub grid_edited: bool,
     /// The sections were changed by hand (to save).
     pub sections_changed: bool,
+    /// Sections were worked out for the loaded track (on load or after its
+    /// grid was found): the collection keeps them and auto cues may follow.
+    pub sections_found: bool,
     /// Sections and hot cues queued to play next, in order: each starts
     /// when the section playing ends.
     pub section_queue: Vec<Queued>,
@@ -611,6 +614,7 @@ impl Deck {
             edited: false,
             grid_edited: false,
             sections_changed: false,
+            sections_found: false,
             section_queue: Vec::new(),
             sent_jump: None,
             jumps_seen: 0,
@@ -801,6 +805,17 @@ impl Deck {
         }
     }
 
+    /// Takes up the collection's hot cues and memory cues of `stored` when
+    /// it is the track loaded (auto cues were added to it); loops stay.
+    pub fn take_cues(&mut self, stored: &rofloxbox_library::Track) {
+        let Some(track) = self.track.as_mut().filter(|t| t.from_collection && t.id == stored.id)
+        else {
+            return;
+        };
+        let known = Known::from_track(stored);
+        (track.hot_cues, track.memory_cues) = (known.hot_cues, known.memory_cues);
+    }
+
     /// Works out the loaded track's sections in the background (it got a
     /// grid after loading), unless it has some or they were set by hand.
     pub fn analyse_sections(&mut self) {
@@ -927,6 +942,7 @@ impl Deck {
                     {
                         self.analysing = detect_missing(&track, audio.clone());
                     }
+                    self.sections_found = !track.analysed_sections.is_empty();
                     self.track = Some(track);
                     // The engine forgot its queued jump with the old track.
                     (self.section_queue, self.sent_jump) = (Vec::new(), None);
@@ -962,6 +978,7 @@ impl Deck {
                 {
                     track.analysed_sections = sections.clone();
                     (track.sections, track.phrase_ticks) = (sections, ticks);
+                    self.sections_found = true;
                 }
                 if let Some(key) = found.key.filter(|_| track.key.is_none()) {
                     track.key = Some(key.camelot());

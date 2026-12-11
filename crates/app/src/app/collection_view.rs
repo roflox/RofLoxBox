@@ -80,6 +80,13 @@ pub struct CollectionView {
     /// once no other analysis runs; looked for once a session.
     sections_waiting: Vec<u32>,
     sections_looked_for: bool,
+    /// Tracks added to the collection this session: the only ones auto cue
+    /// rules run on by themselves (not the once-a-session sections pass).
+    auto_cue_new: std::collections::HashSet<u32>,
+    /// Suggest auto cue rules: worked out in the background, then shown
+    /// with a tick each.
+    suggesting: Option<std::sync::mpsc::Receiver<Vec<crate::auto_cues::Suggestion>>>,
+    suggested: Option<Vec<(bool, crate::auto_cues::Suggestion)>>,
     /// How many tracks that pass started with (for its progress).
     sections_total: usize,
     /// Files dropped on a playlist that go into it once the scan reading
@@ -228,6 +235,7 @@ impl RofLoxBoxApp {
     fn analyze_added(&mut self) {
         let added = std::mem::take(&mut self.collection.newly_added);
         let view = &mut self.collection_view;
+        view.auto_cue_new.extend(added.iter().copied());
         for id in added {
             let lacking = self.collection.track(id).is_some_and(|t| {
                 (t.tempo.is_empty() || t.key.is_none()) && t.path.is_file()
@@ -320,6 +328,8 @@ impl RofLoxBoxApp {
         let total = analysis.total;
         // One line per track in the log, after the track's changes.
         let mut lines: Vec<(String, bool)> = Vec::new();
+        // Tracks that got auto cues.
+        let mut cued = Vec::new();
         while let Ok(r) = analysis.results.try_recv() {
             analysis.received += 1;
             let done = analysis.received;
@@ -343,10 +353,38 @@ impl RofLoxBoxApp {
             // files too).
             if let Some(sections) = &r.sections {
                 let marks = crate::sections::to_marks(sections);
+                let prefs = &self.config.prefs;
+                // By themselves only on tracks new this session.
+                let new = self.collection_view.auto_cue_new.contains(&r.id);
+                let rules =
+                    (prefs.auto_cues.enabled && new).then(|| prefs.auto_cues.rules.clone());
+                let limit = prefs.memory_points_limit;
+                let mut added = 0;
                 self.collection.update_track(r.id, |t| {
                     t.analysed_sections = marks;
                     t.analysed_version = crate::sections::ANALYSIS_VERSION;
+                    // Auto cues, on the grid the sections were found on, if
+                    // the track isn't cued yet.
+                    if let Some(rules) = rules.as_ref().filter(|r| crate::auto_cues::uncued(r, t)) {
+                        let span = t.duration.max(1.0) + 1.0;
+                        let beats = match r.grid {
+                            Some(g) if r.overwrite || t.tempo.is_empty() => {
+                                crate::deck::straight_beats(
+                                    g.first_beat,
+                                    u16::from(g.first_number),
+                                    g.bpm,
+                                    span,
+                                )
+                            }
+                            _ => t.beats(span),
+                        };
+                        added = crate::auto_cues::apply(rules, t, &beats, limit);
+                    }
                 });
+                if added > 0 {
+                    cued.push(r.id);
+                    lines.push((format!("{progress} — {added} auto cue(s) set"), false));
+                }
             }
             // Only sections asked for: nothing to tell.
             if !r.detect {
@@ -398,6 +436,9 @@ impl RofLoxBoxApp {
             }
         }
         let finished = analysis.is_finished();
+        for id in cued {
+            self.auto_cues_added(id);
+        }
         for (line, error) in lines {
             self.log(line, error);
         }
@@ -421,6 +462,244 @@ impl RofLoxBoxApp {
             self.collection_view.analysis = None;
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    /// Sets auto cues on tracks `ids` from their sections, by the rules in
+    /// Preferences (whether or not they run by themselves); `recue`: what
+    /// those rules set before is replaced, not only empty pads filled.
+    fn set_auto_cues(&mut self, ids: &[u32], recue: Option<crate::auto_cues::Only>) {
+        // A backup of every track's cues first, if more than one changes.
+        if ids.len() > 1
+            && let Err(e) = self.back_up_cues()
+        {
+            self.status = Some(format!("Auto cues: not set, the cue backup failed: {e}"));
+            return;
+        }
+        let all = &self.config.prefs.auto_cues.rules;
+        let rules = recue.map_or_else(|| all.clone(), |only| only.rules(all));
+        let limit = self.config.prefs.memory_points_limit;
+        let hand_set = self.config.prefs.auto_cues.recue_hand_set;
+        let (mut cues, mut tracks, mut without) = (0, 0, 0);
+        let mut before = Vec::new();
+        for &id in ids {
+            let mut added = 0;
+            let mut sectioned = false;
+            self.collection.update_track(id, |t| {
+                sectioned = !crate::auto_cues::track_sections(t).is_empty();
+                if !sectioned {
+                    return;
+                }
+                before.push((id, t.cues.clone()));
+                if recue.is_some() {
+                    crate::auto_cues::clear_for_recue(&rules, t, hand_set);
+                }
+                let beats = t.beats(t.duration.max(1.0) + 1.0);
+                added = crate::auto_cues::apply(&rules, t, &beats, limit);
+            });
+            if !sectioned {
+                without += 1;
+            } else if added > 0 || recue.is_some() {
+                self.auto_cues_added(id);
+                (cues, tracks) = (cues + added, tracks + 1);
+            }
+        }
+        let skipped = if without > 0 {
+            format!(" ({without} without sections yet: load or analyze them first)")
+        } else {
+            String::new()
+        };
+        let full = if cues == 0 && recue.is_none() && without < ids.len() {
+            " (their pads are taken: Re-cue by rules replaces what the rules set)"
+        } else {
+            ""
+        };
+        self.status =
+            Some(format!("Auto cues: {cues} set on {tracks} track(s){skipped}{full}"));
+        self.auto_cue_undo = (tracks > 0).then_some(before);
+    }
+
+    /// Puts back the cues tracks had before the last Set auto cues or
+    /// Re-cue by rules.
+    /// Saves every track's cues to a backup file (newest kept: 20).
+    pub(super) fn back_up_cues(&mut self) -> Result<std::path::PathBuf, String> {
+        let dir = rofloxbox_library::data_dir().join("cue-backups");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let now = chrono::Local::now();
+        let backup = crate::auto_cues::CueBackup::of(
+            &self.collection.tracks,
+            now.format("%Y-%m-%d %H:%M").to_string(),
+        );
+        let path = dir.join(format!("cues {}.json", now.format("%Y-%m-%d %H.%M.%S")));
+        let json = serde_json::to_string(&backup).map_err(|e| e.to_string())?;
+        std::fs::write(&path, json).map_err(|e| e.to_string())?;
+        let mut old: Vec<_> = std::fs::read_dir(&dir)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        old.retain(|p| p.extension().is_some_and(|x| x == "json"));
+        old.sort();
+        for gone in old.iter().take(old.len().saturating_sub(20)) {
+            let _ = std::fs::remove_file(gone);
+        }
+        Ok(path)
+    }
+
+    /// Puts back the cues of a backup file on the tracks it has (Undo
+    /// takes them back).
+    fn restore_cues(&mut self, path: &std::path::Path) {
+        let read = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| {
+                serde_json::from_str::<crate::auto_cues::CueBackup>(&s).map_err(|e| e.to_string())
+            });
+        let backup = match read {
+            Ok(b) => b,
+            Err(e) => {
+                self.status = Some(format!("Couldn't read that cue backup: {e}"));
+                return;
+            }
+        };
+        let mut before = Vec::new();
+        let ids: Vec<u32> = self.collection.tracks.iter().map(|t| t.id).collect();
+        for id in ids {
+            let Some(track) = self.collection.track(id) else { continue };
+            let Some(cues) = backup.cues_for(&track.path).filter(|c| **c != track.cues) else {
+                continue;
+            };
+            let cues = cues.clone();
+            before.push((id, track.cues.clone()));
+            self.collection.update_track(id, |t| t.cues = cues);
+            self.auto_cues_added(id);
+        }
+        self.status = Some(format!(
+            "Auto cues: cues restored from the backup of {} on {} track(s)",
+            backup.made,
+            before.len()
+        ));
+        self.auto_cue_undo = (!before.is_empty()).then_some(before);
+    }
+
+    /// Works out auto cue rules from how the tracks (all, or one
+    /// playlist's) are cued by hand, in the background (a second or two for
+    /// thousands of tracks).
+    fn suggest_rules(&mut self, playlist: Option<u32>) {
+        if self.collection_view.suggesting.is_some() {
+            return;
+        }
+        let only: Option<std::collections::HashSet<u32>> = playlist
+            .and_then(|id| self.collection.node(id))
+            .map(|n| n.tracks.iter().copied().collect());
+        let tracks: Vec<_> = self
+            .collection
+            .tracks
+            .iter()
+            .filter(|t| only.as_ref().is_none_or(|ids| ids.contains(&t.id)))
+            .map(|t| (t.clone(), t.beats(t.duration.max(1.0) + 1.0)))
+            .collect();
+        let limit = self.config.prefs.memory_points_limit;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::auto_cues::suggest(&tracks, limit));
+        });
+        self.collection_view.suggesting = Some(rx);
+        self.status = Some("Looking at how your tracks are cued…".into());
+    }
+
+    /// The suggested rules, once worked out: tick the ones to use.
+    fn suggested_rules_window(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        if let Some(rx) = &self.collection_view.suggesting {
+            match rx.try_recv() {
+                Ok(list) => {
+                    self.collection_view.suggested = Some(list.into_iter().map(|s| (true, s)).collect());
+                    self.collection_view.suggesting = None;
+                    self.status = Some("Auto cue rules suggested from your cues".into());
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => self.collection_view.suggesting = None,
+            }
+        }
+        let Some(list) = self.collection_view.suggested.as_mut() else { return };
+        let (mut use_them, mut close) = (false, false);
+        let words = |rules: &[crate::auto_cues::Rule]| {
+            rules.iter().map(crate::auto_cues::describe).collect::<Vec<_>>().join("  +  ")
+        };
+        egui::Window::new("Suggested auto cue rules")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                if list.is_empty() {
+                    ui.label(
+                        "No rule fits enough of your cues (a quarter of a pad's cues at least). \
+                         Set rules in Preferences > Analysis > Auto cues.",
+                    );
+                } else {
+                    ui.label(
+                        "From how your tracks are cued by hand (auto cues left out). Tick the \
+                         ones to use: they replace the rules in Preferences > Analysis > Auto \
+                         cues. Sections aren't always right, so no rule fits every track.",
+                    );
+                    ui.add_space(6.0);
+                }
+                for (tick, s) in list.iter_mut() {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(tick, words(&s.rules));
+                        ui.weak(format!("fits {} of {} ({}%)", s.fits, s.of, 100 * s.fits / s.of.max(1)));
+                    });
+                    let mut swap = false;
+                    if let Some((other, fits)) = &s.runner_up {
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            ui.weak(format!("or: {} ({fits})", words(other)));
+                            swap = ui.small_button("Use this wording").clicked();
+                        });
+                    }
+                    if swap && let Some((rules, fits)) = s.runner_up.take() {
+                        let old = (std::mem::replace(&mut s.rules, rules), std::mem::replace(&mut s.fits, fits));
+                        s.runner_up = Some(old);
+                    }
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let any = list.iter().any(|(tick, _)| *tick);
+                    use_them = ui.add_enabled(any, egui::Button::new("Use the ticked rules")).clicked();
+                    close = ui.button("Close").clicked();
+                });
+            });
+        if use_them {
+            let rules: Vec<_> =
+                list.iter().filter(|(tick, _)| *tick).flat_map(|(_, s)| s.rules.clone()).collect();
+            self.status = Some(format!(
+                "Auto cue rules: {} set from your cues (Preferences > Analysis > Auto cues)",
+                rules.len()
+            ));
+            self.config.prefs.auto_cues.rules = rules;
+            self.config.save();
+        }
+        if use_them || close {
+            self.collection_view.suggested = None;
+        }
+    }
+
+    pub(super) fn undo_auto_cues(&mut self) {
+        let Some(before) = self.auto_cue_undo.take() else { return };
+        for (id, cues) in &before {
+            self.collection.update_track(*id, |t| t.cues = cues.clone());
+            self.auto_cues_added(*id);
+        }
+        self.status = Some(format!("Auto cues undone on {} track(s)", before.len()));
+    }
+
+    /// A deck holding track `id` takes up the cues auto cues just changed
+    /// in the collection (so saving the deck doesn't drop them).
+    fn auto_cues_added(&mut self, id: u32) {
+        let Some(stored) = self.collection.track(id) else { return };
+        for deck in &mut self.decks {
+            deck.take_cues(stored);
         }
     }
 
@@ -1125,6 +1404,7 @@ impl RofLoxBoxApp {
     /// Merges a finished scan or import and saves. Call every frame.
     pub(super) fn poll_collection(&mut self, ctx: &egui::Context) {
         self.poll_analysis(ctx);
+        self.suggested_rules_window(ctx);
         self.analyze_added();
         self.poll_library_made();
         self.watch_rekordbox(ctx);
@@ -1319,6 +1599,47 @@ impl RofLoxBoxApp {
             {
                 self.import_xml(file);
             }
+        }
+        ui.separator();
+        if ui
+            .button("Back up all cues")
+            .on_hover_text(
+                "Saves every track's hot cues, memory cues and loops to a file (the newest 20 \
+                 are kept; one is also made before Set auto cues or Re-cue on several tracks)",
+            )
+            .clicked()
+        {
+            ui.close();
+            self.status = Some(match self.back_up_cues() {
+                Ok(path) => format!("Cues backed up: {}", path.display()),
+                Err(e) => format!("Couldn't back up the cues: {e}"),
+            });
+        }
+        if ui
+            .button("Restore cues from a backup…")
+            .on_hover_text("Puts back every track's cues as they were in a backup (Undo takes them back)")
+            .clicked()
+        {
+            ui.close();
+            if let Some(file) = rfd::FileDialog::new()
+                .set_title("Choose a cue backup")
+                .set_directory(rofloxbox_library::data_dir().join("cue-backups"))
+                .add_filter("Cue backup", &["json"])
+                .pick_file()
+            {
+                self.restore_cues(&file);
+            }
+        }
+        if ui
+            .button("Suggest auto cue rules from my cues")
+            .on_hover_text(
+                "Looks at how your tracks are cued by hand and offers auto cue rules that fit \
+                 most of them",
+            )
+            .clicked()
+        {
+            ui.close();
+            self.suggest_rules(None);
         }
         // Serato's libraries found here (the Music folder's, each drive's),
         // or one picked.
@@ -1883,6 +2204,40 @@ impl RofLoxBoxApp {
                 let gain = loaded.gain_db;
                 self.collection.update_track(loaded.id, |t| t.gain_db = Some(gain));
             }
+            // Sections worked out on the deck: the collection keeps them
+            // when it has none yet, and then the auto cue rules run (once:
+            // cues deleted afterwards stay deleted).
+            if std::mem::take(&mut deck.sections_found)
+                && let Some(loaded) = deck.track.as_ref().filter(|t| t.from_collection)
+            {
+                let marks = crate::sections::to_marks(&loaded.analysed_sections);
+                let beats = loaded.beats.clone();
+                let prefs = &self.config.prefs;
+                let new = self.collection_view.auto_cue_new.contains(&loaded.id);
+                let rules =
+                    (prefs.auto_cues.enabled && new).then(|| prefs.auto_cues.rules.clone());
+                let limit = prefs.memory_points_limit;
+                let mut added = 0;
+                self.collection.update_track(loaded.id, |t| {
+                    let new = t.analysed_sections.is_empty()
+                        || t.analysed_version != crate::sections::ANALYSIS_VERSION;
+                    if !new {
+                        return;
+                    }
+                    t.analysed_sections = marks;
+                    t.analysed_version = crate::sections::ANALYSIS_VERSION;
+                    if let Some(rules) = rules.as_ref().filter(|r| crate::auto_cues::uncued(r, t)) {
+                        added = crate::auto_cues::apply(rules, t, &beats, limit);
+                    }
+                });
+                if added > 0
+                    && let Some(stored) = self.collection.track(loaded.id)
+                {
+                    let title = stored.title.clone();
+                    deck.take_cues(stored);
+                    self.status = Some(format!("Auto cues: {added} set on {title}"));
+                }
+            }
             // Sections set by hand (none: back to the analysis).
             if std::mem::take(&mut deck.sections_changed)
                 && let Some(loaded) = deck.track.as_ref().filter(|t| t.from_collection)
@@ -2208,6 +2563,17 @@ impl RofLoxBoxApp {
                                 .pick_folder();
                         }
                     });
+                    if ui
+                        .button("Suggest auto cue rules from this playlist")
+                        .on_hover_text(
+                            "Offers auto cue rules that fit how this playlist's tracks are cued \
+                             by hand",
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.suggest_rules(Some(id));
+                    }
                     ui.separator();
                 }
                 if kind == NodeKind::Folder {
@@ -2492,6 +2858,8 @@ impl RofLoxBoxApp {
             compatible_with: self.compatible_key(),
         };
         let mut actions: Vec<TrackAction> = Vec::new();
+        let mut hand_set = self.config.prefs.auto_cues.recue_hand_set;
+        let undo_tracks = self.auto_cue_undo.as_ref().map(Vec::len);
         let shown = egui::Frame::new()
             .stroke(stroke)
             .show(ui, |ui| {
@@ -2578,6 +2946,50 @@ impl RofLoxBoxApp {
                             .clicked()
                         {
                             actions.push(TrackAction::Analyze(ids.clone()));
+                            ui.close();
+                        }
+                        if ui
+                            .button(format!("Set auto cues{many}"))
+                            .on_hover_text(
+                                "Fill empty hot cue pads and add memory cues by your rules \
+                                 (Preferences > Analysis > Auto cues)",
+                            )
+                            .clicked()
+                        {
+                            actions.push(TrackAction::AutoCues(ids.clone(), None));
+                            ui.close();
+                        }
+                        ui.menu_button(format!("Re-cue by rules{many}"), |ui| {
+                            use crate::auto_cues::Only;
+                            ui.label(
+                                RichText::new("Replaces what the rules set; other pads stay")
+                                    .small()
+                                    .weak(),
+                            );
+                            ui.checkbox(&mut hand_set, "Also memory cues set by hand")
+                                .on_hover_text(
+                                    "For tracks cued before the rules: their memory cues go \
+                                     too and the rules set new ones. Memory loops stay.",
+                                );
+                            ui.separator();
+                            for (only, text) in [
+                                (Only::All, "Hot cues and memory cues"),
+                                (Only::Hot, "Hot cues only"),
+                                (Only::Memory, "Memory cues only"),
+                            ] {
+                                if ui.button(text).clicked() {
+                                    actions.push(TrackAction::AutoCues(ids.clone(), Some(only)));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        if let Some(n) = undo_tracks
+                            && ui
+                                .button(format!("Undo last auto cues ({n} track(s))"))
+                                .on_hover_text("Put back the cues those tracks had before")
+                                .clicked()
+                        {
+                            actions.push(TrackAction::UndoAutoCues);
                             ui.close();
                         }
                         if ui
@@ -2723,6 +3135,10 @@ impl RofLoxBoxApp {
                 None => {}
             }
         }
+        if hand_set != self.config.prefs.auto_cues.recue_hand_set {
+            self.config.prefs.auto_cues.recue_hand_set = hand_set;
+            self.config.save();
+        }
         for action in actions {
             match action {
                 TrackAction::Load(id, deck) => load = Some((id, deck)),
@@ -2739,6 +3155,8 @@ impl RofLoxBoxApp {
                     self.duplicate_entries(playlist, entries);
                 }
                 TrackAction::Analyze(ids) => self.analyze(ids, true),
+                TrackAction::AutoCues(ids, recue) => self.set_auto_cues(&ids, recue),
+                TrackAction::UndoAutoCues => self.undo_auto_cues(),
                 TrackAction::Convert(ids) => {
                     let replace = self.config.prefs.convert_replace.unwrap_or(false);
                     self.collection_view.converting = Some((ids, replace, false));
@@ -2782,6 +3200,11 @@ enum TrackAction {
     Forget(Vec<u32>),
     Edit(u32),
     Analyze(Vec<u32>),
+    /// Auto cues by the rules in Preferences; `Some`: re-cue (replace) what
+    /// these rules set.
+    AutoCues(Vec<u32>, Option<crate::auto_cues::Only>),
+    /// Puts back the cues from before the last auto cues.
+    UndoAutoCues,
     Convert(Vec<u32>),
     Make(Vec<u32>, crate::stems::Recipe),
     PrepareStems(Vec<u32>),
