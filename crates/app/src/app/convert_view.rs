@@ -2,6 +2,7 @@
 //! convert to and what becomes of the originals, the conversion's results
 //! taken into the collection, and its settings on the Library page.
 
+use crate::lang::{fill, tr};
 use std::path::PathBuf;
 
 use eframe::egui::{self, RichText, Ui};
@@ -33,7 +34,7 @@ impl RofLoxBoxApp {
             .filter_map(|&id| self.collection.track(id))
             .filter(|t| t.analysis.is_some())
             .count();
-        egui::Window::new(format!("Convert {} track(s)", ids.len()))
+        egui::Window::new(fill(tr("Convert {} track(s)"), &[&ids.len()]))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -41,45 +42,37 @@ impl RofLoxBoxApp {
                 ui.set_max_width(460.0);
                 format_choice(ui, &mut settings);
                 ui.add_space(6.0);
-                ui.label(RichText::new("The originals").strong());
+                ui.label(RichText::new(tr("The originals")).strong());
                 if asked {
                     ui.radio_value(
                         &mut replace,
                         false,
-                        "Keep them: the converted files are added as new tracks",
+                        tr("Keep them: the converted files are added as new tracks"),
                     );
-                    ui.radio_value(&mut replace, true, "Replace them in the collection")
-                        .on_hover_text(format!(
-                            "The converted file takes the track's place (cues, grid, playlists \
-                             and all); the original is moved to {}",
-                            originals.display()
-                        ));
-                    ui.checkbox(&mut remember, "Don't ask again");
+                    ui.radio_value(&mut replace, true, tr("Replace them in the collection"))
+                        .on_hover_text(fill(tr("The converted file takes the track's place (cues, grid, playlists \
+                             and all); the original is moved to {}"), &[&originals.display()]));
+                    ui.checkbox(&mut remember, tr("Don't ask again"));
                 } else {
                     let what = if replace {
-                        format!("replaced; moved to {}", originals.display())
+                        crate::lang::fill(tr("replaced; moved to {}"), &[&originals.display()])
                     } else {
-                        "kept; the converted files are added as new tracks".into()
+                        tr("kept; the converted files are added as new tracks").into()
                     };
-                    ui.label(format!("They're {what}."));
-                    ui.label(RichText::new("Change it in Preferences → Library.").small().weak());
+                    ui.label(fill(tr("They're {}."), &[&what]));
+                    ui.label(RichText::new(tr("Change it in Preferences → Library.")).small().weak());
                 }
                 if replace {
                     ui.label(
-                        RichText::new(format!(
-                            "Originals go to {} (RofLoxBox never adds them back).",
-                            originals.display()
-                        ))
+                        RichText::new(fill(tr("Originals go to {} (RofLoxBox never adds them back)."), &[&originals.display()]))
                         .small()
                         .weak(),
                     );
                     if in_rekordbox > 0 {
                         ui.label(
-                            RichText::new(format!(
-                                "{in_rekordbox} of them are in rekordbox: there they move to the \
+                            RichText::new(fill(tr("{} of them are in rekordbox: there they move to the \
                                  converted file with the next save into rekordbox (cues, grid \
-                                 and playlists stay)."
-                            ))
+                                 and playlists stay)."), &[&in_rekordbox]))
                             .small()
                             .weak(),
                         );
@@ -87,8 +80,8 @@ impl RofLoxBoxApp {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    go = ui.button(RichText::new("Convert").strong()).clicked();
-                    cancel = ui.button("Cancel").clicked()
+                    go = ui.button(RichText::new(tr("Convert")).strong()).clicked();
+                    cancel = ui.button(tr("Cancel")).clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Escape));
                 });
             });
@@ -110,7 +103,7 @@ impl RofLoxBoxApp {
             self.config.save();
         }
         if self.collection_view.conversion.is_some() {
-            self.status = Some("A conversion is running already".into());
+            self.status = Some(tr("A conversion is running already").into());
             return;
         }
         let tracks: Vec<(u32, PathBuf)> = ids
@@ -120,7 +113,7 @@ impl RofLoxBoxApp {
             .map(|t| (t.id, t.path.clone()))
             .collect();
         self.status =
-            Some(format!("Converting {} track(s) to {}…", tracks.len(), settings.label()));
+            Some(fill(tr("Converting {} track(s) to {}…"), &[&tracks.len(), &settings.label()]));
         self.collection_view.conversion =
             Some(Conversion::start(tracks, settings, replace));
     }
@@ -144,19 +137,17 @@ impl RofLoxBoxApp {
                 self.collection.track(converted.id).map_or_else(String::new, |t| t.title.clone());
             let line = match converted.result {
                 Err(err) => {
-                    self.log(format!("Convert {n}/{total}: {title} — {err}"), true);
+                    self.log(crate::lang::fill(tr("Convert {}/{}: {} — {}"), &[&n, &total, &title, &err]), true);
                     continue;
                 }
                 Ok((new, offset)) if replace => {
                     match self.replace_with(converted.id, &new, offset) {
                         Ok(moved) => {
                             let to = moved.display();
-                            format!("{title} — now {label}; the original is in {to}")
+                            crate::lang::fill(tr("{} — now {}; the original is in {}"), &[&title, &label, &to])
                         }
                         Err(err) => {
-                            let line = format!(
-                                "Convert {n}/{total}: {title} — converted, not replaced: {err:#}"
-                            );
+                            let line = crate::lang::fill(tr("Convert {}/{}: {} — converted, not replaced: {}"), &[&n, &total, &title, &format!("{:#}", err)]);
                             self.log(line, true);
                             continue;
                         }
@@ -164,16 +155,16 @@ impl RofLoxBoxApp {
                 }
                 Ok((new, offset)) => {
                     self.add_converted(converted.id, &new, offset);
-                    format!("{title} — {label} added: {}", new.display())
+                    crate::lang::fill(tr("{} — {} added: {}"), &[&title, &label, &new.display()])
                 }
             };
-            self.log(format!("Convert {n}/{total}: {line}"), false);
+            self.log(crate::lang::fill(tr("Convert {}/{}: {}"), &[&n, &total, &line]), false);
         }
         if finished {
             self.collection_view.conversion = None;
             let how = if stopped { " (stopped)" } else { "" };
             let message =
-                format!("Converted {done} of {total} track(s) to {label}{how} — see the Log");
+                crate::lang::fill(tr("Converted {} of {} track(s) to {}{} — see the Log"), &[&done, &total, &label, &how]);
             self.status = Some(message);
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -250,23 +241,23 @@ impl RofLoxBoxApp {
     pub(super) fn convert_prefs(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
         ui.add_space(10.0);
-        ui.label(RichText::new("Converting tracks").strong().size(15.0));
+        ui.label(RichText::new(tr("Converting tracks")).strong().size(15.0));
         ui.horizontal(|ui| {
-            ui.label("Replaced originals go to:");
+            ui.label(tr("Replaced originals go to:"));
             ui.label(RichText::new(self.originals_dir().display().to_string()).small());
-            if ui.small_button("Choose…").clicked()
+            if ui.small_button(tr("Choose…")).clicked()
                 && let Some(path) =
-                    rfd::FileDialog::new().set_title("Folder for replaced originals").pick_folder()
+                    rfd::FileDialog::new().set_title(tr("Folder for replaced originals")).pick_folder()
             {
                 self.config.prefs.originals_dir = Some(path);
                 changed = true;
             }
         });
         if let Some(replace) = self.config.prefs.convert_replace {
-            let what = if replace { "replaced" } else { "kept beside the converted files" };
+            let what = if replace { tr("replaced") } else { tr("kept beside the converted files") };
             ui.horizontal(|ui| {
-                ui.label(format!("Originals are {what}."));
-                if ui.button("Ask again").clicked() {
+                ui.label(fill(tr("Originals are {}."), &[&what]));
+                if ui.button(tr("Ask again")).clicked() {
                     self.config.prefs.convert_replace = None;
                     changed = true;
                 }
@@ -278,7 +269,7 @@ impl RofLoxBoxApp {
 
 /// Format, quality and sample rate.
 fn format_choice(ui: &mut Ui, settings: &mut Settings) {
-    ui.label(RichText::new("Convert to").strong());
+    ui.label(RichText::new(tr("Convert to")).strong());
     let kind = |f: Format| std::mem::discriminant(&f);
     ui.horizontal_wrapped(|ui| {
         for (format, name) in [
@@ -297,38 +288,38 @@ fn format_choice(ui: &mut Ui, settings: &mut Settings) {
     match &mut settings.format {
         Format::Mp3(kbps) | Format::Aac(kbps) => {
             ui.horizontal(|ui| {
-                ui.label("Bitrate");
+                ui.label(tr("Bitrate"));
                 for rate in [128, 192, 256, 320] {
-                    ui.selectable_value(kbps, rate, format!("{rate} kbit/s"));
+                    ui.selectable_value(kbps, rate, fill(tr("{} kbit/s"), &[&rate]));
                 }
             });
         }
         _ => {
             ui.horizontal(|ui| {
-                ui.label("Bit depth");
-                ui.selectable_value(&mut settings.bits, 16, "16-bit");
-                ui.selectable_value(&mut settings.bits, 24, "24-bit");
+                ui.label(tr("Bit depth"));
+                ui.selectable_value(&mut settings.bits, 16, tr("16-bit"));
+                ui.selectable_value(&mut settings.bits, 24, tr("24-bit"));
             });
         }
     }
     ui.horizontal(|ui| {
-        ui.label("Sample rate");
-        ui.selectable_value(&mut settings.sample_rate, None, "Keep");
-        ui.selectable_value(&mut settings.sample_rate, Some(44_100), "44.1 kHz");
-        ui.selectable_value(&mut settings.sample_rate, Some(48_000), "48 kHz");
+        ui.label(tr("Sample rate"));
+        ui.selectable_value(&mut settings.sample_rate, None, tr("Keep"));
+        ui.selectable_value(&mut settings.sample_rate, Some(44_100), tr("44.1 kHz"));
+        ui.selectable_value(&mut settings.sample_rate, Some(48_000), tr("48 kHz"));
     });
     let mp3 = matches!(settings.format, Format::Mp3(_) | Format::Aac(_));
     if mp3 && settings.sample_rate.is_none() {
         ui.label(
-            RichText::new("MP3 holds at most 48 kHz: higher rates become 44.1 or 48 kHz.")
+            RichText::new(tr("MP3 holds at most 48 kHz: higher rates become 44.1 or 48 kHz."))
                 .small()
                 .weak(),
         );
     }
     ui.label(
         RichText::new(
-            "For every CDJ: MP3 320, or AIFF/WAV 16-bit at 44.1 kHz. Many players can't play \
-             above 48 kHz or 24-bit, and older ones no FLAC.",
+            tr("For every CDJ: MP3 320, or AIFF/WAV 16-bit at 44.1 kHz. Many players can't play \
+             above 48 kHz or 24-bit, and older ones no FLAC."),
         )
         .small()
         .weak(),

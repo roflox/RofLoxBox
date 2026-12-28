@@ -1,6 +1,7 @@
 //! The browser for RofLoxBox's own collection: folders of playlists on the
 //! left, tracks on the right, adding music by folder, file or drag and drop.
 
+use crate::lang::{fill, msg, tr};
 use crate::tour::Tag as _;
 use std::path::PathBuf;
 
@@ -61,6 +62,8 @@ pub struct CollectionView {
     /// Changes being written into rekordbox's library, with the
     /// fingerprint of what is written and whether the save started itself.
     rekordbox_save: Option<(RekordboxSave, u64, bool)>,
+    /// How far that save is.
+    rekordbox_progress: std::sync::Arc<crate::rekordbox_save::Progress>,
     /// When changes go into rekordbox's library on their own.
     rekordbox_due: Option<std::time::Instant>,
     /// The fingerprint of what rekordbox's library has, as far as known.
@@ -125,6 +128,27 @@ impl RofLoxBoxApp {
                 })
         };
         match self.collection_view.node.and_then(|n| c.node(n)) {
+            // A folder: the tracks of every playlist in it (and in the
+            // folders in it), each once, in the order the sidebar shows.
+            Some(folder) if folder.kind == NodeKind::Folder => {
+                let inside = |mut parent: Option<u32>| loop {
+                    match parent {
+                        Some(p) if p == folder.id => return true,
+                        Some(p) => parent = c.node(p).and_then(|n| n.parent),
+                        None => return false,
+                    }
+                };
+                let mut seen = std::collections::HashSet::new();
+                c.tree()
+                    .into_iter()
+                    .filter(|(_, n)| n.kind == NodeKind::Playlist && inside(n.parent))
+                    .flat_map(|(_, n)| n.tracks.iter().copied())
+                    .filter(|id| seen.insert(*id))
+                    .filter(|id| matches(id))
+                    .enumerate()
+                    .map(|(i, id)| (id, i, false))
+                    .collect()
+            }
             Some(node) => node
                 .tracks
                 .iter()
@@ -219,7 +243,7 @@ impl RofLoxBoxApp {
             .filter(|t| t.tempo.is_empty() || t.key.is_none())
             .map(|t| t.id)
             .collect();
-        self.analyze(ids, false);
+        self.analyze(ids, crate::analyze::Parts::ALL, false);
     }
 
     /// Tracks new to the collection get their BPM, beat grid and key
@@ -238,7 +262,7 @@ impl RofLoxBoxApp {
         }
         if view.analysis.is_none() && !view.analysis_waiting.is_empty() {
             let ids = std::mem::take(&mut view.analysis_waiting);
-            self.analyze(ids, false);
+            self.analyze(ids, crate::analyze::Parts::ALL, false);
         }
         // Once a session: tracks with a grid but no sections (or ones found
         // by an older analysis) get theirs, quietly, when nothing else runs.
@@ -260,7 +284,7 @@ impl RofLoxBoxApp {
             // A few at a time: other analyses needn't wait for all of them.
             let take = view.sections_waiting.len().min(SECTIONS_BATCH);
             let ids: Vec<u32> = view.sections_waiting.drain(..take).collect();
-            let jobs = self.analysis_jobs(&ids, false, false);
+            let jobs = self.analysis_jobs(&ids, crate::analyze::Parts::SECTIONS, false);
             if !jobs.is_empty() {
                 self.collection_view.analysis =
                     Some((crate::analyze::Analysis::start(jobs, false), 0, 0));
@@ -268,13 +292,12 @@ impl RofLoxBoxApp {
         }
     }
 
-    /// The analysis jobs for tracks `ids` whose files are there: with their
-    /// grid (none when it is to be replaced); `detect`: BPM, grid and key
-    /// too.
+    /// The analysis jobs for tracks `ids` whose files are there, looking for
+    /// `parts`: with their grid (none when it is to be replaced).
     fn analysis_jobs(
         &self,
         ids: &[u32],
-        detect: bool,
+        parts: crate::analyze::Parts,
         overwrite: bool,
     ) -> Vec<crate::analyze::Job> {
         ids.iter()
@@ -283,31 +306,42 @@ impl RofLoxBoxApp {
             .map(|t| crate::analyze::Job {
                 id: t.id,
                 path: t.path.clone(),
-                beats: if overwrite { Vec::new() } else { t.beats(t.duration.max(1.0) + 1.0) },
-                detect,
+                beats: if overwrite && parts.grid {
+                    Vec::new()
+                } else {
+                    t.beats(t.duration.max(1.0) + 1.0)
+                },
+                parts,
             })
             .collect()
     }
 
-    /// Analyzes tracks (BPM, beat grid, key) in the background; `overwrite`
-    /// replaces what they have instead of only filling in what is missing.
-    fn analyze(&mut self, ids: Vec<u32>, overwrite: bool) {
+    /// Analyzes `parts` of tracks in the background; `overwrite` replaces
+    /// what they have instead of only filling in what is missing.
+    fn analyze(&mut self, ids: Vec<u32>, parts: crate::analyze::Parts, overwrite: bool) {
         if self.collection_view.analysis.is_some() {
-            self.status = Some("An analysis is already running".into());
+            self.status = Some(tr("An analysis is already running").into());
             return;
         }
-        let tracks = self.analysis_jobs(&ids, true, overwrite);
+        let tracks = self.analysis_jobs(&ids, parts, overwrite);
         if tracks.is_empty() {
-            self.status = Some("Nothing to analyze (or the files are missing)".into());
+            self.status = Some(tr("Nothing to analyze (or the files are missing)").into());
             return;
         }
-        let what = if overwrite { "again" } else { "where missing" };
-        self.status = Some(format!(
-            "Analyzing BPM, beat grid and key of {} track(s) {what}…",
-            tracks.len()
-        ));
+        let what = if overwrite { tr("again") } else { tr("where missing") };
+        self.status =
+            Some(fill(tr("Analyzing {} of {} track(s) {}…"), &[&parts.describe(), &tracks.len(), &what]));
         self.collection_view.analysis =
             Some((crate::analyze::Analysis::start(tracks, overwrite), 0, 0));
+    }
+
+    /// Decks holding track `id` work its sections out again.
+    fn reanalyse_deck_sections(&mut self, id: u32) {
+        for deck in &mut self.decks {
+            if deck.track.as_ref().is_some_and(|t| t.from_collection && t.id == id) {
+                deck.reanalyse_sections();
+            }
+        }
     }
 
     /// Stores finished analyses in the collection and on decks holding
@@ -320,16 +354,18 @@ impl RofLoxBoxApp {
         let total = analysis.total;
         // One line per track in the log, after the track's changes.
         let mut lines: Vec<(String, bool)> = Vec::new();
+        // Tracks whose sections decks work out again, once this is read.
+        let mut redo_sections = Vec::new();
         while let Ok(r) = analysis.results.try_recv() {
             analysis.received += 1;
             let done = analysis.received;
             let track = self.collection.track(r.id);
             let title = track.map_or_else(String::new, |t| t.title.clone());
-            let progress = format!("Analysis {done}/{total}: {title}");
+            let progress = crate::lang::fill(tr("Analysis {}/{}: {}"), &[&done, &total, &title]);
             if r.failed {
                 *failed += 1;
                 let path = track.map_or_else(String::new, |t| t.path.display().to_string());
-                lines.push((format!("{progress} — couldn't be read ({path})"), true));
+                lines.push((crate::lang::fill(tr("{} — couldn't be read ({})"), &[&progress, &path]), true));
                 continue;
             }
             let mut found_parts = Vec::new();
@@ -347,9 +383,24 @@ impl RofLoxBoxApp {
                     t.analysed_sections = marks;
                     t.analysed_version = crate::sections::ANALYSIS_VERSION;
                 });
+            } else if r.parts == crate::analyze::Parts::SECTIONS {
+                // None found on the grid it has: not looked for again at
+                // every start.
+                self.collection.update_track(r.id, |t| {
+                    if !t.tempo.is_empty() {
+                        t.analysed_version = crate::sections::ANALYSIS_VERSION;
+                    }
+                });
             }
-            // Only sections asked for: nothing to tell.
-            if !r.detect {
+            // Only sections: told when asked for, and decks holding the
+            // track show the new ones.
+            if !(r.parts.grid || r.parts.key) {
+                if r.overwrite {
+                    let n = r.sections.as_ref().map_or(0, Vec::len);
+                    lines.push((crate::lang::fill(tr("{} — {} section(s)"), &[&progress, &n]), false));
+                    *found += usize::from(n > 0);
+                    redo_sections.push(r.id);
+                }
                 continue;
             }
             let mut changed = false;
@@ -370,11 +421,11 @@ impl RofLoxBoxApp {
                 }
             });
             let found_text = if found_parts.is_empty() {
-                "nothing found".into()
+                tr("nothing found").into()
             } else {
                 found_parts.join(", ")
             };
-            let kept = if changed { "" } else { " (kept what it had)" };
+            let kept = if changed { "" } else { tr(" (kept what it had)") };
             lines.push((format!("{progress} — {found_text}{kept}"), false));
             if !changed {
                 continue;
@@ -390,9 +441,11 @@ impl RofLoxBoxApp {
                     loaded.bpm = stored.bpm.unwrap_or(loaded.bpm);
                     loaded.key = stored.key.clone();
                     deck.remember_grid();
-                    // A grid at last: the sections too.
+                    // A grid at last, or a new one: the sections too.
                     if !had_grid {
                         deck.analyse_sections();
+                    } else if r.parts.grid && r.overwrite {
+                        deck.reanalyse_sections();
                     }
                 }
             }
@@ -400,6 +453,9 @@ impl RofLoxBoxApp {
         let finished = analysis.is_finished();
         for (line, error) in lines {
             self.log(line, error);
+        }
+        for id in redo_sections {
+            self.reanalyse_deck_sections(id);
         }
         let Some((analysis, found, failed)) = self.collection_view.analysis.as_mut() else {
             return;
@@ -410,14 +466,11 @@ impl RofLoxBoxApp {
             let (done, total) =
                 (analysis.done.load(std::sync::atomic::Ordering::Relaxed), analysis.total);
             let unread = if *failed > 0 {
-                format!(", {failed} file(s) could not be read")
+                crate::lang::fill(tr(", {} file(s) could not be read"), &[&failed])
             } else {
                 String::new()
             };
-            self.status = Some(format!(
-                "Analysis: {found} of {total} track(s) got a grid or key{unread}{}",
-                if done < total { " (stopped)" } else { "" }
-            ));
+            self.status = Some(fill(tr("Analysis: {} of {} track(s) updated{}{}"), &[&found, &total, &unread, &(if done < total { tr(" (stopped)") } else { "" })]));
             self.collection_view.analysis = None;
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -430,22 +483,29 @@ impl RofLoxBoxApp {
         self.config.prefs.rekordbox_db.clone().or_else(crate::rekordbox_db::default_path)
     }
 
+    /// Where a new library would go: its usual place, when there is none
+    /// there and none was chosen elsewhere.
+    fn library_to_make(&self) -> Option<PathBuf> {
+        if self.config.prefs.rekordbox_db.is_some() {
+            return None;
+        }
+        crate::rekordbox_db::default_path().filter(|p| !p.exists())
+    }
+
     /// At start: rekordbox's library is read again, unless RofLoxBox has
     /// changes it doesn't have yet (they go in first).
     pub(super) fn rekordbox_at_start(&mut self) {
         // No library where rekordbox keeps it (and none chosen elsewhere):
         // one is made there, and the collection goes into it.
-        if self.config.prefs.rekordbox_db.is_none()
-            && let Some(path) = crate::rekordbox_db::default_path().filter(|p| !p.exists())
-        {
+        if let Some(path) = self.library_to_make() {
             self.make_library(path);
             return;
         }
         if self.collection.rekordbox_unsaved && self.config.prefs.rekordbox_write {
             self.collection_view.rekordbox_due = Some(std::time::Instant::now());
             self.status = Some(
-                "rekordbox's library doesn't have RofLoxBox's last changes yet: saving them \
-                 instead of reading it"
+                tr("rekordbox's library doesn't have RofLoxBox's last changes yet: saving them \
+                 instead of reading it")
                     .into(),
             );
         } else {
@@ -458,7 +518,7 @@ impl RofLoxBoxApp {
     pub(super) fn import_rekordbox_db(&mut self, asked: bool) {
         let Some(path) = self.rekordbox_db().filter(|p| asked || p.is_file()) else {
             if asked {
-                self.collection_view.error = Some("No rekordbox library found".into());
+                self.collection_view.error = Some(tr("No rekordbox library found").into());
             }
             return;
         };
@@ -476,7 +536,7 @@ impl RofLoxBoxApp {
         self.collection_view.xml_is_library = true;
         self.collection_view.xml_keeps_changes = false;
         self.collection_view.rekordbox_key = Some(key_rx);
-        self.status = Some("Reading the rekordbox library…".into());
+        self.status = Some(tr("Reading the rekordbox library…").into());
     }
 
     /// The Library page of Preferences; returns whether a setting changed.
@@ -489,66 +549,77 @@ impl RofLoxBoxApp {
             p.rekordbox_write,
             p.rekordbox_autosave,
         );
-        ui.label(RichText::new("rekordbox library").strong().size(15.0));
+        ui.label(RichText::new(tr("rekordbox library")).strong().size(15.0));
         let path = self.rekordbox_db();
         let found = path.as_ref().is_some_and(|p| p.is_file());
         ui.horizontal(|ui| {
-            let text = path.as_ref().map_or("not found".to_owned(), |p| p.display().to_string());
+            let text = path.as_ref().map_or(tr("not found").to_owned(), |p| p.display().to_string());
             let text = RichText::new(text).small();
             ui.label(if found { text.weak() } else { text.color(WARN) });
         });
         ui.horizontal(|ui| {
-            if ui.button("Choose…").clicked()
+            if ui.button(tr("Choose…")).clicked()
                 && let Some(picked) = rfd::FileDialog::new()
-                    .set_title("rekordbox's library (master.db)")
+                    .set_title(tr("rekordbox's library (master.db)"))
                     .add_filter("rekordbox library", &["db"])
                     .pick_file()
             {
                 self.config.prefs.rekordbox_db = Some(picked);
             }
             if ui
-                .add_enabled(self.config.prefs.rekordbox_db.is_some(), egui::Button::new("Default"))
+                .add_enabled(self.config.prefs.rekordbox_db.is_some(), egui::Button::new(tr("Default")))
                 .clicked()
             {
                 self.config.prefs.rekordbox_db = None;
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Key:");
+            ui.label(tr("Key:"));
             ui.add(
                 egui::TextEdit::singleline(&mut self.config.prefs.rekordbox_key)
-                    .hint_text("fetched from pyrekordbox")
+                    .hint_text(tr("fetched from pyrekordbox"))
                     .password(true)
                     .desired_width(320.0),
             );
-            crate::widgets::help(ui, "rekordbox's library is encrypted. The key is downloaded once from pyrekordbox; or enter it yourself.");
+            crate::widgets::help(ui, tr("rekordbox's library is encrypted. The key is downloaded once from pyrekordbox; or enter it yourself."));
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.config.prefs.rekordbox_at_start, "Update from rekordbox at start");
-            crate::widgets::help(ui, "Imports tracks, cues, grids and playlists (into the rekordbox folder). Intelligent playlists are skipped.");
+            ui.checkbox(&mut self.config.prefs.rekordbox_at_start, tr("Update from rekordbox at start"));
+            crate::widgets::help(ui, tr("Imports tracks, cues, grids and playlists (into the rekordbox folder). Intelligent playlists are skipped."));
         });
-        let mut writable = self.config.prefs.rekordbox_write;
+        // On already while a new library is being made: it ends up on.
+        let making = self.collection_view.library_made.is_some();
+        if making {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        let mut writable = self.config.prefs.rekordbox_write || making;
         let write = ui.horizontal(|ui| {
             let write = ui
-                .checkbox(&mut writable, "Write changes back to rekordbox")
+                .add_enabled(
+                    !making,
+                    egui::Checkbox::new(&mut writable, tr("Write changes back to rekordbox")),
+                )
                 .tour(crate::tour::Target::RekordboxWrite);
-            crate::widgets::help(ui, "On: saving writes your tags, cues, grids and rekordbox-folder playlists into rekordbox's library. A copy is kept before each save.");
+            crate::widgets::help(ui, tr("On: saving writes your tags, cues, grids and rekordbox-folder playlists into rekordbox's library. A copy is kept before each save."));
             write
         });
         if write.inner.changed() {
-            if writable {
-                self.collection_view.confirm_rekordbox_write = true;
-            } else {
+            if !writable {
                 self.config.prefs.rekordbox_write = false;
+            } else if let Some(path) = self.library_to_make() {
+                // Nothing to back up: one is made, and writing is on.
+                self.make_library(path);
+            } else {
+                self.collection_view.confirm_rekordbox_write = true;
             }
         }
         if self.config.prefs.rekordbox_write {
             ui.indent("rekordbox autosave", |ui| {
-                ui.checkbox(&mut self.config.prefs.rekordbox_autosave, "Save automatically")
-                    .on_hover_text("Shortly after each change");
+                ui.checkbox(&mut self.config.prefs.rekordbox_autosave, tr("Save automatically"))
+                    .on_hover_text(tr("Shortly after each change"));
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.config.prefs.rekordbox_wait_closed, "Wait for rekordbox to close");
-                    crate::widgets::help(ui, "On: RofLoxBox looks for rekordbox before each save and saves only once it's closed (quitting waits for it too). Off: saves go in whether rekordbox runs or not; rekordbox may not show them until it's restarted. Changes it makes meanwhile are read in before saving; where both changed a track, RofLoxBox's change is kept.");
+                    ui.checkbox(&mut self.config.prefs.rekordbox_wait_closed, tr("Wait for rekordbox to close"));
+                    crate::widgets::help(ui, tr("On: RofLoxBox looks for rekordbox before each save and saves only once it's closed (quitting waits for it too). Off: saves go in whether rekordbox runs or not; rekordbox may not show them until it's restarted. Changes it makes meanwhile are read in before saving; where both changed a track, RofLoxBox's change is kept."));
                 });
             });
         }
@@ -559,7 +630,7 @@ impl RofLoxBoxApp {
             if ui
                 .add_enabled(
                     found && self.collection_view.xml.is_none(),
-                    egui::Button::new("Read the rekordbox library now"),
+                    egui::Button::new(tr("Read the rekordbox library now")),
                 )
                 .clicked()
             {
@@ -573,13 +644,13 @@ impl RofLoxBoxApp {
         }
         if self.config.prefs.delete_playlists_without_asking {
             ui.add_space(10.0);
-            ui.label(RichText::new("Playlists").strong().size(15.0));
+            ui.label(RichText::new(tr("Playlists")).strong().size(15.0));
             ui.label(
-                RichText::new("Deleting playlists and folders doesn't ask first (you said so).")
+                RichText::new(tr("Deleting playlists and folders doesn't ask first (you said so)."))
                     .small()
                     .weak(),
             );
-            if ui.button("Ask again before deleting playlists").clicked() {
+            if ui.button(tr("Ask again before deleting playlists")).clicked() {
                 self.config.prefs.delete_playlists_without_asking = false;
                 asked_again = true;
             }
@@ -600,27 +671,24 @@ impl RofLoxBoxApp {
         let backups = rekordbox_backups();
         let modal = egui::Modal::new(egui::Id::new("confirm rekordbox write")).show(ctx, |ui| {
             ui.set_max_width(460.0);
-            ui.label(RichText::new("Back up your rekordbox library first").strong().size(16.0));
+            ui.label(RichText::new(tr("Back up your rekordbox library first")).strong().size(16.0));
             ui.add_space(4.0);
             ui.label(
-                "This changes rekordbox's library. Back it up first: File > Library > Backup Library.",
+                tr("This changes rekordbox's library. Back it up first: File > Library > Backup Library."),
             );
             ui.add_space(4.0);
             ui.label(
-                RichText::new(format!(
-                    "A copy is kept before each save, in {}.",
-                    backups.display()
-                ))
+                RichText::new(fill(tr("A copy is kept before each save, in {}."), &[&backups.display()]))
                 .small()
                 .weak(),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("I have a backup: allow writing").clicked() {
+                if ui.button(tr("I have a backup: allow writing")).clicked() {
                     self.config.prefs.rekordbox_write = true;
                     self.collection_view.confirm_rekordbox_write = false;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr("Cancel")).clicked() {
                     self.collection_view.confirm_rekordbox_write = false;
                 }
             });
@@ -639,10 +707,10 @@ impl RofLoxBoxApp {
         if ui
             .add_enabled(
                 path.is_some() && self.collection_view.rekordbox_save.is_none(),
-                egui::Button::new("Save changes to rekordbox"),
+                egui::Button::new(tr("Save changes to rekordbox")),
             )
             .on_hover_text(
-                "Write changes to rekordbox's library",
+                tr("Write changes to rekordbox's library"),
             )
             .clicked()
             && let Some(path) = path.clone()
@@ -652,10 +720,10 @@ impl RofLoxBoxApp {
         if ui
             .add_enabled(
                 path.is_some() && self.collection_view.rekordbox_save.is_none(),
-                egui::Button::new("Repair waveforms in rekordbox"),
+                egui::Button::new(tr("Repair waveforms in rekordbox")),
             )
             .on_hover_text(
-                "Goes through the tracks rekordbox has that are in RofLoxBox's collection: those \
+                tr("Goes through the tracks rekordbox has that are in RofLoxBox's collection: those \
                  missing analysis files (saved by an older RofLoxBox, or with files lost) get \
                  them, worked out from the audio, so rekordbox shows their waveforms without \
                  analysing them again. And analysis files an older RofLoxBox wrote with cue \
@@ -663,7 +731,7 @@ impl RofLoxBoxApp {
                  track) get those cue lists repaired, and ones missing a waveform (such as the \
                  small one in the track list) are written again from the audio. A copy of each \
                  file changed is kept with the rekordbox backups. rekordbox's own files aren't \
-                 changed.",
+                 changed."),
             )
             .clicked()
             && let Some(path) = path
@@ -745,7 +813,7 @@ impl RofLoxBoxApp {
             let _ = tx.send(made);
         });
         self.collection_view.library_made = Some(rx);
-        self.status = Some("Making a new library…".into());
+        self.status = Some(tr("Making a new library…").into());
     }
 
     /// A library made: the collection (its playlists moved into the
@@ -758,7 +826,7 @@ impl RofLoxBoxApp {
         let (key, count) = match made {
             Ok(made) => made,
             Err(err) => {
-                self.collection_view.error = Some(format!("Making a new library: {err:#}"));
+                self.collection_view.error = Some(crate::lang::fill(tr("Making a new library: {}"), &[&format!("{:#}", err)]));
                 return;
             }
         };
@@ -775,10 +843,7 @@ impl RofLoxBoxApp {
             crate::rekordbox_save::Snapshot::for_new_library(&self.collection, count);
         snapshot.own_phrases = !self.config.prefs.file_sections;
         self.start_save(path, snapshot, false, false);
-        self.status = Some(format!(
-            "Made a new library; putting the collection's {} tracks into it…",
-            self.collection.tracks.len()
-        ));
+        self.status = Some(fill(tr("Made a new library; putting the collection's {} tracks into it…"), &[&self.collection.tracks.len()]));
     }
 
     /// Follows rekordbox's library while RofLoxBox runs: every few seconds
@@ -883,23 +948,23 @@ impl RofLoxBoxApp {
         let mut stay = false;
         let modal = egui::Modal::new(egui::Id::new("quit waits for rekordbox")).show(ctx, |ui| {
             ui.set_max_width(440.0);
-            ui.label(RichText::new("Unsaved changes for rekordbox").strong().size(16.0));
+            ui.label(RichText::new(tr("Unsaved changes for rekordbox")).strong().size(16.0));
             ui.add_space(4.0);
             ui.label(
-                "Close rekordbox to save your changes into it; RofLoxBox then quits.",
+                tr("Close rekordbox to save your changes into it; RofLoxBox then quits."),
             );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Waiting for rekordbox to close…").weak());
+                ui.label(RichText::new(tr("Waiting for rekordbox to close…")).weak());
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                stay = ui.button("Don't quit").clicked();
+                stay = ui.button(tr("Don't quit")).clicked();
                 quit = ui
-                    .button("Quit anyway")
+                    .button(tr("Quit anyway"))
                     .on_hover_text(
-                        "Saved into rekordbox once it's closed",
+                        tr("Saved into rekordbox once it's closed"),
                     )
                     .clicked();
             });
@@ -909,6 +974,7 @@ impl RofLoxBoxApp {
         }
         if stay || modal.should_close() {
             self.collection_view.quit_waiting = None;
+            self.restart = false;
         }
     }
 
@@ -917,6 +983,50 @@ impl RofLoxBoxApp {
     /// A save into rekordbox is running.
     pub(super) fn rekordbox_saving(&self) -> bool {
         self.collection_view.rekordbox_save.is_some()
+    }
+
+    /// How far a save into rekordbox is, as a bar; nothing when none runs or
+    /// it is a short one.
+    pub(super) fn rekordbox_save_bar(&self, ctx: &egui::Context) {
+        if !self.long_rekordbox_save() {
+            return;
+        }
+        egui::TopBottomPanel::bottom("rekordbox save").resizable(false).show(ctx, |ui| {
+            ui.horizontal(|ui| self.rekordbox_save_progress(ui));
+        });
+    }
+
+    /// Whether a save is running that has been at the waveforms for a moment.
+    fn long_rekordbox_save(&self) -> bool {
+        let progress = &self.collection_view.rekordbox_progress;
+        self.rekordbox_saving()
+            && progress.tracks().is_some()
+            && progress.elapsed() > std::time::Duration::from_secs(1)
+    }
+
+    fn rekordbox_save_progress(&self, ui: &mut Ui) {
+        let progress = &self.collection_view.rekordbox_progress;
+        let Some((done, total)) = progress.tracks() else { return };
+        ui.add(
+            egui::ProgressBar::new(done as f32 / total as f32)
+                .desired_width(180.0)
+                .show_percentage(),
+        );
+        let text = if done == total {
+            tr("Finishing the save…").to_owned()
+        } else {
+            let left = progress.left().map_or(String::new(), |left| match left.as_secs() {
+                s if s < 60 => tr(" · less than a minute left").into(),
+                s => crate::lang::fill(tr(" · about {} min left"), &[&s.div_ceil(60)]),
+            });
+            crate::lang::fill(tr("Saving waveforms: {} of {} tracks{}"), &[&done, &total, &left])
+        };
+        ui.label(text);
+        // One file holding it up (slow to read, or broken): which.
+        if let Some((name, time)) = progress.slowest().filter(|(_, time)| time.as_secs() >= 10) {
+            let text = crate::lang::fill(tr("{}: {} s so far"), &[&name, &time.as_secs()]);
+            ui.add(egui::Label::new(RichText::new(text).color(WARN)).truncate());
+        }
     }
 
     /// Starts quitting: changes due for rekordbox are saved into it first,
@@ -958,18 +1068,22 @@ impl RofLoxBoxApp {
         let (mut now, mut stay) = (false, false);
         egui::Modal::new(egui::Id::new("quit after saving")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.label(RichText::new("Saving into rekordbox").strong().size(16.0));
+            ui.label(RichText::new(tr("Saving into rekordbox")).strong().size(16.0));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Your changes go into rekordbox's library; RofLoxBox then quits.");
+                ui.label(tr("Your changes go into rekordbox's library; RofLoxBox then quits."));
             });
+            if self.long_rekordbox_save() {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| self.rekordbox_save_progress(ui));
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                stay = ui.button("Don't quit").clicked();
+                stay = ui.button(tr("Don't quit")).clicked();
                 now = ui
-                    .button("Quit now")
-                    .on_hover_text("The changes are saved into rekordbox next time")
+                    .button(tr("Quit now"))
+                    .on_hover_text(tr("The changes are saved into rekordbox next time"))
                     .clicked();
             });
         });
@@ -980,6 +1094,7 @@ impl RofLoxBoxApp {
         }
         if stay {
             self.collection_view.quit_after_save = false;
+            self.restart = false;
         }
     }
 
@@ -1009,13 +1124,14 @@ impl RofLoxBoxApp {
         let print = self.rekordbox_fingerprint();
         let key = self.config.prefs.rekordbox_key.clone();
         let wait_closed = self.config.prefs.rekordbox_wait_closed;
+        self.collection_view.rekordbox_progress = snapshot.progress.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(save_into_rekordbox(&path, &key, &snapshot, wait_closed, repair));
         });
         self.collection_view.rekordbox_save = Some((rx, print, auto));
         if !auto {
-            self.status = Some("Saving changes to rekordbox…".into());
+            self.status = Some(tr("Saving changes to rekordbox…").into());
         }
     }
 
@@ -1047,32 +1163,32 @@ impl RofLoxBoxApp {
                     self.collection.set_rekordbox_unsaved(false);
                 }
                 let parts: Vec<String> = [
-                    (saved.tracks, "track(s) retagged"),
-                    (saved.cues, "with new cues"),
-                    (saved.grids, "with new beat grids"),
+                    (saved.tracks, tr("track(s) retagged")),
+                    (saved.cues, tr("with new cues")),
+                    (saved.grids, tr("with new beat grids")),
                     (saved.added, "added"),
-                    (saved.moved.len(), "moved to converted files"),
-                    (saved.analysed, "given RofLoxBox's waveforms"),
-                    (saved.unanalysed, "without waveforms (audio unreadable)"),
-                    (saved.repaired, "with analysis files repaired"),
-                    (saved.paths_fixed, "with their file path repaired"),
-                    (saved.playlists, "playlist change(s)"),
+                    (saved.moved.len(), tr("moved to converted files")),
+                    (saved.analysed, tr("given RofLoxBox's waveforms")),
+                    (saved.unanalysed, tr("without waveforms (audio unreadable)")),
+                    (saved.repaired, tr("with analysis files repaired")),
+                    (saved.paths_fixed, tr("with their file path repaired")),
+                    (saved.playlists, tr("playlist change(s)")),
                 ]
                 .iter()
                 .filter(|(n, _)| *n > 0)
                 .map(|(n, what)| format!("{n} {what}"))
                 .collect();
                 if !parts.is_empty() {
-                    self.status = Some(format!("Saved to rekordbox: {}", parts.join(", ")));
+                    self.status = Some(fill(tr("Saved to rekordbox: {}"), &[&parts.join(", ")]));
                 } else if !auto {
-                    self.status = Some("rekordbox already has these changes".into());
+                    self.status = Some(tr("rekordbox already has these changes").into());
                 }
             }
             Err(err) if err.is::<crate::rekordbox_save::LibraryChanged>() => {
                 // Read again, both sides' changes kept, then saved.
                 self.status = Some(
-                    "rekordbox changed its library meanwhile: reading it again, keeping \
-                     RofLoxBox's changes, then saving them"
+                    tr("rekordbox changed its library meanwhile: reading it again, keeping \
+                     RofLoxBox's changes, then saving them")
                         .into(),
                 );
                 self.import_rekordbox_db(false);
@@ -1085,20 +1201,18 @@ impl RofLoxBoxApp {
                 if !view.rekordbox_waiting_said {
                     view.rekordbox_waiting_said = true;
                     self.status = Some(
-                        "rekordbox is open: RofLoxBox's changes go into its library once it's \
-                         closed"
+                        tr("rekordbox is open: RofLoxBox's changes go into its library once it's \
+                         closed")
                             .into(),
                     );
                 }
             }
             Err(err) if auto => {
                 view.rekordbox_paused = true;
-                view.error = Some(format!(
-                    "Saving into rekordbox stopped: {err:#}. Changes stay in RofLoxBox; \
-                     \"Save changes to rekordbox\" tries again."
-                ));
+                view.error = Some(crate::lang::fill(tr("Saving into rekordbox stopped: {}. Changes stay in RofLoxBox; \
+                     \"Save changes to rekordbox\" tries again."), &[&format!("{:#}", err)]));
             }
-            Err(err) => view.error = Some(format!("Not saved to rekordbox: {err:#}")),
+            Err(err) => view.error = Some(crate::lang::fill(tr("Not saved to rekordbox: {}"), &[&format!("{:#}", err)])),
         }
     }
 
@@ -1133,7 +1247,18 @@ impl RofLoxBoxApp {
             .collection_view
             .rekordbox_save
             .as_ref()
-            .and_then(|(rx, print, auto)| rx.try_recv().ok().map(|r| (r, *print, *auto)));
+            .and_then(|(rx, print, auto)| {
+                use std::sync::mpsc::TryRecvError;
+                let result = match rx.try_recv() {
+                    Err(TryRecvError::Empty) => return None,
+                    // It panicked: say so instead of waiting for ever.
+                    Err(TryRecvError::Disconnected) => {
+                        Err(anyhow::anyhow!("the save stopped unexpectedly"))
+                    }
+                    Ok(result) => result,
+                };
+                Some((result, *print, *auto))
+            });
         if let Some((result, print, auto)) = finished {
             self.collection_view.rekordbox_save = None;
             self.rekordbox_saved(result, print, auto);
@@ -1179,22 +1304,16 @@ impl RofLoxBoxApp {
                         }
                     }
                     let missing = if s.missing > 0 {
-                        format!(", {} file(s) not found on this computer", s.missing)
+                        crate::lang::fill(tr(", {} file(s) not found on this computer"), &[&s.missing])
                     } else {
                         String::new()
                     };
                     let removed = if s.removed + s.removed_playlists > 0 {
-                        format!(
-                            ", {} track(s) and {} playlist folder(s) removed (not in rekordbox)",
-                            s.removed, s.removed_playlists
-                        )
+                        crate::lang::fill(tr(", {} track(s) and {} playlist folder(s) removed (not in rekordbox)"), &[&s.removed, &s.removed_playlists])
                     } else {
                         String::new()
                     };
-                    self.status = Some(format!(
-                        "rekordbox import: {} added, {} updated, {} playlists{missing}{removed}",
-                        s.added, s.updated, s.playlists
-                    ));
+                    self.status = Some(fill(tr("rekordbox import: {} added, {} updated, {} playlists{}{}"), &[&s.added, &s.updated, &s.playlists, &missing, &removed]));
                 }
                 Err(err) => self.collection_view.error = Some(format!("{err:#}")),
             }
@@ -1207,16 +1326,13 @@ impl RofLoxBoxApp {
                 Ok(library) => {
                     let s = self.collection.import_into(library, "Serato", true);
                     let missing = if s.missing > 0 {
-                        format!(", {} file(s) not found on this computer", s.missing)
+                        crate::lang::fill(tr(", {} file(s) not found on this computer"), &[&s.missing])
                     } else {
                         String::new()
                     };
-                    self.status = Some(format!(
-                        "Serato import: {} added, {} updated, {} crates{missing}",
-                        s.added, s.updated, s.playlists
-                    ));
+                    self.status = Some(fill(tr("Serato import: {} added, {} updated, {} crates{}"), &[&s.added, &s.updated, &s.playlists, &missing]));
                 }
-                Err(err) => self.collection_view.error = Some(format!("Serato: {err:#}")),
+                Err(err) => self.collection_view.error = Some(crate::lang::fill(tr("Serato: {}"), &[&format!("{:#}", err)])),
             }
         } else if self.collection_view.serato.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -1227,7 +1343,7 @@ impl RofLoxBoxApp {
                 Some(files) => {
                     let (added, updated) = self.collection.merge(files);
                     self.status =
-                        Some(format!("Collection: {added} track(s) added, {updated} updated"));
+                        Some(fill(tr("Collection: {} track(s) added, {} updated"), &[&added, &updated]));
                     view.scan = None;
                     // Dropped files now in the collection go into their playlist.
                     for (playlist, paths, at) in std::mem::take(&mut view.pending_adds) {
@@ -1259,7 +1375,7 @@ impl RofLoxBoxApp {
         self.mark_double(deck, id, true);
         let Some(track) = self.collection.track(id) else { return };
         if !track.path.is_file() {
-            self.status = Some(format!("{} is missing: {}", track.title, track.path.display()));
+            self.status = Some(fill(tr("{} is missing: {}"), &[&track.title, &track.path.display()]));
             return;
         }
         self.decks[deck].start_load_file(track, ctx);
@@ -1267,18 +1383,18 @@ impl RofLoxBoxApp {
 
     /// Adding music, importing and new playlists (the COLLECTION menu).
     pub(super) fn collection_tools(&mut self, ui: &mut Ui) {
-        if ui.button("Add a folder of music…").clicked() {
+        if ui.button(tr("Add a folder of music…")).clicked() {
             ui.close();
             if let Some(folder) =
-                rfd::FileDialog::new().set_title("Add a folder of music").pick_folder()
+                rfd::FileDialog::new().set_title(tr("Add a folder of music")).pick_folder()
             {
                 self.add_music(vec![folder]);
             }
         }
-        if ui.button("Add files…").clicked() {
+        if ui.button(tr("Add files…")).clicked() {
             ui.close();
             if let Some(files) = rfd::FileDialog::new()
-                .set_title("Add music files")
+                .set_title(tr("Add music files"))
                 .add_filter("Audio", &rofloxbox_library::AUDIO_EXTENSIONS)
                 .pick_files()
             {
@@ -1286,17 +1402,17 @@ impl RofLoxBoxApp {
             }
         }
         if ui
-            .button("Rescan added folders")
-            .on_hover_text("Rescan added folders")
+            .button(tr("Rescan added folders"))
+            .on_hover_text(tr("Rescan added folders"))
             .clicked()
         {
             ui.close();
             self.rescan();
         }
         if ui
-            .button("Import rekordbox library")
+            .button(tr("Import rekordbox library"))
             .on_hover_text(
-                "Read rekordbox's library on this computer",
+                tr("Read rekordbox's library on this computer"),
             )
             .clicked()
         {
@@ -1305,15 +1421,15 @@ impl RofLoxBoxApp {
         }
         self.save_to_rekordbox_button(ui);
         if ui
-            .button("Import rekordbox XML…")
+            .button(tr("Import rekordbox XML…"))
             .on_hover_text(
-                "rekordbox: File > Export Collection in xml format",
+                tr("rekordbox: File > Export Collection in xml format"),
             )
             .clicked()
         {
             ui.close();
             if let Some(file) = rfd::FileDialog::new()
-                .set_title("Choose a rekordbox XML export")
+                .set_title(tr("Choose a rekordbox XML export"))
                 .add_filter("rekordbox XML", &["xml"])
                 .pick_file()
             {
@@ -1330,8 +1446,8 @@ impl RofLoxBoxApp {
         for found in found_here {
             let place = found.parent().unwrap_or(&found).display().to_string();
             if ui
-                .add_enabled(self.collection_view.serato.is_none(), egui::Button::new(format!("Import Serato library ({place})")))
-                .on_hover_text("Tracks, crates, hot cues, saved loops and beat grids, into the Serato folder")
+                .add_enabled(self.collection_view.serato.is_none(), egui::Button::new(fill(tr("Import Serato library ({})"), &[&place])))
+                .on_hover_text(tr("Tracks, crates, hot cues, saved loops and beat grids, into the Serato folder"))
                 .clicked()
             {
                 ui.close();
@@ -1339,27 +1455,27 @@ impl RofLoxBoxApp {
             }
         }
         if ui
-            .add_enabled(self.collection_view.serato.is_none(), egui::Button::new("Import Serato library…"))
-            .on_hover_text("Choose a _Serato_ folder (or the folder or drive it is in)")
+            .add_enabled(self.collection_view.serato.is_none(), egui::Button::new(tr("Import Serato library…")))
+            .on_hover_text(tr("Choose a _Serato_ folder (or the folder or drive it is in)"))
             .clicked()
         {
             ui.close();
             if let Some(picked) =
-                rfd::FileDialog::new().set_title("Choose a _Serato_ folder").pick_folder()
+                rfd::FileDialog::new().set_title(tr("Choose a _Serato_ folder")).pick_folder()
             {
                 match rofloxbox_library::serato::library_in(&picked) {
                     Some(serato) => self.import_serato(serato),
                     None => {
                         self.collection_view.error =
-                            Some(format!("No Serato library in {}", picked.display()))
+                            Some(crate::lang::fill(tr("No Serato library in {}"), &[&picked.display()]))
                     }
                 }
             }
         }
         if ui
-            .button("Analyze tracks without a grid or key")
+            .button(tr("Analyze tracks without a grid or key"))
             .on_hover_text(
-                "Detect missing BPM, grids and keys",
+                tr("Detect missing BPM, grids and keys"),
             )
             .clicked()
         {
@@ -1368,30 +1484,30 @@ impl RofLoxBoxApp {
         }
         ui.separator();
         let parent = self.selected_folder();
-        if ui.button("New playlist").clicked() {
+        if ui.button(tr("New playlist")).clicked() {
             ui.close();
             self.new_node(NodeKind::Playlist, parent);
         }
-        if ui.button("New folder").clicked() {
+        if ui.button(tr("New folder")).clicked() {
             ui.close();
             self.new_node(NodeKind::Folder, parent);
         }
         ui.separator();
-        ui.label(RichText::new("Playlists").small().weak());
+        ui.label(RichText::new(tr("Playlists")).small().weak());
         let mut by_name = self.config.playlists_by_name;
-        ui.radio_value(&mut by_name, false, "In their own order")
-            .on_hover_text("As you arranged them by dragging (rekordbox's order too)");
-        ui.radio_value(&mut by_name, true, "By name").on_hover_text("Folders first, A to Z");
+        ui.radio_value(&mut by_name, false, tr("In their own order"))
+            .on_hover_text(tr("As you arranged them by dragging (rekordbox's order too)"));
+        ui.radio_value(&mut by_name, true, tr("By name")).on_hover_text(tr("Folders first, A to Z"));
         if by_name != self.config.playlists_by_name {
             self.config.playlists_by_name = by_name;
             self.config.save();
         }
-        if ui.button("Expand all folders").clicked() {
+        if ui.button(tr("Expand all folders")).clicked() {
             self.config.collapsed_folders.clear();
             self.config.save();
             ui.close();
         }
-        if ui.button("Collapse all folders").clicked() {
+        if ui.button(tr("Collapse all folders")).clicked() {
             self.config.collapsed_folders = self
                 .collection
                 .nodes
@@ -1408,8 +1524,8 @@ impl RofLoxBoxApp {
     /// its name being typed.
     fn new_node(&mut self, kind: NodeKind, parent: Option<u32>) {
         let name = match kind {
-            NodeKind::Playlist => "New playlist",
-            NodeKind::Folder => "New folder",
+            NodeKind::Playlist => tr("New playlist"),
+            NodeKind::Folder => tr("New folder"),
         };
         let first = self.collection.tree().into_iter().find(|(_, n)| n.parent == parent);
         let first = first.map(|(_, n)| n.id);
@@ -1439,7 +1555,7 @@ impl RofLoxBoxApp {
         let path = match spacer_file() {
             Ok(path) => path,
             Err(err) => {
-                self.collection_view.error = Some(format!("Making the spacer: {err:#}"));
+                self.collection_view.error = Some(crate::lang::fill(tr("Making the spacer: {}"), &[&format!("{:#}", err)]));
                 return;
             }
         };
@@ -1465,7 +1581,7 @@ impl RofLoxBoxApp {
         if let Some(at) = at.filter(|&at| at < end) {
             self.collection.move_in_playlist(playlist, &[end], at);
         }
-        self.status = Some("Spacer inserted".into());
+        self.status = Some(tr("Spacer inserted").into());
     }
 
     /// Another copy of each of these entries, right after it.
@@ -1481,7 +1597,7 @@ impl RofLoxBoxApp {
             self.collection.add_to_playlist(playlist, &[track]);
             self.collection.move_in_playlist(playlist, &[end], entry + 1);
         }
-        self.status = Some(format!("Duplicated {} in the playlist", entries.len()));
+        self.status = Some(fill(tr("Duplicated {} in the playlist"), &[&entries.len()]));
     }
 
     /// The playlist entries selected (their positions), in list order.
@@ -1509,7 +1625,7 @@ impl RofLoxBoxApp {
         }
         self.marked.clear();
         (self.selected, self.selected_position) = (None, None);
-        self.status = Some(format!("Removed {} from the playlist", entries.len()));
+        self.status = Some(fill(tr("Removed {} from the playlist"), &[&entries.len()]));
     }
 
     /// "Remove these tracks from the collection?"
@@ -1522,12 +1638,12 @@ impl RofLoxBoxApp {
             }
             [one] => {
                 let title = self.collection.track(*one).map_or("", |t| t.title.as_str());
-                format!("Remove \"{title}\" from the collection?")
+                crate::lang::fill(tr("Remove \"{}\" from the collection?"), &[&title])
             }
-            more => format!("Remove these {} tracks from the collection?", more.len()),
+            more => crate::lang::fill(tr("Remove these {} tracks from the collection?"), &[&more.len()]),
         };
         let mut answer = None;
-        egui::Window::new("Remove from collection")
+        egui::Window::new(tr("Remove from collection"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -1535,19 +1651,19 @@ impl RofLoxBoxApp {
                 ui.label(question);
                 ui.label(
                     RichText::new(
-                        "They go from every playlist too, with their cues, grids and ratings. \
-                         The files stay on the computer.",
+                        tr("They go from every playlist too, with their cues, grids and ratings. \
+                         The files stay on the computer."),
                     )
                     .small()
                     .weak(),
                 );
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Remove").strong()).clicked()
+                    if ui.button(RichText::new(tr("Remove")).strong()).clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Enter))
                     {
                         answer = Some(true);
                     }
-                    if ui.button("Cancel").clicked()
+                    if ui.button(tr("Cancel")).clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Escape))
                     {
                         answer = Some(false);
@@ -1561,7 +1677,7 @@ impl RofLoxBoxApp {
             self.collection.remove_tracks(&ids);
             self.marked.clear();
             (self.selected, self.selected_position) = (None, None);
-            self.status = Some(format!("Removed {} track(s) from the collection", ids.len()));
+            self.status = Some(fill(tr("Removed {} track(s) from the collection"), &[&ids.len()]));
         }
     }
 
@@ -1659,33 +1775,33 @@ impl RofLoxBoxApp {
                 return;
             }
             [one] if one.kind == NodeKind::Folder => {
-                format!("Delete the folder \"{}\" and everything in it?", one.name)
+                crate::lang::fill(tr("Delete the folder \"{}\" and everything in it?"), &[&one.name])
             }
-            [one] => format!("Delete the playlist \"{}\"?", one.name),
-            more => format!("Delete these {} playlists and folders?", more.len()),
+            [one] => crate::lang::fill(tr("Delete the playlist \"{}\"?"), &[&one.name]),
+            more => crate::lang::fill(tr("Delete these {} playlists and folders?"), &[&more.len()]),
         };
         let folders = nodes.len() > 1 && nodes.iter().any(|n| n.kind == NodeKind::Folder);
         let mut answer = None;
-        egui::Window::new("Delete")
+        egui::Window::new(tr("Delete"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(question);
                 if folders {
-                    ui.label(RichText::new("Folders go with everything in them.").small().weak());
+                    ui.label(RichText::new(tr("Folders go with everything in them.")).small().weak());
                 }
-                ui.label(RichText::new("The tracks stay in the collection.").small().weak());
+                ui.label(RichText::new(tr("The tracks stay in the collection.")).small().weak());
                 if let Some((_, never)) = &mut self.collection_view.confirm_delete {
-                    ui.checkbox(never, "Don't ask again");
+                    ui.checkbox(never, tr("Don't ask again"));
                 }
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Delete").strong()).clicked()
+                    if ui.button(RichText::new(tr("Delete")).strong()).clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Enter))
                     {
                         answer = Some(true);
                     }
-                    if ui.button("Cancel").clicked()
+                    if ui.button(tr("Cancel")).clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Escape))
                     {
                         answer = Some(false);
@@ -1709,19 +1825,19 @@ impl RofLoxBoxApp {
         if self.collection_view.xml.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Reading rekordbox XML…").small());
+                ui.label(RichText::new(tr("Reading rekordbox XML…")).small());
             });
         }
         if self.transferring() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Moving tracks between libraries…").small());
+                ui.label(RichText::new(tr("Moving tracks between libraries…")).small());
             });
         }
         if self.collection_view.serato.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Reading the Serato library…").small());
+                ui.label(RichText::new(tr("Reading the Serato library…")).small());
             });
         }
         if let Some(scan) = &self.collection_view.scan {
@@ -1729,8 +1845,8 @@ impl RofLoxBoxApp {
                 ui.spinner();
                 let found = scan.found.load(std::sync::atomic::Ordering::Relaxed);
                 let done = scan.done.load(std::sync::atomic::Ordering::Relaxed);
-                ui.label(RichText::new(format!("Reading {done}/{found}…")).small());
-                if ui.small_button("Cancel").clicked() {
+                ui.label(RichText::new(fill(tr("Reading {}/{}…"), &[&done, &found])).small());
+                if ui.small_button(tr("Cancel")).clicked() {
                     scan.cancel();
                 }
             });
@@ -1739,10 +1855,10 @@ impl RofLoxBoxApp {
             let (done, total) = (conversion.received, conversion.total);
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(format!("Converting {done} of {total}"));
+                ui.label(fill(tr("Converting {} of {}"), &[&done, &total]));
                 if ui
-                    .button(RichText::new("Stop").color(WARN))
-                    .on_hover_text("Stops after the tracks being converted now")
+                    .button(RichText::new(tr("Stop")).color(WARN))
+                    .on_hover_text(tr("Stops after the tracks being converted now"))
                     .clicked()
                 {
                     conversion.cancel();
@@ -1760,7 +1876,7 @@ impl RofLoxBoxApp {
                 .map(|t| t.title.clone())
                 .collect();
             if !now.is_empty() {
-                let text = RichText::new(format!("Now: {}", now.join(" · "))).small().weak();
+                let text = RichText::new(fill(tr("Now: {}"), &[&now.join(" · ")])).small().weak();
                 ui.add(egui::Label::new(text).truncate());
             }
         }
@@ -1768,11 +1884,11 @@ impl RofLoxBoxApp {
             let view = &self.collection_view;
             // The section pass goes in batches: its progress is the pass'.
             let text = if analysis.detect {
-                format!("Analyzing {} of {}", analysis.received, analysis.total)
+                crate::lang::fill(tr("Analyzing {} of {}"), &[&analysis.received, &analysis.total])
             } else {
                 let left = view.sections_waiting.len() + analysis.total - analysis.received;
                 let total = view.sections_total.max(analysis.total);
-                format!("Finding sections: {} of {total} · {left} left", total - left.min(total))
+                crate::lang::fill(tr("Finding sections: {} of {} · {} left"), &[&(total - left.min(total)), &total, &left])
             };
             let (done, total) = if analysis.detect {
                 (analysis.received, analysis.total)
@@ -1786,12 +1902,12 @@ impl RofLoxBoxApp {
                 ui.spinner();
                 ui.label(text);
                 let hint = if analysis.detect {
-                    "Stops after the tracks being read now; what's done is kept"
+                    tr("Stops after the tracks being read now; what's done is kept")
                 } else {
-                    "Once for each track, to show and save its sections. Stops after the \
-                     tracks being read now; the rest are done next time RofLoxBox starts"
+                    tr("Once for each track, to show and save its sections. Stops after the \
+                     tracks being read now; the rest are done next time RofLoxBox starts")
                 };
-                stop = ui.button(RichText::new("Stop").color(WARN)).on_hover_text(hint).clicked();
+                stop = ui.button(RichText::new(tr("Stop")).color(WARN)).on_hover_text(hint).clicked();
             });
             if stop {
                 analysis.cancel();
@@ -1813,7 +1929,7 @@ impl RofLoxBoxApp {
                 })
                 .collect();
             if !now.is_empty() {
-                let text = RichText::new(format!("Now: {}", now.join(" · "))).small().weak();
+                let text = RichText::new(fill(tr("Now: {}"), &[&now.join(" · ")])).small().weak();
                 ui.add(egui::Label::new(text).truncate()).on_hover_text(now.join("\n"));
             }
         }
@@ -1984,41 +2100,41 @@ impl RofLoxBoxApp {
         } else {
             self.collection.add_to_playlist(playlist, &[track]);
             let name = self.collection.node(playlist).map_or_else(String::new, |n| n.name.clone());
-            self.status = Some(format!("Added to {name}"));
+            self.status = Some(fill(tr("Added to {}"), &[&name]));
         }
     }
 
     /// The track info editor; call every frame.
     pub(super) fn edit_dialog(&mut self, ctx: &egui::Context) {
-        const NAMES: [&str; 6] = ["Title", "Artist", "Album", "Genre", "Label", "Comment"];
+        const NAMES: [&str; 6] = [msg("Title"), msg("Artist"), msg("Album"), msg("Genre"), msg("Label"), msg("Comment")];
         let Some((id, fields)) = self.collection_view.editing.as_mut() else { return };
         let id = *id;
         let edited = self.collection.track(id).is_some_and(|t| !t.edited.is_empty());
         let (mut save, mut close, mut revert) = (false, false, false);
-        egui::Window::new("Edit track info")
+        egui::Window::new(tr("Edit track info"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 egui::Grid::new("track fields").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     for (name, value) in NAMES.iter().zip(fields.iter_mut()) {
-                        ui.label(*name);
+                        ui.label(tr(name));
                         ui.add(egui::TextEdit::singleline(value).desired_width(320.0));
                         ui.end_row();
                     }
                 });
                 ui.label(
-                    RichText::new("The audio file isn't changed.")
+                    RichText::new(tr("The audio file isn't changed."))
                         .small()
                         .weak(),
                 );
                 ui.horizontal(|ui| {
-                    save = ui.button("Save").clicked();
-                    close = ui.button("Cancel").clicked();
+                    save = ui.button(tr("Save")).clicked();
+                    close = ui.button(tr("Cancel")).clicked();
                     if edited {
                         revert = ui
-                            .button("Back to the file's tags")
-                            .on_hover_text("Re-read the file's tags")
+                            .button(tr("Back to the file's tags"))
+                            .on_hover_text(tr("Re-read the file's tags"))
                             .clicked();
                     }
                 });
@@ -2065,17 +2181,17 @@ impl RofLoxBoxApp {
         let title = self.collection.track(track).map_or_else(String::new, |t| t.title.clone());
         let name = self.collection.node(playlist).map_or_else(String::new, |n| n.name.clone());
         let mut answer = None;
-        egui::Window::new("Already in the playlist")
+        egui::Window::new(tr("Already in the playlist"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label(format!("\"{title}\" is already in \"{name}\". Add it again?"));
+                ui.label(fill(tr("\"{}\" is already in \"{}\". Add it again?"), &[&title, &name]));
                 ui.horizontal(|ui| {
-                    if ui.button("Add again").clicked() {
+                    if ui.button(tr("Add again")).clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -2084,7 +2200,7 @@ impl RofLoxBoxApp {
             self.collection_view.pending_duplicate = None;
             if add {
                 self.collection.add_to_playlist(playlist, &[track]);
-                self.status = Some(format!("Added to {name} again"));
+                self.status = Some(fill(tr("Added to {} again"), &[&name]));
             }
         }
     }
@@ -2130,7 +2246,7 @@ impl RofLoxBoxApp {
             if kind == NodeKind::Folder {
                 let open = !self.config.collapsed_folders.contains(&id);
                 if crate::widgets::disclosure(ui, open)
-                    .on_hover_text("Open or close the folder")
+                    .on_hover_text(tr("Open or close the folder"))
                     .clicked()
                 {
                     if open {
@@ -2187,7 +2303,7 @@ impl RofLoxBoxApp {
             }
             response.context_menu(|ui| {
                 if kind == NodeKind::Playlist {
-                    ui.menu_button("Export to USB", |ui| {
+                    ui.menu_button(tr("Export to USB"), |ui| {
                         for (root, stick) in &sticks {
                             if ui.button(stick).clicked() {
                                 export_to = Some(root.clone());
@@ -2198,29 +2314,29 @@ impl RofLoxBoxApp {
                             ui.separator();
                         }
                         if ui
-                            .button("Choose folder…")
-                            .on_hover_text("Creates an export if there's none")
+                            .button(tr("Choose folder…"))
+                            .on_hover_text(tr("Creates an export if there's none"))
                             .clicked()
                         {
                             ui.close();
                             export_to = rfd::FileDialog::new()
-                                .set_title("Choose the USB stick (or a folder) to export to")
+                                .set_title(tr("Choose the USB stick (or a folder) to export to"))
                                 .pick_folder();
                         }
                     });
                     ui.separator();
                 }
                 if kind == NodeKind::Folder {
-                    if ui.button("New playlist here").clicked() {
+                    if ui.button(tr("New playlist here")).clicked() {
                         self.new_node(NodeKind::Playlist, Some(id));
                         ui.close();
                     }
-                    if ui.button("New folder here").clicked() {
+                    if ui.button(tr("New folder here")).clicked() {
                         self.new_node(NodeKind::Folder, Some(id));
                         ui.close();
                     }
                 }
-                if ui.button("Rename").clicked() {
+                if ui.button(tr("Rename")).clicked() {
                     self.collection_view.renaming = Some((id, name.to_owned()));
                     ui.close();
                 }
@@ -2234,9 +2350,9 @@ impl RofLoxBoxApp {
                     .collect();
                 let several = targets.len() > 1;
                 let move_to =
-                    if several { format!("Move {} to", targets.len()) } else { "Move to".into() };
+                    if several { crate::lang::fill(tr("Move {} to"), &[&targets.len()]) } else { tr("Move to").into() };
                 ui.menu_button(move_to, |ui| {
-                    if ui.button("Top level").clicked() {
+                    if ui.button(tr("Top level")).clicked() {
                         self.collection.move_nodes(&targets, Place::Into(None));
                         ui.close();
                     }
@@ -2248,11 +2364,11 @@ impl RofLoxBoxApp {
                     }
                 });
                 let what = match (several, &kind) {
-                    (true, _) => format!("{} selected", targets.len()),
-                    (false, NodeKind::Folder) => "folder and its playlists".into(),
-                    (false, NodeKind::Playlist) => "playlist".into(),
+                    (true, _) => fill(tr("{} selected"), &[&targets.len()]),
+                    (false, NodeKind::Folder) => tr("folder and its playlists").into(),
+                    (false, NodeKind::Playlist) => tr("playlist").into(),
                 };
-                if ui.button(format!("Delete {what}…")).clicked() {
+                if ui.button(fill(tr("Delete {}…"), &[&what])).clicked() {
                     self.ask_to_delete(targets.clone());
                     ui.close();
                 }
@@ -2399,25 +2515,25 @@ impl RofLoxBoxApp {
                 let text = if songs == entries {
                     format!("{songs} tracks")
                 } else {
-                    format!("{songs} tracks ({entries} entries)")
+                    crate::lang::fill(tr("{} tracks ({} entries)"), &[&songs, &entries])
                 };
                 ui.label(RichText::new(text).strong()).on_hover_text(
-                    "Each song once: copies of it and spacers aren't counted; \
-                     entries are everything in the playlist",
+                    tr("Each song once: copies of it and spacers aren't counted; \
+                     entries are everything in the playlist"),
                 );
                 ui.separator();
             }
             ui.label("🔍");
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Search title, artist, album, genre, label")
+                    .hint_text(tr("Search title, artist, album, genre, label"))
                     .desired_width(320.0),
             )
             .tour(crate::tour::Target::LibrarySearch);
             if let Some(id) = self.selected {
                 ui.separator();
                 for &deck in &shown {
-                    if ui.button(format!("Load to deck {}", deck + 1)).clicked() {
+                    if ui.button(fill(tr("Load to deck {}"), &[&(deck + 1)])).clicked() {
                         load = Some((id, deck));
                     }
                 }
@@ -2425,7 +2541,7 @@ impl RofLoxBoxApp {
         });
         if self.collection.tracks.is_empty() {
             ui.add_space(20.0);
-            ui.label("Your collection is empty. Add a folder of music, add files, or drop them on this window.");
+            ui.label(tr("Your collection is empty. Add a folder of music, add files, or drop them on this window."));
             return load;
         }
         let rows = self.collection_rows();
@@ -2505,7 +2621,7 @@ impl RofLoxBoxApp {
                         let id = row.id;
                         // Decks.
                         for &deck in &shown {
-                            if ui.button(format!("Load to deck {}", deck + 1)).clicked() {
+                            if ui.button(fill(tr("Load to deck {}"), &[&(deck + 1)])).clicked() {
                                 actions.push(TrackAction::Load(id, deck));
                                 ui.close();
                             }
@@ -2514,13 +2630,13 @@ impl RofLoxBoxApp {
                         // Playlists.
                         let ids = group(row);
                         let many = if ids.len() > 1 {
-                            format!(" ({} tracks)", ids.len())
+                            crate::lang::fill(tr(" ({} tracks)"), &[&ids.len()])
                         } else {
                             String::new()
                         };
-                        ui.menu_button(format!("Add to playlist{many}"), |ui| {
+                        ui.menu_button(fill(tr("Add to playlist{}"), &[&many]), |ui| {
                             if playlists.is_empty() {
-                                ui.label("No playlists yet");
+                                ui.label(tr("No playlists yet"));
                             }
                             for (playlist, name) in &playlists {
                                 if ui.button(name).clicked() {
@@ -2537,24 +2653,24 @@ impl RofLoxBoxApp {
                             };
                             let (duplicate, remove) = match entries.len() {
                                 1 => (
-                                    "Duplicate in playlist".to_owned(),
-                                    "Remove from playlist".to_owned(),
+                                    tr("Duplicate in playlist").to_owned(),
+                                    tr("Remove from playlist").to_owned(),
                                 ),
                                 n => (
-                                    format!("Duplicate {n} in playlist"),
-                                    format!("Remove {n} from playlist"),
+                                    crate::lang::fill(tr("Duplicate {} in playlist"), &[&n]),
+                                    crate::lang::fill(tr("Remove {} from playlist"), &[&n]),
                                 ),
                             };
                             if ui
                                 .button(duplicate)
-                                .on_hover_text("Another copy of it, right after it")
+                                .on_hover_text(tr("Another copy of it, right after it"))
                                 .clicked()
                             {
                                 actions.push(TrackAction::Duplicate(entries.clone(), playlist));
                                 ui.close();
                             }
                             if ui
-                                .button("Insert spacer")
+                                .button(tr("Insert spacer"))
                                 .on_hover_text(SPACER_HINT)
                                 .clicked()
                             {
@@ -2568,38 +2684,63 @@ impl RofLoxBoxApp {
                         }
                         ui.separator();
                         // The track itself.
-                        if ui.button("Edit track info…").clicked() {
+                        if ui.button(tr("Edit track info…")).clicked() {
                             actions.push(TrackAction::Edit(id));
                             ui.close();
                         }
+                        ui.menu_button(fill(tr("Analyze again{}"), &[&many]), |ui| {
+                            for (parts, name) in crate::analyze::Parts::CHOICES {
+                                let hint = if parts.grid {
+                                    tr("Replaces the BPM and beat grid; the sections follow the new \
+                                     grid. Sections set by hand stay.")
+                                } else if parts.sections {
+                                    tr("On the grid it has. Sections set by hand stay.")
+                                } else {
+                                    tr("Replaces what it has")
+                                };
+                                if ui.button(tr(name)).on_hover_text(hint).clicked() {
+                                    actions.push(TrackAction::Analyze(ids.clone(), parts));
+                                    ui.close();
+                                }
+                            }
+                            // Stems run on their own queue, as "Stems ready for
+                            // the decks" does.
+                            ui.separator();
+                            let stems = ui
+                                .add_enabled(stem_model.is_some(), egui::Button::new(tr("Stems")))
+                                .on_hover_text(
+                                    tr("Separated now, so decks have them at once. Kept until \
+                                     RofLoxBox quits, or for good with Keep stems on disk \
+                                     (Preferences, Stems)"),
+                                )
+                                .on_disabled_hover_text(
+                                    tr("No stem model yet: add one on the Stems page of Preferences"),
+                                );
+                            if stems.clicked() {
+                                actions.push(TrackAction::PrepareStems(ids.clone()));
+                                ui.close();
+                            }
+                        });
                         if ui
-                            .button(format!("Analyze BPM, grid and key{many}"))
-                            .on_hover_text("Detect grid and key again")
-                            .clicked()
-                        {
-                            actions.push(TrackAction::Analyze(ids.clone()));
-                            ui.close();
-                        }
-                        if ui
-                            .button(format!("Convert…{many}"))
-                            .on_hover_text("To another format, bitrate or sample rate (ffmpeg)")
+                            .button(fill(tr("Convert…{}"), &[&many]))
+                            .on_hover_text(tr("To another format, bitrate or sample rate (ffmpeg)"))
                             .clicked()
                         {
                             actions.push(TrackAction::Convert(ids.clone()));
                             ui.close();
                         }
-                        ui.menu_button(format!("Make{many}"), |ui| match &stem_model {
+                        ui.menu_button(fill(tr("Make{}"), &[&many]), |ui| match &stem_model {
                             None => {
                                 ui.label(
-                                    "No stem model yet: add one on the Stems page of Preferences",
+                                    tr("No stem model yet: add one on the Stems page of Preferences"),
                                 );
                             }
                             Some(model) => {
                                 ui.label(RichText::new(&model.name).small().weak());
                                 if ui
-                                    .button("Stems ready for the decks")
+                                    .button(tr("Stems ready for the decks"))
                                     .on_hover_text(
-                                        "Separate stems now",
+                                        tr("Separate stems now"),
                                     )
                                     .clicked()
                                 {
@@ -2617,7 +2758,7 @@ impl RofLoxBoxApp {
                                 if separating > 0 {
                                     ui.separator();
                                     if ui
-                                        .button(format!("Cancel separating ({separating})"))
+                                        .button(fill(tr("Cancel separating ({})"), &[&separating]))
                                         .clicked()
                                     {
                                         actions.push(TrackAction::CancelStems);
@@ -2628,8 +2769,8 @@ impl RofLoxBoxApp {
                         });
                         if derived.contains(&id)
                             && ui
-                                .button("Update cues from original")
-                                .on_hover_text("Copy cues, grid and key from the original")
+                                .button(tr("Update cues from original"))
+                                .on_hover_text(tr("Copy cues, grid and key from the original"))
                                 .clicked()
                         {
                             actions.push(TrackAction::UpdateFromOriginal(id));
@@ -2644,8 +2785,8 @@ impl RofLoxBoxApp {
                         }
                         ui.separator();
                         let forget = match ids.len() {
-                            1 => "Remove from collection…".to_owned(),
-                            n => format!("Remove {n} tracks from collection…"),
+                            1 => tr("Remove from collection…").to_owned(),
+                            n => crate::lang::fill(tr("Remove {} tracks from collection…"), &[&n]),
                         };
                         if ui.button(forget).clicked() {
                             actions.push(TrackAction::Forget(ids.clone()));
@@ -2738,7 +2879,7 @@ impl RofLoxBoxApp {
                 TrackAction::Duplicate(entries, playlist) => {
                     self.duplicate_entries(playlist, entries);
                 }
-                TrackAction::Analyze(ids) => self.analyze(ids, true),
+                TrackAction::Analyze(ids, parts) => self.analyze(ids, parts, true),
                 TrackAction::Convert(ids) => {
                     let replace = self.config.prefs.convert_replace.unwrap_or(false);
                     self.collection_view.converting = Some((ids, replace, false));
@@ -2747,14 +2888,14 @@ impl RofLoxBoxApp {
                 TrackAction::PrepareStems(ids) => self.prepare_stems(&ids),
                 TrackAction::CancelStems => {
                     self.stems.cancel();
-                    self.status = Some("Stem separation cancelled".into());
+                    self.status = Some(tr("Stem separation cancelled").into());
                 }
                 TrackAction::UpdateFromOriginal(id) => {
                     if self.collection.update_from_original(id) {
-                        self.status = Some("Cues, grid and key copied from the original".into());
+                        self.status = Some(tr("Cues, grid and key copied from the original").into());
                     } else {
                         self.collection_view.error =
-                            Some("The original track is no longer in the collection".into());
+                            Some(tr("The original track is no longer in the collection").into());
                     }
                 }
                 TrackAction::Edit(id) => {
@@ -2781,7 +2922,7 @@ enum TrackAction {
     Spacer(Option<usize>, u32),
     Forget(Vec<u32>),
     Edit(u32),
-    Analyze(Vec<u32>),
+    Analyze(Vec<u32>, crate::analyze::Parts),
     Convert(Vec<u32>),
     Make(Vec<u32>, crate::stems::Recipe),
     PrepareStems(Vec<u32>),
@@ -2813,11 +2954,11 @@ pub(super) fn rofloxbox_now() -> u64 {
 
 pub(super) fn reveal_label() -> &'static str {
     if cfg!(windows) {
-        "Show in Explorer"
+        tr("Show in Explorer")
     } else if cfg!(target_os = "macos") {
-        "Show in Finder"
+        tr("Show in Finder")
     } else {
-        "Show in file manager"
+        tr("Show in file manager")
     }
 }
 

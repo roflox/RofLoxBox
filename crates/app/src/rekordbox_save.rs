@@ -13,6 +13,9 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use rofloxbox_formats::anlz::{AnlzFile, Section, SongStructure};
@@ -21,6 +24,71 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::deck::{KeyNotation, format_key, parse_key};
 use crate::rekordbox_db::{Backup, HOT_CUE_COLORS, Usn, integer, now, rekordbox_closed, write};
+
+/// How far a save is with the tracks' waveforms, which take nearly all of
+/// its time; read while it runs.
+#[derive(Debug, Default)]
+pub struct Progress {
+    done: AtomicUsize,
+    total: AtomicUsize,
+    /// When the waveforms were begun.
+    started: OnceLock<Instant>,
+    /// The tracks in the making, by file name, and since when.
+    working: Mutex<Vec<(String, Instant)>>,
+}
+
+impl Progress {
+    fn start(&self, total: usize) {
+        self.total.store(total, Ordering::Relaxed);
+        let _ = self.started.set(Instant::now());
+    }
+
+    /// Makes one track's files with `make`, counting it. A file that makes
+    /// the analysis panic is one that can't be read: the save goes on.
+    fn track<R>(&self, track: &Track, make: impl FnOnce() -> Option<R>) -> Option<R> {
+        let name = track.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if let Ok(mut working) = self.working.lock() {
+            working.push((name.clone(), Instant::now()));
+        }
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make));
+        if let Ok(mut working) = self.working.lock()
+            && let Some(at) = working.iter().position(|(n, _)| *n == name)
+        {
+            working.remove(at);
+        }
+        self.done.fetch_add(1, Ordering::Relaxed);
+        made.unwrap_or_else(|_| {
+            crate::deck::note(format!("Analysing {} crashed: left out", track.path.display()));
+            None
+        })
+    }
+
+    /// The track longest in the making, and for how long.
+    pub fn slowest(&self) -> Option<(String, Duration)> {
+        let working = self.working.lock().ok()?;
+        working.iter().min_by_key(|(_, at)| *at).map(|(name, at)| (name.clone(), at.elapsed()))
+    }
+
+    /// Tracks done and in all; `None` before the waveforms are begun, or
+    /// without any to make.
+    pub fn tracks(&self) -> Option<(usize, usize)> {
+        let total = self.total.load(Ordering::Relaxed);
+        (total > 0).then(|| (self.done.load(Ordering::Relaxed).min(total), total))
+    }
+
+    /// How long the waveforms have been in the making.
+    pub fn elapsed(&self) -> Duration {
+        self.started.get().map_or(Duration::ZERO, Instant::elapsed)
+    }
+
+    /// How long the rest should take, going by the tracks done; `None`
+    /// until there are enough of them to tell.
+    pub fn left(&self) -> Option<Duration> {
+        let (done, total) = self.tracks()?;
+        let each = (done >= 10).then(|| self.elapsed().as_secs_f64() / done as f64)?;
+        Some(Duration::from_secs_f64(each * (total - done) as f64))
+    }
+}
 
 /// The collection as it is to be saved; only one read from rekordbox has
 /// one ([`Snapshot::of`]).
@@ -46,6 +114,8 @@ pub struct Snapshot {
     /// for every track, replacing rekordbox's (else only where there are
     /// none); sections set by hand always do.
     pub own_phrases: bool,
+    /// Where saving it tells how far it is.
+    pub progress: Arc<Progress>,
 }
 
 impl Snapshot {
@@ -60,6 +130,7 @@ impl Snapshot {
             added: collection.added_to_rekordbox.clone(),
             add_all: false,
             own_phrases: false,
+            progress: Arc::default(),
         })
     }
 
@@ -74,6 +145,7 @@ impl Snapshot {
             added: Vec::new(),
             add_all: true,
             own_phrases: false,
+            progress: Arc::default(),
         }
     }
 }
@@ -389,6 +461,9 @@ impl<'a> Library<'a> {
                 plan.saved.paths_fixed += 1;
             }
         }
+        // Tracks just added have their analysis queued already; its files
+        // aren't there yet, which must not queue it again.
+        let queued: HashSet<String> = self.analyses.iter().map(|(id, ..)| id.clone()).collect();
         for track in &snapshot.tracks {
             let path = path_key(&track.path.to_string_lossy());
             let Some(rows) = self.contents.get(&path).cloned() else { continue };
@@ -415,7 +490,7 @@ impl<'a> Library<'a> {
             // In rekordbox without analysis (added before RofLoxBox wrote
             // it): it gets RofLoxBox's, so rekordbox shows its waveform.
             if track.path.is_file() {
-                for row in &rows {
+                for row in rows.iter().filter(|row| !queued.contains(&row.id)) {
                     let dat = share.join(row.analysis.trim_start_matches('/'));
                     let job = if row.analysis.is_empty() {
                         AnalysisJob::Missing
@@ -464,7 +539,7 @@ impl<'a> Library<'a> {
         if let Some(playlists) = &snapshot.playlists {
             self.save_playlists(playlists, &by_id, &mut plan)?;
         }
-        self.write_analyses(share, &mut plan)?;
+        self.write_analyses(share, &mut plan, &snapshot.progress)?;
         Ok(plan)
     }
 
@@ -514,12 +589,18 @@ impl<'a> Library<'a> {
     /// Writes the queued analysis files, several tracks at a time (each is
     /// worked out from its audio); a track whose audio can't be read is
     /// left for rekordbox to analyse, as before.
-    fn write_analyses(&mut self, share: &Path, plan: &mut Plan) -> Result<()> {
+    fn write_analyses(
+        &mut self,
+        share: &Path,
+        plan: &mut Plan,
+        progress: &Progress,
+    ) -> Result<()> {
         plan.saved.unanalysed += self.unanalysed;
         let jobs = std::mem::take(&mut self.analyses);
         let kept = self.repair.clone();
         let own = self.own_phrases;
-        let written = parallel(&jobs, |(_, uuid, track, job)| match job {
+        progress.start(jobs.len());
+        let write = |uuid: &str, track: &Track, job: &AnalysisJob| match job {
             AnalysisJob::Refresh(analysis) => {
                 let name = track.path.file_name()?.to_string_lossy().into_owned();
                 let dat = share.join(analysis.trim_start_matches('/'));
@@ -566,6 +647,9 @@ impl<'a> Library<'a> {
                 .map(|()| analysis.clone())
             }
             _ => write_track_analysis(share, uuid, track),
+        };
+        let written = parallel(&jobs, |(_, uuid, track, job)| {
+            progress.track(track, || write(uuid, track, job))
         });
         for ((id, _, _, job), analysis) in jobs.iter().zip(written) {
             match (analysis, job) {
@@ -1541,8 +1625,6 @@ fn analysis_path(uuid: &str) -> Option<String> {
 /// `f` of each item, several at a time (all cores but one, at most six:
 /// each may hold a decoded track); in the items' order.
 fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let threads = std::thread::available_parallelism()
         .map_or(2, |n| n.get().saturating_sub(1).clamp(1, 6))
         .min(items.len().max(1));
@@ -2428,6 +2510,26 @@ mod tests {
         let _ = two;
     }
 
+    /// A track whose analysis panics is left out and counted; it isn't
+    /// shown as in the making any more.
+    #[test]
+    fn a_crashing_track_does_not_stop_the_save() {
+        let root = folder("crash");
+        let track = collection(&root).tracks[0].clone();
+        let progress = Progress::default();
+        progress.start(2);
+        let made = parallel(&[true, false], |&bad| {
+            progress.track(&track, || {
+                assert!(!bad, "a broken file");
+                Some(1)
+            })
+        });
+        assert_eq!(made, [None, Some(1)]);
+        assert_eq!(progress.tracks(), Some((2, 2)));
+        assert!(progress.slowest().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A library made from nothing reads back empty (its defaults in place),
     /// then takes the whole collection: tracks and playlists.
     #[test]
@@ -2465,6 +2567,7 @@ mod tests {
         let snapshot = Snapshot::for_new_library(&c, count);
         let saved = save(&path, "secret", &snapshot, &root.join("b"), false, false).unwrap();
         assert_eq!(saved.added, 1);
+        assert_eq!(snapshot.progress.tracks(), Some((1, 1)), "each track once");
         let reread = crate::rekordbox_db::open_any(&path, "secret").unwrap().library;
         assert_eq!(reread.tracks.len(), 1);
         assert_eq!(reread.tracks[0].cues.len(), 1);

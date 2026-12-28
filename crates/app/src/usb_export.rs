@@ -426,8 +426,10 @@ pub(crate) fn write_analysis(
         None => {
             let audio = rofloxbox_audio::decode_file(&track.path)
                 .with_context(|| format!("reading {}", track.path.display()))?;
-            let (dat, ext) = own_analysis(&audio, file_path, track, method);
-            (dat, Some(ext), Some(three_band_analysis(&audio, file_path)))
+            // Both need the bands: worked out once.
+            let bands = rofloxbox_audio::band_waveform(&audio);
+            let (dat, ext) = own_analysis(&audio, &bands, file_path, track, method);
+            (dat, Some(ext), Some(three_band_analysis(&bands, file_path)))
         }
     };
     std::fs::write(&dat_path, dat.to_bytes())?;
@@ -792,7 +794,7 @@ pub(crate) fn write_three_band(
 ) -> Result<()> {
     let audio = rofloxbox_audio::decode_file(&track.path)
         .with_context(|| format!("reading {}", track.path.display()))?;
-    let two_ex = three_band_analysis(&audio, file_path);
+    let two_ex = three_band_analysis(&rofloxbox_audio::band_waveform(&audio), file_path);
     std::fs::write(below(root, analyze_path).with_extension("2EX"), two_ex.to_bytes())?;
     Ok(())
 }
@@ -802,8 +804,7 @@ pub(crate) fn write_three_band(
 /// rekordbox lays them out: each band's levels 0–127, and in `PWVC` each
 /// band's level its peak stands for (the peak is 1.27 of it; never under
 /// 80).
-fn three_band_analysis(audio: &rofloxbox_audio::TrackAudio, file_path: &str) -> AnlzFile {
-    let bands = rofloxbox_audio::band_waveform(audio);
+fn three_band_analysis(bands: &[[f32; 3]], file_path: &str) -> AnlzFile {
     let peaks: [f32; 3] = std::array::from_fn(|b| {
         bands.iter().map(|c| c[b]).fold(0f32, f32::max).max(1e-6)
     });
@@ -848,12 +849,12 @@ fn three_band_analysis(audio: &rofloxbox_audio::TrackAudio, file_path: &str) -> 
 /// `.DAT` and `.EXT` worked out from the audio, in rekordbox's section order.
 fn own_analysis(
     audio: &rofloxbox_audio::TrackAudio,
+    bands: &[[f32; 3]],
     file_path: &str,
     track: &CollectionTrack,
     method: AnalysisMethod,
 ) -> (AnlzFile, AnlzFile) {
     let peaks = rofloxbox_audio::peak_waveform(audio);
-    let bands = rofloxbox_audio::band_waveform(audio);
     // As floats, once, for rekordbox's analyses.
     let samples = audio.to_f32();
     let top = peaks.iter().copied().fold(0f32, f32::max).max(1e-6);

@@ -1,13 +1,14 @@
 //! The Deck, Mixer, Analysis, EDIT and View pages of the Preferences window.
 
+use crate::lang::{fill, tr};
 use eframe::egui::{self, RichText, Ui};
 
-use crate::config::{CrossfaderCurveSetting, FaderCurveSetting, Preferences, Theme};
+use crate::config::{CrossfaderCurveSetting, DrawEngine, FaderCurveSetting, Preferences, Theme};
 use crate::deck::TempoRange;
 use crate::widgets::help;
 
 /// Pages of the Preferences window.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PrefsTab {
     #[default]
@@ -42,16 +43,16 @@ impl PrefsTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            PrefsTab::Deck => "Deck",
-            PrefsTab::Mixer => "Mixer",
-            PrefsTab::Analysis => "Analysis",
+            PrefsTab::Deck => tr("Deck"),
+            PrefsTab::Mixer => tr("Mixer"),
+            PrefsTab::Analysis => tr("Analysis"),
             PrefsTab::Edit => "EDIT",
-            PrefsTab::Keyboard => "Keyboard",
-            PrefsTab::Stems => "Stems",
-            PrefsTab::Library => "Library",
-            PrefsTab::View => "View",
-            PrefsTab::Waveforms => "Waveforms",
-            PrefsTab::Audio => "Audio",
+            PrefsTab::Keyboard => tr("Keyboard"),
+            PrefsTab::Stems => tr("Stems"),
+            PrefsTab::Library => tr("Library"),
+            PrefsTab::View => tr("View"),
+            PrefsTab::Waveforms => tr("Waveforms"),
+            PrefsTab::Audio => tr("Audio"),
         }
     }
 }
@@ -72,52 +73,115 @@ fn section(ui: &mut Ui, title: &str, help: &str, body: impl FnOnce(&mut Ui)) {
 fn lock(ui: &mut Ui, locked: &mut bool) -> bool {
     let before = *locked;
     ui.horizontal(|ui| {
-        ui.radio_value(locked, true, "Lock");
-        ui.radio_value(locked, false, "Unlock");
+        ui.radio_value(locked, true, tr("Lock"));
+        ui.radio_value(locked, false, tr("Unlock"));
     });
     *locked != before
 }
 
 /// How things look: theme, sizes, keys; returns whether anything changed.
-pub fn view_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
+/// `restart`: set when "Restart now" is clicked.
+pub fn view_prefs(ui: &mut Ui, p: &mut Preferences, restart: &mut bool) -> bool {
     let before = p.clone();
-    section(ui, "Theme", "Waveforms stay dark.", |ui| {
-        ui.radio_value(&mut p.theme, Theme::Dark, "Dark");
-        ui.radio_value(&mut p.theme, Theme::Light, "Light");
-        ui.radio_value(&mut p.theme, Theme::System, "System")
-            .on_hover_text("Follows the system");
+    section(ui, tr("Language"), tr("Texts without a translation show in English."), |ui| {
+        ui.horizontal(|ui| {
+            let languages = crate::lang::all();
+            let now = languages.iter().find(|(code, _)| *code == p.language);
+            egui::ComboBox::from_id_salt("language")
+                .selected_text(now.map_or("English", |(_, name)| name.as_str()))
+                .show_ui(ui, |ui| {
+                    for (code, name) in &languages {
+                        ui.selectable_value(&mut p.language, code.clone(), name);
+                    }
+                });
+            let folder = ui.button(tr("Open languages folder")).on_hover_text(tr(
+                "To change a language, copy its file from the built-in folder there next to that folder, edit it and click Reload. To add one, copy en.toml and name it by its code, like de.toml",
+            ));
+            if ui
+                .button(tr("Reload"))
+                .on_hover_text(tr("Looks for language files again, and shows changes to the chosen one"))
+                .clicked()
+            {
+                crate::lang::reload(&p.language);
+            }
+            if folder.clicked() {
+                let dir = crate::lang::folder();
+                crate::lang::write_built_in();
+                crate::app::open_folder(&dir);
+            }
+        });
     });
-    section(ui, "Text size", "Lists, menus and windows; not deck labels.", |ui| {
+    section(ui, tr("Theme"), tr("Waveforms stay dark."), |ui| {
+        ui.radio_value(&mut p.theme, Theme::Dark, tr("Dark"));
+        ui.radio_value(&mut p.theme, Theme::Light, tr("Light"));
+        ui.radio_value(&mut p.theme, Theme::System, tr("System"))
+            .on_hover_text(tr("Follows the system"));
+    });
+    section(
+        ui,
+        tr("Drawing engine"),
+        tr("What draws the window. Try another if the screen flickers or stays \
+         blank. Used from the next start; one that can't open the window is \
+         given up for Automatic at the start after."),
+        |ui| {
+            for &engine in DrawEngine::choices() {
+                let label = if engine == DrawEngine::Automatic {
+                    crate::lang::fill(tr("Automatic ({})"), &[&engine.resolved().name()])
+                } else {
+                    engine.name().to_owned()
+                };
+                ui.radio_value(&mut p.draw_engine, engine, label);
+            }
+            let running = crate::DRAW_ENGINE.get().copied().unwrap_or_default();
+            if running.resolved() != p.draw_engine.resolved() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(fill(tr("Now drawn with {}: restart to switch"), &[&running.resolved().name()]))
+                        .small()
+                        .weak(),
+                    );
+                    *restart = ui
+                        .button(tr("Restart now"))
+                        .on_hover_text(
+                            tr("Saves and quits, then starts again with the same tracks \
+                             loaded. Playback stops; a recording running is finished."),
+                        )
+                        .clicked();
+                });
+            }
+        },
+    );
+    section(ui, tr("Text size"), tr("Lists, menus and windows; not deck labels."), |ui| {
         ui.horizontal(|ui| {
             ui.add(egui::Slider::new(&mut p.text_scale, 50..=200).suffix(" %").step_by(5.0));
-            if ui.add_enabled(p.text_scale != 100, egui::Button::new("Reset")).clicked() {
+            if ui.add_enabled(p.text_scale != 100, egui::Button::new(tr("Reset"))).clicked() {
                 p.text_scale = 100;
             }
         });
     });
-    section(ui, "Button size", "The decks' buttons and pads: smaller fits more on screen.", |ui| {
+    section(ui, tr("Button size"), tr("The decks' buttons and pads: smaller fits more on screen."), |ui| {
         ui.horizontal(|ui| {
             ui.add(egui::Slider::new(&mut p.button_scale, 50..=150).suffix(" %").step_by(5.0));
-            if ui.add_enabled(p.button_scale != 100, egui::Button::new("Reset")).clicked() {
+            if ui.add_enabled(p.button_scale != 100, egui::Button::new(tr("Reset"))).clicked() {
                 p.button_scale = 100;
             }
         });
     });
-    section(ui, "Tempo display size", "The ring with the BPM by each deck.", |ui| {
+    section(ui, tr("Tempo display size"), tr("The ring with the BPM by each deck."), |ui| {
         ui.horizontal(|ui| {
             ui.add(egui::Slider::new(&mut p.tempo_display_scale, 50..=200).suffix(" %").step_by(5.0));
-            if ui.add_enabled(p.tempo_display_scale != 100, egui::Button::new("Reset")).clicked() {
+            if ui.add_enabled(p.tempo_display_scale != 100, egui::Button::new(tr("Reset"))).clicked() {
                 p.tempo_display_scale = 100;
             }
         });
     });
-    section(ui, "Key display format", "On decks and in lists.", |ui| {
+    section(ui, tr("Key display format"), tr("On decks and in lists."), |ui| {
         use crate::deck::KeyNotation;
-        ui.radio_value(&mut p.key_notation, KeyNotation::Alphanumeric, "Alphanumeric (4A, 8B)");
-        ui.radio_value(&mut p.key_notation, KeyNotation::Classic, "Classic (Fm, C)");
+        ui.radio_value(&mut p.key_notation, KeyNotation::Alphanumeric, tr("Alphanumeric (4A, 8B)"));
+        ui.radio_value(&mut p.key_notation, KeyNotation::Classic, tr("Classic (Fm, C)"));
         ui.horizontal(|ui| {
-            ui.checkbox(&mut p.highlight_compatible_keys, "Highlight compatible keys in the track lists");
-            help(ui, "Keys that mix with the master deck's turn green.");
+            ui.checkbox(&mut p.highlight_compatible_keys, tr("Highlight compatible keys in the track lists"));
+            help(ui, tr("Keys that mix with the master deck's turn green."));
         });
     });
     *p != before
@@ -129,10 +193,10 @@ pub fn waveform_prefs(ui: &mut Ui, p: &mut Preferences, drawing: &mut crate::wav
     let (before, drawing_before) = (p.clone(), *drawing);
     section(
         ui,
-        "Drawing",
-        "How the RGB waveforms are drawn; also picked above the waveforms, next to RGB and \
+        tr("Drawing"),
+        tr("How the RGB waveforms are drawn; also picked above the waveforms, next to RGB and \
          3-Band. Simplest uses rekordbox's own detail, the others work tracks out four times \
-         finer from the audio; loaded tracks follow a change at once.",
+         finer from the audio; loaded tracks follow a change at once."),
         |ui| {
             for choice in WaveformDrawing::ALL {
                 let label = if choice == WaveformDrawing::default() {
@@ -144,14 +208,14 @@ pub fn waveform_prefs(ui: &mut Ui, p: &mut Preferences, drawing: &mut crate::wav
             }
         },
     );
-    section(ui, "Waveforms", "", |ui| {
-        ui.checkbox(&mut p.eq_waveforms, "Waveforms follow the EQ")
-            .on_hover_text("Cut bands shrink in the waveforms");
-        ui.checkbox(&mut p.scroll_zoom, "Scroll over a waveform to zoom").on_hover_text(
-            "Wheel, scroll or pinch",
+    section(ui, tr("Waveforms"), "", |ui| {
+        ui.checkbox(&mut p.eq_waveforms, tr("Waveforms follow the EQ"))
+            .on_hover_text(tr("Cut bands shrink in the waveforms"));
+        ui.checkbox(&mut p.scroll_zoom, tr("Scroll over a waveform to zoom")).on_hover_text(
+            tr("Wheel, scroll or pinch"),
         );
     });
-    section(ui, "Look", "Gradients of each drawing and colours.", |ui| {
+    section(ui, tr("Look"), tr("Gradients of each drawing and colours."), |ui| {
         crate::waveform_look::look_prefs(ui, &mut p.waveform_look);
     });
     *p != before || *drawing != drawing_before
@@ -160,32 +224,32 @@ pub fn waveform_prefs(ui: &mut Ui, p: &mut Preferences, drawing: &mut crate::wav
 /// How tracks are analysed; returns whether anything changed.
 pub fn analysis_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
     let before = p.clone();
-    section(ui, "Method", "For tracks rekordbox hasn't analysed.", |ui| {
+    section(ui, tr("Method"), tr("For tracks rekordbox hasn't analysed."), |ui| {
         use crate::deck::AnalysisMethod;
-        ui.radio_value(&mut p.analysis, AnalysisMethod::Rekordbox, "rekordbox-compatible");
-        ui.radio_value(&mut p.analysis, AnalysisMethod::RofLoxBox, "RofLoxBox (quicker)");
+        ui.radio_value(&mut p.analysis, AnalysisMethod::Rekordbox, tr("rekordbox-compatible"));
+        ui.radio_value(&mut p.analysis, AnalysisMethod::RofLoxBox, tr("RofLoxBox (quicker)"));
     });
-    section(ui, "Sections", "Intro, build-up, drop, … on the waveforms.", |ui| {
-        ui.radio_value(&mut p.file_sections, false, "Worked out by RofLoxBox, for every track");
+    section(ui, tr("Sections"), tr("Intro, build-up, drop, … on the waveforms."), |ui| {
+        ui.radio_value(&mut p.file_sections, false, tr("Worked out by RofLoxBox, for every track"));
         ui.radio_value(
             &mut p.file_sections,
             true,
-            "From the track's analysis files when it has them",
+            tr("From the track's analysis files when it has them"),
         );
         help(
             ui,
-            "Sections you set by hand win either way. Also what goes into the analysis \
-             files when saving to the library and exporting to USB. Takes effect as tracks load.",
+            tr("Sections you set by hand win either way. Also what goes into the analysis \
+             files when saving to the library and exporting to USB. Takes effect as tracks load."),
         );
     });
-    section(ui, "On load", "", |ui| {
+    section(ui, tr("On load"), "", |ui| {
         ui.horizontal(|ui| {
-            ui.checkbox(&mut p.analyze_on_load, "Analyze BPM, beat grid and key on load");
-            help(ui, "Only for tracks missing them; edited ones are kept.");
+            ui.checkbox(&mut p.analyze_on_load, tr("Analyze BPM, beat grid and key on load"));
+            help(ui, tr("Only for tracks missing them; edited ones are kept."));
         });
     });
     ui.add_space(8.0);
-    if ui.button("Reset to defaults").clicked() {
+    if ui.button(tr("Reset to defaults")).clicked() {
         let defaults = Preferences::default();
         p.analysis = defaults.analysis;
         p.analyze_on_load = defaults.analyze_on_load;
@@ -196,23 +260,23 @@ pub fn analysis_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
 /// The EDIT mode's settings; returns whether anything changed.
 pub fn edit_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
     let before = p.clone();
-    section(ui, "Playback", "", |ui| {
-        ui.checkbox(&mut p.edit_follow_playhead, "Follow playhead")
-            .on_hover_text("The view scrolls along while playing");
+    section(ui, tr("Playback"), "", |ui| {
+        ui.checkbox(&mut p.edit_follow_playhead, tr("Follow playhead"))
+            .on_hover_text(tr("The view scrolls along while playing"));
     });
-    section(ui, "Automation", "", |ui| {
-        ui.checkbox(&mut p.edit_eq_boost, "EQ can boost above 0 dB")
-            .on_hover_text("Otherwise EQ points stop at 0 dB unless you hold Option/Alt");
+    section(ui, tr("Automation"), "", |ui| {
+        ui.checkbox(&mut p.edit_eq_boost, tr("EQ can boost above 0 dB"))
+            .on_hover_text(tr("Otherwise EQ points stop at 0 dB unless you hold Option/Alt"));
     });
     if p.edit_delete.is_some() {
-        section(ui, "Deleting audio", "What a deck's deleted audio takes along.", |ui| {
-            if ui.button("Ask again before deleting audio").clicked() {
+        section(ui, tr("Deleting audio"), tr("What a deck's deleted audio takes along."), |ui| {
+            if ui.button(tr("Ask again before deleting audio")).clicked() {
                 p.edit_delete = None;
             }
         });
     }
     ui.add_space(8.0);
-    if ui.button("Reset to defaults").clicked() {
+    if ui.button(tr("Reset to defaults")).clicked() {
         let defaults = Preferences::default();
         p.edit_follow_playhead = defaults.edit_follow_playhead;
         p.edit_eq_boost = defaults.edit_eq_boost;
@@ -225,12 +289,12 @@ pub fn edit_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
 pub fn deck_prefs(ui: &mut Ui, p: &mut Preferences, decks: usize) -> bool {
     let before = p.clone();
     {
-        section(ui, "Locks", "Locked: a playing deck is kept from these.", |ui| {
+        section(ui, tr("Locks"), tr("Locked: a playing deck is kept from these."), |ui| {
             egui::Grid::new("locks").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                 let locks = [
-                    ("Eject/Load Lock", "A playing deck can't be loaded or ejected.", &mut p.load_lock),
-                    ("Needle Lock", "The small waveform of a playing deck doesn't jump.", &mut p.needle_lock),
-                    ("Memory Cue Call Lock", "No memory cue calls on a playing deck.", &mut p.memory_call_lock),
+                    (tr("Eject/Load Lock"), tr("A playing deck can't be loaded or ejected."), &mut p.load_lock),
+                    (tr("Needle Lock"), tr("The small waveform of a playing deck doesn't jump."), &mut p.needle_lock),
+                    (tr("Memory Cue Call Lock"), tr("No memory cue calls on a playing deck."), &mut p.memory_call_lock),
                 ];
                 for (name, help, locked) in locks {
                     ui.horizontal(|ui| {
@@ -242,85 +306,85 @@ pub fn deck_prefs(ui: &mut Ui, p: &mut Preferences, decks: usize) -> bool {
                 }
             });
         });
-        section(ui, "Load", "", |ui| {
-            ui.checkbox(&mut p.start_at_first_cue, "Start at the first cue");
-            ui.checkbox(&mut p.instant_doubles, "Instant Doubles")
-                .on_hover_text("Loading a playing track picks up where it is");
+        section(ui, tr("Load"), "", |ui| {
+            ui.checkbox(&mut p.start_at_first_cue, tr("Start at the first cue"));
+            ui.checkbox(&mut p.instant_doubles, tr("Instant Doubles"))
+                .on_hover_text(tr("Loading a playing track picks up where it is"));
         });
-        section(ui, "Auto Gain", "Evens out loudness. Drag a deck's dB value to change it.", |ui| {
-            ui.checkbox(&mut p.auto_gain, "Play tracks at their track gain");
+        section(ui, tr("Auto Gain"), tr("Evens out loudness. Drag a deck's dB value to change it."), |ui| {
+            ui.checkbox(&mut p.auto_gain, tr("Play tracks at their track gain"));
         });
-        section(ui, "Track End Warning", "Blinks the deck red this long before the end.", |ui| {
+        section(ui, tr("Track End Warning"), tr("Blinks the deck red this long before the end."), |ui| {
             ui.add(
                 egui::Slider::new(&mut p.track_end_warning, 0..=60)
                     .suffix(" s")
-                    .custom_formatter(|v, _| if v == 0.0 { "Off".into() } else { format!("{v:.0}") }),
+                    .custom_formatter(|v, _| if v == 0.0 { tr("Off").into() } else { format!("{v:.0}") }),
             );
         });
-        section(ui, "Tempo ranges", "TEMPO RANGE steps through these. WIDE is ±100 %.", |ui| {
+        section(ui, tr("Tempo ranges"), tr("TEMPO RANGE steps through these. WIDE is ±100 %."), |ui| {
             tempo_ranges(ui, &mut p.tempo_ranges);
         });
-        section(ui, "Beat Sync master", "The loudest playing deck takes over.", |ui| {
-            ui.checkbox(&mut p.auto_master, "Pass MASTER on when the master deck leaves the mix");
+        section(ui, tr("Beat Sync master"), tr("The loudest playing deck takes over."), |ui| {
+            ui.checkbox(&mut p.auto_master, tr("Pass MASTER on when the master deck leaves the mix"));
         });
         section(
             ui,
-            "Memory points",
-            "The most memory cues and loops a track may have; storing more is refused. rekordbox \
+            tr("Memory points"),
+            tr("The most memory cues and loops a track may have; storing more is refused. rekordbox \
              keeps 10 per track. More can lead to unexpected behaviour: rekordbox, its exports \
-             and CDJs or other players may drop the extra ones, or not show them all.",
+             and CDJs or other players may drop the extra ones, or not show them all."),
             |ui| {
                 ui.add(
                     egui::Slider::new(&mut p.memory_points_limit, 0..=100)
-                        .text("per track")
+                        .text(tr("per track"))
                         .custom_formatter(|v, _| {
-                            if v == 0.0 { "No limit".into() } else { format!("{v:.0}") }
+                            if v == 0.0 { tr("No limit").into() } else { format!("{v:.0}") }
                         }),
                 );
                 let rekordbox = crate::deck::REKORDBOX_MEMORY_POINTS;
                 if p.memory_points_limit != rekordbox
-                    && ui.button(format!("Back to rekordbox's {rekordbox}")).clicked()
+                    && ui.button(fill(tr("Back to rekordbox's {}"), &[&rekordbox])).clicked()
                 {
                     p.memory_points_limit = rekordbox;
                 }
             },
         );
-        section(ui, "CALL ◀ ▶ during loop playback", "Loop ½ / ×2 can also be mapped in Controller.", |ui| {
-            ui.radio_value(&mut p.call_resizes_loop, false, "Moves between memory cues and loops");
-            ui.radio_value(&mut p.call_resizes_loop, true, "Halves / doubles the loop (Pioneer)");
+        section(ui, tr("CALL ◀ ▶ during loop playback"), tr("Loop ½ / ×2 can also be mapped in Controller."), |ui| {
+            ui.radio_value(&mut p.call_resizes_loop, false, tr("Moves between memory cues and loops"));
+            ui.radio_value(&mut p.call_resizes_loop, true, tr("Halves / doubles the loop (Pioneer)"));
         });
-        section(ui, "Hot Cue Gate", "On: a hot cue on a playing deck also stops on release.", |ui| {
-            ui.checkbox(&mut p.gate_while_playing, "Gate also while playing");
+        section(ui, tr("Hot Cue Gate"), tr("On: a hot cue on a playing deck also stops on release."), |ui| {
+            ui.checkbox(&mut p.gate_while_playing, tr("Gate also while playing"));
         });
-        section(ui, "Auto Cue", "On load, cue where the music starts.", |ui| {
+        section(ui, tr("Auto Cue"), tr("On load, cue where the music starts."), |ui| {
             ui.horizontal(|ui| {
-                ui.label("Auto Cue Level");
+                ui.label(tr("Auto Cue Level"));
                 egui::ComboBox::from_id_salt("auto cue level")
                     .selected_text(format!("{:.0} dB", p.auto_cue_level_db))
                     .show_ui(ui, |ui| {
                         for db in [-36.0, -42.0, -48.0, -54.0, -60.0, -66.0, -72.0, -78.0] {
-                            ui.selectable_value(&mut p.auto_cue_level_db, db, format!("{db:.0} dB"));
+                            ui.selectable_value(&mut p.auto_cue_level_db, db, fill(tr("{} dB"), &[&format!("{:.0}", db)]));
                         }
                     });
             });
             ui.horizontal_wrapped(|ui| {
                 for deck in 0..decks {
-                    ui.checkbox(&mut p.auto_cue[deck], format!("Deck {}", deck + 1));
+                    ui.checkbox(&mut p.auto_cue[deck], fill(tr("Deck {}"), &[&(deck + 1)]));
                 }
             });
         });
-        section(ui, "Vinyl Speed Adjust", "0 s is instant.", |ui| {
-            ui.add(egui::Slider::new(&mut p.vinyl_start, 0.0..=1.0).suffix(" s").text("Touch/Release (start up)"));
-            ui.add(egui::Slider::new(&mut p.vinyl_brake, 0.0..=3.0).suffix(" s").text("Brake (stop)"));
+        section(ui, tr("Vinyl Speed Adjust"), tr("0 s is instant."), |ui| {
+            ui.add(egui::Slider::new(&mut p.vinyl_start, 0.0..=1.0).suffix(" s").text(tr("Touch/Release (start up)")));
+            ui.add(egui::Slider::new(&mut p.vinyl_brake, 0.0..=3.0).suffix(" s").text(tr("Brake (stop)")));
         });
-        section(ui, "Jog", "", |ui| {
-            ui.add(egui::Slider::new(&mut p.scratch_sensitivity, 0.25..=3.0).text("Scratch sensitivity"))
-                .on_hover_text("Jog top, VINYL on");
-            ui.add(egui::Slider::new(&mut p.bend_sensitivity, 0.25..=4.0).text("Pitch bend sensitivity"))
-                .on_hover_text("Jog side, or top with VINYL off");
+        section(ui, tr("Jog"), "", |ui| {
+            ui.add(egui::Slider::new(&mut p.scratch_sensitivity, 0.25..=3.0).text(tr("Scratch sensitivity")))
+                .on_hover_text(tr("Jog top, VINYL on"));
+            ui.add(egui::Slider::new(&mut p.bend_sensitivity, 0.25..=4.0).text(tr("Pitch bend sensitivity")))
+                .on_hover_text(tr("Jog side, or top with VINYL off"));
         });
         ui.add_space(8.0);
-        if ui.button("Reset to defaults").clicked() {
+        if ui.button(tr("Reset to defaults")).clicked() {
             let defaults = Preferences::default();
             p.load_lock = defaults.load_lock;
             p.needle_lock = defaults.needle_lock;
@@ -348,7 +412,7 @@ pub fn deck_prefs(ui: &mut Ui, p: &mut Preferences, decks: usize) -> bool {
 /// Mixer settings; returns whether anything changed.
 pub fn mixer_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
     let before = p.clone();
-    section(ui, "Beat FX to step through", "A controller's next / previous FX buttons go through these.", |ui| {
+    section(ui, tr("Beat FX to step through"), tr("A controller's next / previous FX buttons go through these."), |ui| {
         ui.horizontal_wrapped(|ui| {
             for kind in rofloxbox_audio::BeatFxKind::ALL {
                 let mut on = p.beat_fx_cycle.contains(&kind);
@@ -361,51 +425,51 @@ pub fn mixer_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
             }
         });
         if p.beat_fx_cycle.is_empty() {
-            ui.label(egui::RichText::new("None chosen: all of them.").small().weak());
+            ui.label(egui::RichText::new(tr("None chosen: all of them.")).small().weak());
         }
     });
-    section(ui, "Crossfader Curve", "", |ui| {
+    section(ui, tr("Crossfader Curve"), "", |ui| {
         for curve in CrossfaderCurveSetting::ALL {
             ui.radio_value(&mut p.crossfader_curve, curve, curve.label());
         }
     });
-    section(ui, "Channel Fader Curve", "", |ui| {
+    section(ui, tr("Channel Fader Curve"), "", |ui| {
         for curve in FaderCurveSetting::ALL {
             ui.radio_value(&mut p.fader_curve, curve, curve.label());
         }
     });
-    section(ui, "EQ Type", "Defaults as on the DJM-900NXS2.", |ui| {
+    section(ui, tr("EQ Type"), tr("Defaults as on the DJM-900NXS2."), |ui| {
         ui.radio_value(
             &mut p.isolator,
             true,
-            "Isolator (+6 dB … −∞)",
+            tr("Isolator (+6 dB … −∞)"),
         );
-        ui.radio_value(&mut p.isolator, false, "EQ (+6 dB … −26 dB)");
+        ui.radio_value(&mut p.isolator, false, tr("EQ (+6 dB … −26 dB)"));
         let hz =
             |ui: &mut Ui, value: &mut f32, label: &str, range: std::ops::RangeInclusive<f32>| {
                 ui.add(egui::Slider::new(value, range).logarithmic(true).suffix(" Hz").text(label));
             };
         if p.isolator {
-            hz(ui, &mut p.iso_low_hz, "LOW / MID split", 80.0..=800.0);
-            hz(ui, &mut p.iso_high_hz, "MID / HI split", 1_500.0..=10_000.0);
+            hz(ui, &mut p.iso_low_hz, tr("LOW / MID split"), 80.0..=800.0);
+            hz(ui, &mut p.iso_high_hz, tr("MID / HI split"), 1_500.0..=10_000.0);
         } else {
             hz(ui, &mut p.eq_low_hz, "LOW", 30.0..=300.0);
             hz(ui, &mut p.eq_mid_hz, "MID", 300.0..=4_000.0);
             hz(ui, &mut p.eq_high_hz, "HI", 3_000.0..=16_000.0);
         }
     });
-    section(ui, "Knobs", "Scroll over a knob to turn it; hold Shift for fine steps.", |ui| {
+    section(ui, tr("Knobs"), tr("Scroll over a knob to turn it; hold Shift for fine steps."), |ui| {
         ui.add(
             egui::Slider::new(&mut p.knob_scroll, 0.0..=4.0)
-                .text("Scroll sensitivity")
-                .custom_formatter(|v, _| if v == 0.0 { "Off".into() } else { format!("{v:.2}×") }),
+                .text(tr("Scroll sensitivity"))
+                .custom_formatter(|v, _| if v == 0.0 { tr("Off").into() } else { format!("{v:.2}×") }),
         );
     });
-    section(ui, "Master Limiter", "", |ui| {
-        ui.checkbox(&mut p.limiter, "Soften peaks before they clip");
+    section(ui, tr("Master Limiter"), "", |ui| {
+        ui.checkbox(&mut p.limiter, tr("Soften peaks before they clip"));
     });
     ui.add_space(8.0);
-    if ui.button("Reset to defaults").clicked() {
+    if ui.button(tr("Reset to defaults")).clicked() {
         let defaults = Preferences::default();
         p.crossfader_curve = defaults.crossfader_curve;
         p.fader_curve = defaults.fader_curve;
@@ -431,8 +495,8 @@ fn tempo_ranges(ui: &mut Ui, ranges: &mut Vec<TempoRange>) {
         |ui| {
             for &range in ranges.iter() {
                 ui.label(range.label());
-                let button = ui.add_enabled(!last, egui::Button::new("Delete").small());
-                if button.on_disabled_hover_text("At least one range stays").clicked() {
+                let button = ui.add_enabled(!last, egui::Button::new(tr("Delete")).small());
+                if button.on_disabled_hover_text(tr("At least one range stays")).clicked() {
                     delete = Some(range);
                 }
                 ui.end_row();
@@ -445,11 +509,11 @@ fn tempo_ranges(ui: &mut Ui, ranges: &mut Vec<TempoRange>) {
     ui.horizontal(|ui| {
         let id = ui.id().with("new tempo range");
         let mut percent: u8 = ui.data(|d| d.get_temp(id)).unwrap_or(12);
-        ui.label("Add ±");
+        ui.label(tr("Add ±"));
         ui.add(egui::DragValue::new(&mut percent).range(1..=100).suffix(" %"));
         ui.data_mut(|d| d.insert_temp(id, percent));
         let range = TempoRange::percent(percent);
-        if ui.add_enabled(!ranges.contains(&range), egui::Button::new("Add")).clicked() {
+        if ui.add_enabled(!ranges.contains(&range), egui::Button::new(tr("Add"))).clicked() {
             ranges.push(range);
             ranges.sort();
         }

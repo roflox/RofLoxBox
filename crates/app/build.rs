@@ -10,6 +10,7 @@ use std::process::Command;
 fn main() {
     version();
     check_tours();
+    languages();
     let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/icons/RofLoxBox.ico");
     println!("cargo:rerun-if-changed={}", ico.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -82,6 +83,29 @@ fn version() {
         None => env!("CARGO_PKG_VERSION").to_owned(),
     };
     println!("cargo:rustc-env=ROFLOXBOX_VERSION={version}");
+}
+
+/// Lists the language files (`languages/*.toml`) for `lang.rs` to build in:
+/// a file added there is a language added.
+fn languages() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("languages");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    files.sort();
+    let mut list = String::from("&[\n");
+    for path in files {
+        let code = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        list.push_str(&format!("({code:?}, include_str!({:?})),\n", path.display().to_string()));
+    }
+    list.push_str("]\n");
+    let out = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("languages.rs");
+    std::fs::write(out, list).expect("writing languages.rs");
 }
 
 /// Fails the build when a guided tour (`tours/*.toml`) would not work: a

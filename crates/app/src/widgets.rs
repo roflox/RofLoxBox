@@ -1,6 +1,7 @@
 //! Mixer controls in the style of a DJ mixer: rotary knobs, faders with a
 //! cap, segmented level meters.
 
+use crate::lang::tr;
 use std::f32::consts::PI;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -508,8 +509,8 @@ pub fn command(ui: &mut Ui, command: &str) {
         let now = ui.input(|i| i.time);
         let copied_at: Option<f64> = ui.ctx().data(|d| d.get_temp(id));
         let recent = copied_at.is_some_and(|t| now - t < 1.5);
-        let label = if recent { "Copied" } else { "Copy" };
-        if ui.small_button(label).on_hover_text("Copy to the clipboard").clicked() {
+        let label = if recent { tr("Copied") } else { tr("Copy") };
+        if ui.small_button(label).on_hover_text(tr("Copy to the clipboard")).clicked() {
             ui.ctx().copy_text(command.to_owned());
             ui.ctx().data_mut(|d| d.insert_temp(id, now));
         }

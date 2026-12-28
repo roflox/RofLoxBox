@@ -17,6 +17,7 @@ mod convert;
 mod controller;
 mod deck;
 mod effects;
+mod lang;
 mod layout;
 mod library;
 mod os_drop;
@@ -42,6 +43,65 @@ fn window_icon() -> eframe::egui::IconData {
     eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }
 
+/// The engine drawing the window in this run.
+pub static DRAW_ENGINE: std::sync::OnceLock<config::DrawEngine> = std::sync::OnceLock::new();
+
+/// Where a start with a chosen engine is noted until the window opens: still
+/// there at the next start, that engine didn't open it.
+fn engine_trial() -> std::path::PathBuf {
+    config::data_dir().join("draw-engine-trial")
+}
+
+/// The drawing engine for this run: `ROFLOXBOX_RENDERER`, else Preferences'
+/// choice. Automatic is Metal on a Mac (OpenGL there is translated to Metal
+/// on the processor) and OpenGL elsewhere. A chosen engine that didn't open
+/// the window last time is given up for Automatic.
+fn draw_options() -> eframe::NativeOptions {
+    use config::DrawEngine;
+    let mut engine = std::env::var("ROFLOXBOX_RENDERER")
+        .ok()
+        .and_then(|name| DrawEngine::parse(&name))
+        .unwrap_or_else(|| config::Config::load().prefs.draw_engine);
+    if std::fs::remove_file(engine_trial()).is_ok() {
+        eprintln!("The drawing engine {} didn't open the window: back to Automatic", engine.name());
+        let mut config = config::Config::load();
+        config.prefs.draw_engine = DrawEngine::Automatic;
+        config.save();
+        engine = DrawEngine::Automatic;
+    }
+    if engine != DrawEngine::Automatic {
+        let _ = std::fs::write(engine_trial(), engine.name());
+    }
+    let _ = DRAW_ENGINE.set(engine);
+    let backends = match engine.resolved() {
+        DrawEngine::OpenGl | DrawEngine::Automatic => {
+            return eframe::NativeOptions {
+                renderer: eframe::Renderer::Glow,
+                ..Default::default()
+            };
+        }
+        DrawEngine::Vulkan => eframe::wgpu::Backends::VULKAN,
+        DrawEngine::DirectX12 => eframe::wgpu::Backends::DX12,
+        DrawEngine::Metal => eframe::wgpu::Backends::METAL,
+    };
+    let mut options =
+        eframe::NativeOptions { renderer: eframe::Renderer::Wgpu, ..Default::default() };
+    options.wgpu_options.wgpu_setup =
+        eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew {
+            instance_descriptor: eframe::wgpu::InstanceDescriptor {
+                backends,
+                ..eframe::wgpu::InstanceDescriptor::from_env_or_default()
+            },
+            ..Default::default()
+        });
+    options
+}
+
+/// The window opened: the engine chosen works.
+pub fn draw_engine_started() {
+    let _ = std::fs::remove_file(engine_trial());
+}
+
 fn main() -> eframe::Result {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 920.0])
@@ -61,11 +121,6 @@ fn main() -> eframe::Result {
     {
         viewport = viewport.with_position([x, y]);
     }
-    // Metal on macOS: OpenGL there is translated to Metal on the CPU.
-    #[cfg(target_os = "macos")]
-    let renderer = eframe::Renderer::Wgpu;
-    #[cfg(not(target_os = "macos"))]
-    let renderer = eframe::Renderer::Glow;
-    let options = eframe::NativeOptions { viewport, renderer, ..Default::default() };
+    let options = eframe::NativeOptions { viewport, ..draw_options() };
     eframe::run_native(APP_NAME, options, Box::new(|cc| Ok(Box::new(app::RofLoxBoxApp::new(cc)))))
 }

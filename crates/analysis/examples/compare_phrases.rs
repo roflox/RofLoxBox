@@ -862,7 +862,7 @@ type Timeline = Vec<(f64, &'static str)>;
 fn coarse(name: &str) -> &'static str {
     match name {
         "Intro" => "Intro",
-        "Up" | "Build-up" => "Build-up",
+        "Up" | "UpChorus" | "Build-up" => "Build-up",
         "Chorus" | "Drop" => "Drop/Chorus",
         "Down" | "Break" => "Break",
         "Outro" => "Outro",

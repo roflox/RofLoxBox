@@ -1,19 +1,68 @@
 //! The connected controller: MIDI input and output, its mapping, learn mode
 //! and LED feedback.
 
+use crate::lang::{fill, tr};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
 use rofloxbox_control::{
     Action, ControlEvent, DeckAction, Encoding, Feedback, Learner, Mapping, MessageType, MidiInput,
-    MidiMessage, MidiOutput, PadMode, ShiftControl, Translator,
+    MidiMessage, MidiOutput, PadMode, ShiftControl, Translator, Value,
 };
-use rofloxbox_control::{pioneer, rekordbox};
+use rofloxbox_control::{numark, pioneer, rekordbox};
 use eframe::egui;
 
 use crate::config::mapping_path;
 
-const LOG_LINES: usize = 12;
+/// Messages kept for the MIDI monitor.
+const LOG_LINES: usize = 1000;
+
+/// A message in the MIDI monitor.
+pub struct LogLine {
+    at: chrono::DateTime<chrono::Local>,
+    message: MidiMessage,
+    /// What it did: the functions and the values they got.
+    did: String,
+}
+
+impl LogLine {
+    /// Numbered as in mappings: channels from 1, controls in hexadecimal.
+    pub fn text(&self) -> String {
+        let message = match self.message {
+            MidiMessage::NoteOn { channel, note, velocity } => {
+                format!("Note ch{} #{note:02X} on {velocity}", channel + 1)
+            }
+            MidiMessage::NoteOff { channel, note } => {
+                format!("Note ch{} #{note:02X} off", channel + 1)
+            }
+            MidiMessage::ControlChange { channel, control, value } => {
+                format!("Cc ch{} #{control:02X} = {value}", channel + 1)
+            }
+            MidiMessage::PitchBend { channel, value } => {
+                format!("PitchBend ch{} = {value}", channel + 1)
+            }
+        };
+        format!("{}  {message:<22}  {}", self.at.format("%H:%M:%S%.3f"), self.did)
+    }
+}
+
+/// What events do, for the MIDI monitor.
+fn describe(events: &[ControlEvent]) -> String {
+    if events.is_empty() {
+        return "(not mapped)".into();
+    }
+    let one = |event: &ControlEvent| {
+        let value = match event.value {
+            Value::Pressed(true) => "pressed".to_owned(),
+            Value::Pressed(false) => "released".to_owned(),
+            Value::Switched(on) => if on { "on" } else { "off" }.to_owned(),
+            Value::Absolute(v) => format!("{:.1} %", v * 100.0),
+            Value::Relative(steps) => format!("{steps:+}"),
+        };
+        format!("{} {value}", event.action)
+    };
+    events.iter().map(one).collect::<Vec<_>>().join(", ")
+}
 
 #[derive(Default)]
 pub struct Controller {
@@ -30,7 +79,10 @@ pub struct Controller {
     jog_bypass: std::sync::Arc<std::sync::atomic::AtomicU8>,
     /// Last value sent per (status, number), so only changes are sent.
     sent: HashMap<(u8, u8), u8>,
-    pub log: VecDeque<String>,
+    /// The latest messages, the newest first.
+    pub log: VecDeque<LogLine>,
+    /// The MIDI monitor stands still.
+    pub log_paused: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
 }
@@ -49,7 +101,8 @@ impl Controller {
     }
 
     /// Connects to a port and loads its saved mapping; without one, imports
-    /// the controller's mapping from the local rekordbox installation.
+    /// the controller's mapping from the local rekordbox installation, or
+    /// takes the one built in.
     pub fn open(&mut self, port: &str, ctx: &egui::Context) {
         let ctx = ctx.clone();
         let input = match MidiInput::open(port, move || ctx.request_repaint()) {
@@ -67,29 +120,36 @@ impl Controller {
             Ok(mut mapping) => {
                 // Functions and lights RofLoxBox learned since the mapping
                 // was made (stems pads, …); the existing controls stay.
-                let rekordbox =
+                let known =
                     rekordbox::find_for_port_with(port, &[crate::config::extra_mapping_dir()])
-                        .and_then(|(_, path)| rekordbox::import_file(&path).ok());
-                if let Some(import) = rekordbox
-                    && mapping.add_new_functions(&import.mapping)
+                        .and_then(|(_, path)| rekordbox::import_file(&path).ok())
+                        .map(|import| import.mapping)
+                        .or_else(|| numark::mapping_for(port));
+                if let Some(known) = known
+                    && mapping.add_new_functions(&known)
                     && let Err(err) = mapping.save(&mapping_path(port))
                 {
                     self.error = Some(format!("saving mapping: {err:#}"));
                 }
+                numark::adapt(port, &mut mapping);
                 self.translator.set_mapping(mapping);
             }
             Err(_) => {
                 match rekordbox::find_for_port_with(port, &[crate::config::extra_mapping_dir()]) {
                     Some((_, path)) => self.import_from(&path),
-                    None => self
-                        .translator
-                        .set_mapping(Mapping { name: port.to_owned(), ..Mapping::default() }),
+                    None => match numark::mapping_for(port) {
+                        Some(mapping) => self.store(mapping),
+                        None => self
+                            .translator
+                            .set_mapping(Mapping { name: port.to_owned(), ..Mapping::default() }),
+                    },
                 }
             }
         }
         // Start from where the faders and knobs physically are; the answers
         // arrive as ordinary control messages.
-        if let (Some(output), Some(request)) = (self.output.as_mut(), pioneer::status_request(port))
+        let request = pioneer::status_request(port).or_else(|| numark::status_request(port));
+        if let (Some(output), Some(request)) = (self.output.as_mut(), request)
         {
             output.send(&request);
         }
@@ -102,24 +162,82 @@ impl Controller {
         self.learner = None;
     }
 
-    /// Replaces the mapping with one converted from a rekordbox mapping file.
+    /// Writes the mapping, with its Shift buttons, lights and dead zones,
+    /// into a file [`Self::import_from`] reads.
+    pub fn export_to(&mut self, path: &Path) {
+        let mapping = self.translator.mapping();
+        match mapping.save(path) {
+            Ok(()) => {
+                self.error = None;
+                self.notice = Some(fill(tr("Exported {} controls and {} lights to {}."), &[&mapping.bindings.len(), &mapping.outputs.len(), &path.display()]));
+            }
+            Err(err) => self.error = Some(fill(tr("Mapping not exported: {}"), &[&format!("{err:#}")])),
+        }
+    }
+
+    /// Replaces the mapping with an exported one, dead zones and all.
+    fn import_exported(&mut self, path: &Path) {
+        match read_exported(path) {
+            Ok(mapping) => {
+                self.error = None;
+                self.notice = Some(fill(tr("Imported {} controls and {} lights from {}."), &[&mapping.bindings.len(), &mapping.outputs.len(), &path.display()]));
+                self.sent.clear();
+                self.store(mapping);
+            }
+            Err(err) => self.error = Some(fill(tr("Mapping not imported: {}"), &[&format!("{err:#}")])),
+        }
+    }
+
+    /// Replaces the mapping with an exported one (`.toml`), or one converted
+    /// from a rekordbox mapping file.
     pub fn import_from(&mut self, path: &Path) {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")) {
+            return self.import_exported(path);
+        }
         match rekordbox::import_file(path) {
             Ok(mut import) => {
                 // A chosen channel order belongs to the controller, not the import.
                 import.mapping.channel_order = self.translator.mapping().channel_order;
-                self.notice = Some(format!(
-                    "Imported {} controls and {} lights from rekordbox's {} mapping. Not available in RofLoxBox yet: {}.",
-                    import.mapping.bindings.len(),
-                    import.mapping.outputs.len(),
-                    import.mapping.name,
-                    summarize(&import.unsupported),
-                ));
+                // So do its worn faders.
+                import.mapping.dead_zones = self.translator.mapping().dead_zones.clone();
+                self.notice = Some(fill(tr("Imported {} controls and {} lights from rekordbox's {} mapping. Not available in RofLoxBox yet: {}."), &[&import.mapping.bindings.len(), &import.mapping.outputs.len(), &import.mapping.name, &summarize(&import.unsupported)]));
                 self.sent.clear();
                 self.store(import.mapping);
             }
             Err(err) => self.error = Some(format!("importing {}: {err:#}", path.display())),
         }
+    }
+
+    /// Replaces the mapping with the one built in for `model`, whatever the
+    /// port is called.
+    pub fn use_built_in(&mut self, model: &str) {
+        let Some(mut mapping) = numark::mapping_for(model) else { return };
+        if let Some(port) = self.port() {
+            mapping.name = port.to_owned();
+        }
+        mapping.channel_order = self.translator.mapping().channel_order;
+        mapping.dead_zones = self.translator.mapping().dead_zones.clone();
+        self.notice = Some(fill(tr("Using the built-in {} mapping: {} controls and {} lights."), &[&model, &mapping.bindings.len(), &mapping.outputs.len()]));
+        self.sent.clear();
+        self.store(mapping);
+    }
+
+    /// Gives a step of a deck's PAD MODE button another pad mode.
+    pub fn set_pad_step(&mut self, deck: usize, step: usize, mode: PadMode) {
+        let mut mapping = self.translator.mapping().clone();
+        numark::set_pad_step(&mut mapping, deck, step, mode);
+        self.store(mapping);
+    }
+
+    /// Adds only what the built-in mapping for `model` has and the current
+    /// one lacks.
+    pub fn add_missing_built_in(&mut self, model: &str) {
+        let Some(built_in) = numark::mapping_for(model) else { return };
+        let mut mapping = self.translator.mapping().clone();
+        let (bindings, lights) = mapping.add_missing(&built_in);
+        self.notice = Some(fill(tr("Added {} controls and {} lights from the built-in {} mapping; your existing mapping was kept."), &[&bindings, &lights, &model]));
+        self.sent.clear();
+        self.store(mapping);
     }
 
     /// Adds only what the rekordbox mapping has and the current one lacks;
@@ -160,6 +278,10 @@ impl Controller {
         self.learner = None;
         self.learning_shift = false;
         self.install_jog();
+    }
+
+    pub fn shift_held(&self) -> bool {
+        self.translator.shift_held()
     }
 
     pub fn learning_shift(&self) -> bool {
@@ -206,7 +328,16 @@ impl Controller {
         self.store(mapping);
     }
 
-    fn store(&mut self, mapping: Mapping) {
+    pub fn set_dead_zone(&mut self, action: Action, percent: u8) {
+        let mut mapping = self.translator.mapping().clone();
+        mapping.set_dead_zone(action, percent);
+        self.store(mapping);
+    }
+
+    fn store(&mut self, mut mapping: Mapping) {
+        if let Some(port) = self.port() {
+            numark::adapt(port, &mut mapping);
+        }
         // Lights nothing shows any more go dark.
         let status = |message: MessageType, channel: u8| match message {
             MessageType::Note => Some(0x90 | (channel.saturating_sub(1) & 0x0f)),
@@ -305,6 +436,14 @@ impl Controller {
         })));
     }
 
+    /// Puts a message in the MIDI monitor.
+    fn note_message(&mut self, message: MidiMessage, did: String) {
+        if !self.log_paused {
+            self.log.push_front(LogLine { at: chrono::Local::now(), message, did });
+            self.log.truncate(LOG_LINES);
+        }
+    }
+
     /// Reads pending MIDI messages. While learning, a finished binding is
     /// saved; otherwise messages become control events.
     pub fn poll(&mut self) -> Vec<ControlEvent> {
@@ -312,9 +451,8 @@ impl Controller {
             self.input.as_ref().map(|i| i.messages().collect()).unwrap_or_default();
         let mut events = Vec::new();
         for message in messages {
-            self.log.push_front(format!("{message:?}"));
-            self.log.truncate(LOG_LINES);
             if self.learning_shift {
+                self.note_message(message, "(learning Shift)".into());
                 let control = match message {
                     MidiMessage::NoteOn { channel, note, .. } => Some(ShiftControl {
                         message: MessageType::Note,
@@ -340,6 +478,9 @@ impl Controller {
                 }
                 continue;
             }
+            if self.learner.is_some() {
+                self.note_message(message, "(learning)".into());
+            }
             if let Some(learner) = self.learner.as_mut() {
                 // Holding Shift while learning records a Shift combination.
                 if self.translator.observe_shift(&message) {
@@ -364,7 +505,23 @@ impl Controller {
                 }
                 _ => {}
             }
-            events.extend(self.translator.translate(message));
+            let did = self.translator.translate(message);
+            let shift = match message {
+                MidiMessage::NoteOn { channel, note, .. } | MidiMessage::NoteOff { channel, note } => {
+                    self.translator.shift_button(MessageType::Note, channel + 1, note)
+                }
+                MidiMessage::ControlChange { channel, control, .. } => {
+                    self.translator.shift_button(MessageType::Cc, channel + 1, control)
+                }
+                MidiMessage::PitchBend { .. } => None,
+            };
+            let text = match shift {
+                Some(true) => "Shift on".into(),
+                Some(false) => "Shift off".into(),
+                None => describe(&did),
+            };
+            self.note_message(message, text);
+            events.extend(did);
         }
         events
     }
@@ -377,6 +534,7 @@ impl Controller {
         value: impl Fn(Feedback) -> u8,
         pad_mode: impl Fn(usize) -> PadMode,
     ) {
+        let shift_lights = self.port().is_some_and(numark::has_pad_steps);
         let Some(output) = self.output.as_mut() else { return };
         let shift = self.translator.shift_held();
         let lights = self.translator.mapping().lights(shift, pad_mode);
@@ -386,9 +544,21 @@ impl Controller {
                 MessageType::Cc => 0xb0,
                 MessageType::PitchBend => continue,
             } | (channel.saturating_sub(1) & 0x0f);
-            let v = shows.map_or(0, |f| value(f).min(127));
+            let mut v = shows.map_or(0, |f| value(f).min(127));
+            // A lit button made Shift shows that instead.
+            if shift_lights
+                && let Some(held) = self.translator.shift_button(message, channel, number)
+            {
+                v = if held { 127 } else { 0 };
+            }
             if self.sent.get(&(status, number)) != Some(&v) {
                 self.sent.insert((status, number), v);
+                // A switch's light going dark also switches it off: that
+                // takes a real note off.
+                let switch_off = v == 0
+                    && message == MessageType::Note
+                    && self.translator.mapping().is_switch(message, channel, number);
+                let status = if switch_off { status & 0x8f } else { status };
                 output.send(&[status, number, v]);
             }
         }
@@ -430,4 +600,60 @@ fn summarize(names: &[String]) -> String {
         }
     }
     if groups.is_empty() { "nothing".into() } else { groups.join(", ") }
+}
+
+/// An exported mapping. Some other `.toml` isn't taken for an empty one,
+/// which would clear the controller's.
+fn read_exported(path: &Path) -> anyhow::Result<Mapping> {
+    let mapping = Mapping::load(path)?;
+    anyhow::ensure!(!mapping.bindings.is_empty(), "no controls in {}", path.display());
+    Ok(mapping)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exported_mapping_comes_back_whole() {
+        let file = std::env::temp_dir().join(format!("mapping-{}.toml", std::process::id()));
+        let mut mapping = numark::mapping_for("Party Mix").unwrap();
+        let fader = mapping.bindings.iter().find(|b| b.message == MessageType::Cc).unwrap().action;
+        mapping.set_dead_zone(fader, 5);
+        let mut controller = Controller::default();
+        controller.translator.set_mapping(mapping.clone());
+        controller.export_to(&file);
+        assert_eq!(controller.error, None);
+        assert_eq!(read_exported(&file).unwrap(), mapping);
+
+        // Into another one, with nothing connected: nothing is saved.
+        let mut other = Controller::default();
+        other.import_from(&file);
+        assert_eq!((other.error.clone(), other.mapping()), (None, &mapping));
+
+        // A file that isn't a mapping leaves the mapping alone.
+        for text in ["name = \"Čeština\"\n[text]\n", "not toml"] {
+            std::fs::write(&file, text).unwrap();
+            other.import_from(&file);
+            assert!(other.error.is_some());
+            assert_eq!(other.mapping(), &mapping);
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn monitor_lines_say_what_a_message_did() {
+        let mut translator = Translator::new(numark::mapping_for("Party Mix").unwrap());
+        let mut line = |message| {
+            let did = describe(&translator.translate(message));
+            let text = LogLine { at: chrono::Local::now(), message, did }.text();
+            text.split_whitespace().skip(1).collect::<Vec<_>>().join(" ")
+        };
+        let fader = MidiMessage::ControlChange { channel: 0, control: 0x1c, value: 64 };
+        assert_eq!(line(fader), "Cc ch1 #1C = 64 deck1.volume 50.0 %");
+        let play = MidiMessage::NoteOn { channel: 1, note: 0, velocity: 127 };
+        assert_eq!(line(play), "Note ch2 #00 on 127 deck2.play_pause pressed");
+        let unknown = MidiMessage::NoteOff { channel: 9, note: 0x7f };
+        assert_eq!(line(unknown), "Note ch10 #7F off (not mapped)");
+    }
 }

@@ -2,6 +2,7 @@
 //! deck and a column beside it. Saved in the config; edited from the View
 //! menu and by dragging in layout-editing mode.
 
+use crate::lang::{msg, tr};
 use serde::{Deserialize, Serialize};
 
 /// A section of a deck's controls: drawn as one panel, moved as one in
@@ -52,16 +53,16 @@ impl Section {
     /// Its name in menus.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Track => "Track info",
-            Self::Play => "CUE / Play",
-            Self::Transport => "Transport",
+            Self::Track => tr("Track info"),
+            Self::Play => tr("CUE / Play"),
+            Self::Transport => tr("Transport"),
             Self::Functions => "SHIFT / GATE / GRID",
-            Self::Loop => "Loop",
-            Self::Jump => "Beat jump",
-            Self::Memory => "Memory",
-            Self::Pads => "Pads",
-            Self::Tempo => "Tempo",
-            Self::Key => "Key",
+            Self::Loop => tr("Loop"),
+            Self::Jump => tr("Beat jump"),
+            Self::Memory => tr("Memory"),
+            Self::Pads => tr("Pads"),
+            Self::Tempo => tr("Tempo"),
+            Self::Key => tr("Key"),
         }
     }
 
@@ -205,10 +206,10 @@ impl DeckElement {
 
     /// Groups for the View menu, as the decks' sections: (name, elements).
     pub const GROUPS: [(&'static str, &'static [DeckElement]); 10] = [
-        ("Track info", &[Self::Header, Self::Title, Self::Info, Self::Overview]),
-        ("CUE / Play", &[Self::Cue, Self::Play]),
+        (msg("Track info"), &[Self::Header, Self::Title, Self::Info, Self::Overview]),
+        (msg("CUE / Play"), &[Self::Cue, Self::Play]),
         (
-            "Transport",
+            msg("Transport"),
             &[
                 Self::Sync,
                 Self::Master,
@@ -219,13 +220,13 @@ impl DeckElement {
                 Self::QueueMode,
             ],
         ),
-        ("Loop", &[Self::LoopInOut, Self::LoopResize, Self::BeatLoops]),
-        ("Beat jump", &[Self::BeatJump]),
-        ("Memory", &[Self::MemoryCall, Self::MemorySet]),
+        (msg("Loop"), &[Self::LoopInOut, Self::LoopResize, Self::BeatLoops]),
+        (msg("Beat jump"), &[Self::BeatJump]),
+        (msg("Memory"), &[Self::MemoryCall, Self::MemorySet]),
         ("SHIFT / GATE / GRID", &[Self::PadShift, Self::Gate, Self::GridEdit]),
-        ("Pads", &[Self::PadModes, Self::Pads]),
+        (msg("Pads"), &[Self::PadModes, Self::Pads]),
         (
-            "Tempo",
+            msg("Tempo"),
             &[
                 Self::TempoDisplay,
                 Self::TempoRange,
@@ -234,42 +235,42 @@ impl DeckElement {
                 Self::Nudge,
             ],
         ),
-        ("Key", &[Self::KeyShift, Self::KeySyncTap]),
+        (msg("Key"), &[Self::KeyShift, Self::KeySyncTap]),
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Header => "Deck name",
-            Self::Title => "Title and artist",
-            Self::Info => "BPM, key and time",
-            Self::Overview => "Overview waveform",
+            Self::Header => tr("Deck name"),
+            Self::Title => tr("Title and artist"),
+            Self::Info => tr("BPM, key and time"),
+            Self::Overview => tr("Overview waveform"),
             Self::Cue => "CUE",
-            Self::Play => "Play/pause",
+            Self::Play => tr("Play/pause"),
             Self::Sync => "SYNC",
             Self::Master => "MASTER",
-            Self::Quantize => "Quantize (Q)",
+            Self::Quantize => tr("Quantize (Q)"),
             Self::Vinyl => "VINYL",
             Self::Slip => "SLIP",
-            Self::QueueMode => "QUEUE (SHIFT + hot cue queues it)",
-            Self::LoopInOut => "Loop IN / OUT / RELOOP",
-            Self::LoopResize => "Loop ½ / ×2",
-            Self::BeatLoops => "Beat loops 1 4 8 16",
-            Self::BeatJump => "Beat jump ◀ − + ▶",
+            Self::QueueMode => tr("QUEUE (SHIFT + hot cue queues it)"),
+            Self::LoopInOut => tr("Loop IN / OUT / RELOOP"),
+            Self::LoopResize => tr("Loop ½ / ×2"),
+            Self::BeatLoops => tr("Beat loops 1 4 8 16"),
+            Self::BeatJump => tr("Beat jump ◀ − + ▶"),
             Self::Gate => "GATE",
             Self::MemoryCall => "◀ MEMORY ▶",
-            Self::MemorySet => "Memory SET / DELETE",
-            Self::PadModes => "Pad modes",
-            Self::PadShift => "Pad SHIFT",
-            Self::Pads => "Performance pads",
-            Self::TempoRange => "Tempo range",
-            Self::MasterTempo => "Master Tempo (MT)",
-            Self::KeyShift => "Key shift − +",
-            Self::KeySyncTap => "KEY sync and TAP",
-            Self::TempoFader => "Tempo fader",
-            Self::TempoDisplay => "BPM with − +",
-            Self::TempoReset => "Tempo reset",
-            Self::Nudge => "Nudge − +",
-            Self::GridEdit => "Beat grid edit",
+            Self::MemorySet => tr("Memory SET / DELETE"),
+            Self::PadModes => tr("Pad modes"),
+            Self::PadShift => tr("Pad SHIFT"),
+            Self::Pads => tr("Performance pads"),
+            Self::TempoRange => tr("Tempo range"),
+            Self::MasterTempo => tr("Master Tempo (MT)"),
+            Self::KeyShift => tr("Key shift − +"),
+            Self::KeySyncTap => tr("KEY sync and TAP"),
+            Self::TempoFader => tr("Tempo fader"),
+            Self::TempoDisplay => tr("BPM with − +"),
+            Self::TempoReset => tr("Tempo reset"),
+            Self::Nudge => tr("Nudge − +"),
+            Self::GridEdit => tr("Beat grid edit"),
         }
     }
 }
@@ -473,12 +474,12 @@ impl LayoutPreset {
             controller: None,
         };
         vec![
-            preset("Default", default.clone(), ViewSettings::default()),
-            preset("Everything", DeckLayout::everything(), ViewSettings::default()),
+            preset(tr("Default"), default.clone(), ViewSettings::default()),
+            preset(tr("Everything"), DeckLayout::everything(), ViewSettings::default()),
             // The controller is the mixer: waveforms between the decks, no
             // mixer on screen.
             preset(
-                "Vertical, mixer on the controller",
+                tr("Vertical, mixer on the controller"),
                 default,
                 ViewSettings {
                     vertical_waveforms: true,

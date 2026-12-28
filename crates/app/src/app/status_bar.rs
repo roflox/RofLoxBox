@@ -2,6 +2,7 @@
 //! line, cut short with "…". Every message, in full and with its time, is
 //! in the log window.
 
+use crate::lang::{fill, tr};
 use chrono::{DateTime, Local};
 use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Sense, ViewportBuilder, ViewportId};
 
@@ -54,6 +55,9 @@ impl RofLoxBoxApp {
 
     /// Records new messages; call once per frame.
     pub(super) fn update_status(&mut self) {
+        for note in crate::deck::take_notes() {
+            self.log(note, false);
+        }
         let current = self.current_messages();
         let bar = &mut self.status_bar;
         for (text, error) in &current {
@@ -83,7 +87,7 @@ impl RofLoxBoxApp {
             // × on the right; the message fills the rest of the line, from the left.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 dismiss =
-                    ui.small_button("×").on_hover_text("Hide until the next message").clicked();
+                    ui.small_button("×").on_hover_text(tr("Hide until the next message")).clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let color = if error { WARN } else { ui.visuals().text_color() };
                     let first = text.lines().next().unwrap_or_default();
@@ -98,7 +102,7 @@ impl RofLoxBoxApp {
                                 .truncate()
                                 .sense(Sense::click()),
                         )
-                        .on_hover_text("Click for the log")
+                        .on_hover_text(tr("Click for the log"))
                         .clicked();
                 });
             });
@@ -120,7 +124,7 @@ impl RofLoxBoxApp {
         let bar = &mut self.status_bar;
         let inside = |ctx: &egui::Context, bar: &mut StatusBar| {
             let mut open = true;
-            egui::Window::new("Log")
+            egui::Window::new(tr("Log"))
                 .open(&mut open)
                 .default_size([560.0, 360.0])
                 .show(ctx, |ui| log_contents(ui, bar));
@@ -148,8 +152,8 @@ impl RofLoxBoxApp {
 
 fn log_contents(ui: &mut egui::Ui, bar: &mut StatusBar) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} messages", bar.history.len())).weak());
-        if ui.button("Copy all").clicked() {
+        ui.label(RichText::new(fill(tr("{} messages"), &[&bar.history.len()])).weak());
+        if ui.button(tr("Copy all")).clicked() {
             let all: Vec<String> = bar
                 .history
                 .iter()
@@ -157,7 +161,7 @@ fn log_contents(ui: &mut egui::Ui, bar: &mut StatusBar) {
                 .collect();
             ui.ctx().copy_text(all.join("\n"));
         }
-        if ui.button("Clear").clicked() {
+        if ui.button(tr("Clear")).clicked() {
             bar.history.clear();
         }
     });

@@ -1,6 +1,7 @@
 //! The track list shared by the collection and USB browsers: columns the
 //! user can choose, sorting by clicking a header, ratings.
 
+use crate::lang::tr;
 use std::cmp::Ordering;
 
 use eframe::egui::{self, Color32, RichText, Sense, Ui, vec2};
@@ -107,38 +108,38 @@ impl TrackColumn {
     fn label(self) -> &'static str {
         match self {
             Self::Number => "#",
-            Self::Title => "Title",
-            Self::Artist => "Artist",
-            Self::Album => "Album",
-            Self::Genre => "Genre",
-            Self::Label => "Label",
+            Self::Title => tr("Title"),
+            Self::Artist => tr("Artist"),
+            Self::Album => tr("Album"),
+            Self::Genre => tr("Genre"),
+            Self::Label => tr("Label"),
             Self::Bpm => "BPM",
-            Self::Key => "Key",
-            Self::Time => "Time",
-            Self::Year => "Year",
-            Self::Rating => "Rating",
-            Self::Plays => "Plays",
-            Self::Added => "Added",
-            Self::Bitrate => "Bitrate",
-            Self::Comment => "Comment",
-            Self::Preview => "Preview",
-            Self::TrackNumber => "Track number",
-            Self::DiscNumber => "Disc number",
-            Self::Composer => "Composer",
-            Self::Remixer => "Remixer",
-            Self::OriginalArtist => "Original artist",
-            Self::MixName => "Mix name",
-            Self::Color => "Color",
-            Self::FileType => "File type",
-            Self::FileName => "File name",
-            Self::Location => "Location",
-            Self::Size => "Size",
-            Self::SampleRate => "Sample rate",
-            Self::BitDepth => "Bit depth",
-            Self::ReleaseDate => "Release date",
-            Self::Message => "Message",
-            Self::HotCues => "Hot cues",
-            Self::LastPlayed => "Last played",
+            Self::Key => tr("Key"),
+            Self::Time => tr("Time"),
+            Self::Year => tr("Year"),
+            Self::Rating => tr("Rating"),
+            Self::Plays => tr("Plays"),
+            Self::Added => tr("Added"),
+            Self::Bitrate => tr("Bitrate"),
+            Self::Comment => tr("Comment"),
+            Self::Preview => tr("Preview"),
+            Self::TrackNumber => tr("Track number"),
+            Self::DiscNumber => tr("Disc number"),
+            Self::Composer => tr("Composer"),
+            Self::Remixer => tr("Remixer"),
+            Self::OriginalArtist => tr("Original artist"),
+            Self::MixName => tr("Mix name"),
+            Self::Color => tr("Color"),
+            Self::FileType => tr("File type"),
+            Self::FileName => tr("File name"),
+            Self::Location => tr("Location"),
+            Self::Size => tr("Size"),
+            Self::SampleRate => tr("Sample rate"),
+            Self::BitDepth => tr("Bit depth"),
+            Self::ReleaseDate => tr("Release date"),
+            Self::Message => tr("Message"),
+            Self::HotCues => tr("Hot cues"),
+            Self::LastPlayed => tr("Last played"),
         }
     }
 
@@ -252,7 +253,7 @@ impl Row {
             TrackColumn::Album => self.album.clone(),
             TrackColumn::Genre => self.genre.clone(),
             TrackColumn::Label => self.label.clone(),
-            TrackColumn::Bpm => self.bpm.map_or_else(String::new, |b| format!("{b:.1}")),
+            TrackColumn::Bpm => self.bpm.map_or_else(String::new, crate::deck::format_bpm),
             TrackColumn::Key => self.key.clone().unwrap_or_default(),
             TrackColumn::Time => format_time(self.duration),
             TrackColumn::Year => self.year.map_or_else(String::new, |y| y.to_string()),
@@ -514,7 +515,7 @@ pub fn track_table(
                         output.layout_changed = true;
                     }
                     response.context_menu(|ui| {
-                        ui.label(RichText::new("Columns").small().weak());
+                        ui.label(RichText::new(tr("Columns")).small().weak());
                         for candidate in TrackColumn::ALL {
                             let mut on = columns.contains(&candidate);
                             if ui.checkbox(&mut on, candidate.label()).changed() {
@@ -526,7 +527,7 @@ pub fn track_table(
                                 output.layout_changed = true;
                             }
                         }
-                        if ui.button("Reset columns").clicked() {
+                        if ui.button(tr("Reset columns")).clicked() {
                             *columns = TrackColumn::default_set();
                             output.layout_changed = true;
                             ui.close();

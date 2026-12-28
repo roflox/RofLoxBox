@@ -117,7 +117,8 @@ fn main() -> Result<()> {
         if std::env::var_os("ROFLOXBOX_MONO").is_some() {
             let Some(theirs) = ext.waveform(WaveformKind::Detail) else { continue };
             let Ok(audio) = rofloxbox_audio::decode_file(&below(&file_path)) else { continue };
-            let ours = rofloxbox_analysis::waveform::mono_detail(&audio.to_f32(), audio.sample_rate);
+            let ours =
+                rofloxbox_analysis::waveform::mono_detail(&audio.to_f32(), audio.sample_rate);
             let theirs: Vec<u8> = theirs.data.clone();
             let n = ours.len().min(theirs.len());
             let same = (0..n).filter(|&i| ours[i] == theirs[i]).count();

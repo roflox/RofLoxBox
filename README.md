@@ -156,12 +156,21 @@ The screen is yours to arrange, all from the **View** menu:
   another computer.
 - **Preferences → View**: dark, light, or following the system, and
   the text size in percent.
+- **Preferences → View → Language**: English or Czech so far. **Open
+  languages folder** puts a copy of each in `built-in` there. To change one,
+  copy its file up into the languages folder, edit it and click **Reload**;
+  only the lines you change need to stay in it. To add one, do the same with
+  `en.toml`, named by the language's code (`de.toml`); the top of the file
+  explains numbers and word forms. Files in `crates/app/languages` are built
+  into the app.
 
 ### Controllers and keyboard
 
 - Pioneer DJ / AlphaTheta controllers (built around the DDJ-GRV6) work out
   of the box and report their fader and knob positions when they connect,
   so the software starts where the hardware is.
+- The Numark Party Mix has a built-in mapping. Its SCRATCH button switches
+  the wheel between bending the tempo and scratching.
 - Any MIDI controller can be mapped: open **Controller**, pick its port,
   press **Learn** next to a function and move the control. Mappings are
   saved in `mappings/` next to the settings.

@@ -1,5 +1,6 @@
 //! One deck: the loaded track, its cue points, loops, tempo and transport.
 
+use crate::lang::{fill, tr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -393,7 +394,9 @@ pub fn bars_label(beats: i64) -> String {
     format!("{}.{}", beats / 4, beats % 4)
 }
 
-type LoadResult = Result<(LoadedTrack, Arc<TrackAudio>)>;
+/// A load's first stage: the track ready to play, without its waveform,
+/// which follows on the receiver.
+type LoadResult = Result<(LoadedTrack, Arc<TrackAudio>, Receiver<WaveformData>)>;
 
 /// An end of a loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,8 +414,8 @@ pub struct Deck {
     /// The decoded audio, kept to reload it when the audio output restarts.
     audio: Option<Arc<TrackAudio>>,
     loading: Option<(String, Receiver<LoadResult>)>,
-    /// The loaded track's waveform being worked out again (its detail
-    /// changed), with the track it is for.
+    /// The loaded track's waveform being worked out (just loaded, or its
+    /// detail changed), with the track it is for.
     rewaving: Option<(PathBuf, Receiver<WaveformData>)>,
     /// Beat grid and key being detected for the loaded track.
     analysing: Option<Receiver<Detected>>,
@@ -449,6 +452,9 @@ pub struct Deck {
     /// armed again until it's entered again, or the track loaded again.
     active_loop_off: bool,
     jog_touched: bool,
+    /// Turning the whole wheel scratches (wheels that don't feel a touch).
+    pub wheel_scratch: bool,
+    wheel_grip: WheelGrip,
     nudge_until: Option<Instant>,
     /// Jog steps since the last frame, and the smoothed spin speed
     /// (steps per second) the pitch bend follows.
@@ -577,6 +583,8 @@ impl Deck {
             in_loop: false,
             active_loop_off: false,
             jog_touched: false,
+            wheel_scratch: false,
+            wheel_grip: WheelGrip::default(),
             nudge_until: None,
             nudge_steps: Default::default(),
             nudge_velocity: 0.0,
@@ -634,6 +642,11 @@ impl Deck {
         self.loading.as_ref().map(|(title, _)| title.as_str())
     }
 
+    /// A track is loading, or its waveform still being worked out.
+    pub fn is_settling(&self) -> bool {
+        self.loading.is_some() || self.rewaving.is_some()
+    }
+
     pub fn tempo_ratio(&self) -> f64 {
         self.sync_ratio.unwrap_or(1.0 + f64::from(self.tempo_fader) * self.tempo_range.fraction())
     }
@@ -651,7 +664,7 @@ impl Deck {
     }
 
     pub fn is_scratching(&self) -> bool {
-        self.jog_touched && self.vinyl
+        (self.jog_touched && self.vinyl) || self.wheel_grip.holds()
     }
 
     /// Beat grid and key detection is running for the loaded track.
@@ -666,6 +679,7 @@ impl Deck {
         self.audio = None;
         self.stems = Stems::None;
         self.loading = None;
+        self.rewaving = None;
         (self.analysing, self.analysed) = (None, false);
         self.error = None;
         self.edited = false;
@@ -759,8 +773,21 @@ impl Deck {
         self.error = None;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(request.load());
+            // Ready to play first, the waveform when it is done.
+            let (result, waveform) = match request.load() {
+                Ok((track, audio, waveform)) => {
+                    let (waveform_tx, waveform_rx) = channel();
+                    let work = (audio.clone(), waveform, waveform_tx);
+                    (Ok((track, audio, waveform_rx)), Some(work))
+                }
+                Err(err) => (Err(err), None),
+            };
+            let _ = tx.send(result);
             ctx.request_repaint();
+            if let Some((audio, waveform, waveform_tx)) = waveform {
+                let _ = waveform_tx.send(waveform.build(&audio));
+                ctx.request_repaint();
+            }
         });
     }
 
@@ -815,6 +842,21 @@ impl Deck {
             let _ = tx.send(Detected { grid: None, key: None, sections: Some(sections) });
         });
         self.analysing = Some(rx);
+    }
+
+    /// Works the sections out again, after the analysis changed or the
+    /// grid was replaced; sections set by hand stay as they are.
+    pub fn reanalyse_sections(&mut self) {
+        let Some(track) = &mut self.track else { return };
+        if track.sections_edited {
+            return;
+        }
+        track.sections.clear();
+        track.analysed_sections.clear();
+        track.phrase_ticks.clear();
+        self.sections_changed = true;
+        self.section_queue.clear();
+        self.analyse_sections();
     }
 
     /// Queues a section or hot cue to play when the section playing ends
@@ -892,7 +934,8 @@ impl Deck {
         {
             self.loading = None;
             match result {
-                Ok((track, audio)) => {
+                Ok((track, audio, waveform)) => {
+                    self.rewaving = Some((track.path.clone(), waveform));
                     // Loaded onto a playing deck (Eject/Load Lock off): the
                     // new track plays on, from its cue point.
                     let was_playing = engine.is_playing(self.index);
@@ -922,11 +965,9 @@ impl Deck {
                         self.loop_active = true;
                         engine.send(Command::SetLoop { deck: self.index, start, end });
                     }
-                    if self.prefs.analyze_on_load
-                        && let Some(audio) = &self.audio
-                    {
-                        self.analysing = detect_missing(&track, audio.clone());
-                    }
+                    self.analysing = self.audio.as_ref().and_then(|audio| {
+                        detect_missing(&track, audio.clone(), self.prefs.analyze_on_load)
+                    });
                     self.track = Some(track);
                     // The engine forgot its queued jump with the old track.
                     (self.section_queue, self.sent_jump) = (Vec::new(), None);
@@ -957,11 +998,13 @@ impl Deck {
                 }
                 // Sections on the grid it has now (ones set by hand stay).
                 if let Some((sections, ticks)) = found.sections
-                    && !track.sections_edited
-                    && track.sections.is_empty()
+                    && track.analysed_sections.is_empty()
                 {
-                    track.analysed_sections = sections.clone();
-                    (track.sections, track.phrase_ticks) = (sections, ticks);
+                    if !track.sections_edited && track.sections.is_empty() {
+                        track.sections = sections.clone();
+                    }
+                    track.analysed_sections = sections;
+                    track.phrase_ticks = ticks;
                 }
                 if let Some(key) = found.key.filter(|_| track.key.is_none()) {
                     track.key = Some(key.camelot());
@@ -970,6 +1013,9 @@ impl Deck {
             }
         }
         self.follow_loop(engine);
+        if self.wheel_grip.stopped(Instant::now()) {
+            self.wheel_let_go(engine);
+        }
         // Pitch bend follows how fast the jog spins, smoothed over frames.
         let now = Instant::now();
         let dt = now.duration_since(self.last_poll).as_secs_f64().clamp(1e-3, 0.1);
@@ -1162,11 +1208,8 @@ impl Deck {
         let limit = self.prefs.memory_points_limit as usize;
         let Some(track) = self.track.as_mut() else { return };
         if limit > 0 && track.memory_cues.len() + track.memory_loops.len() >= limit {
-            self.notice = Some(format!(
-                "Deck {}: this track has {limit} memory cues and loops, the most allowed \
-                 (Preferences → Deck → Memory points)",
-                self.index + 1
-            ));
+            self.notice = Some(fill(tr("Deck {}: this track has {} memory cues and loops, the most allowed \
+                 (Preferences → Deck → Memory points)"), &[&(self.index + 1), &limit]));
             return;
         }
         match region.filter(|_| active) {
@@ -1538,7 +1581,7 @@ impl Deck {
             self.in_loop = false;
             return;
         };
-        if self.loop_adjust.is_some() || self.jog_touched || self.grabbed {
+        if self.loop_adjust.is_some() || self.jog_touched || self.wheel_grip.holds() || self.grabbed {
             return;
         }
         let position = engine.position_secs(self.index);
@@ -1696,6 +1739,38 @@ impl Deck {
         }
     }
 
+    /// Turns scratching with the whole wheel on or off.
+    pub fn toggle_wheel_scratch(&mut self, engine: &mut Engine) {
+        self.wheel_scratch = !self.wheel_scratch;
+        if self.wheel_grip.release() {
+            self.wheel_let_go(engine);
+        }
+    }
+
+    /// The wheel's side turned: scratches while that is switched on for the
+    /// whole wheel, else as [`Deck::jog`].
+    pub fn jog_wheel(&mut self, steps: i32, engine: &mut Engine) {
+        if !self.wheel_scratch || self.loop_adjust.is_some() || self.track.is_none() {
+            return self.jog(steps, engine);
+        }
+        if self.wheel_grip.turned(Instant::now()) {
+            engine.send(Command::Hold { deck: self.index, held: true });
+        }
+        engine.send(Command::JogMove {
+            deck: self.index,
+            seconds: f64::from(steps) * JOG_SECONDS_PER_TURN / self.jog_steps_per_turn
+                * self.prefs.scratch_sensitivity,
+        });
+    }
+
+    fn wheel_let_go(&mut self, engine: &mut Engine) {
+        self.rephase = true;
+        // Unless a hand is still on the record another way.
+        if !self.is_scratching() && !self.grabbed {
+            engine.send(Command::Hold { deck: self.index, held: false });
+        }
+    }
+
     /// Jog top movement.
     pub fn jog_scratch(&mut self, steps: i32, engine: &mut Engine) {
         if self.is_scratching() && self.loop_adjust.is_none() {
@@ -1712,7 +1787,10 @@ impl Deck {
     /// Touching the jog top in vinyl mode holds the record.
     /// The jog or nudge buttons are moving the deck right now.
     pub fn nudging(&self) -> bool {
-        self.nudge_until.is_some() || self.jog_touched || self.grabbed
+        self.nudge_until.is_some()
+            || self.jog_touched
+            || self.wheel_grip.holds()
+            || self.grabbed
     }
 
     /// Taking hold of a running waveform stops the deck, like a hand on the
@@ -2375,6 +2453,56 @@ fn moved_ratio(ratio: Option<f64>, moved: f32, range: TempoRange) -> Option<f64>
     ratio.map(|r| (r + f64::from(moved) * range.fraction()).max(0.05))
 }
 
+/// A BPM as shown everywhere, to 0.01: the same tempo reads the same in
+/// the playlist and on the decks.
+pub fn format_bpm(bpm: f64) -> String {
+    format!("{bpm:.2}")
+}
+
+/// How far from its middle (of 1 to either end) a tempo fader still counts
+/// as centred: faders seldom settle on the middle exactly, which played a
+/// 130 BPM track at 129.99.
+const FADER_CENTRE: f32 = 0.004;
+
+/// A tempo fader's position (−1 to 1) as the tempo follows it: exactly 0
+/// around the middle, from there without a jump to the full range.
+pub fn fader_with_centre(value: f32) -> f32 {
+    let past = (value.abs() - FADER_CENTRE).max(0.0) / (1.0 - FADER_CENTRE);
+    if past > 0.0 { past.min(1.0).copysign(value) } else { 0.0 }
+}
+
+/// How long a wheel that doesn't feel a touch may stand still before the
+/// record is let go.
+const WHEEL_LET_GO: Duration = Duration::from_millis(60);
+
+/// The hold of a turning wheel on the record, on wheels that don't feel a
+/// touch: it starts with the first step and ends once the wheel stands.
+#[derive(Debug, Default)]
+struct WheelGrip {
+    last_step: Option<Instant>,
+}
+
+impl WheelGrip {
+    fn holds(&self) -> bool {
+        self.last_step.is_some()
+    }
+
+    /// The wheel turned; whether that took hold of the record.
+    fn turned(&mut self, now: Instant) -> bool {
+        self.last_step.replace(now).is_none()
+    }
+
+    /// Whether the wheel, holding the record, has stopped: it lets go.
+    fn stopped(&mut self, now: Instant) -> bool {
+        self.last_step.is_some_and(|t| now.duration_since(t) >= WHEEL_LET_GO) && self.release()
+    }
+
+    /// Lets go; whether it held.
+    fn release(&mut self) -> bool {
+        self.last_step.take().is_some()
+    }
+}
+
 /// A deck's live stems.
 #[derive(Clone, Default)]
 pub enum Stems {
@@ -2390,37 +2518,71 @@ pub enum Stems {
 struct Detected {
     grid: Option<rofloxbox_analysis::beats::Grid>,
     key: Option<rofloxbox_analysis::key::Key>,
-    /// Sections worked out on the grid found (with the phrase starts in
-    /// them), for a track that had none for want of a grid.
+    /// Sections worked out on the grid found, or on the track's own (with
+    /// the phrase starts in them), for a track loaded without them.
     sections: Option<(Vec<crate::sections::Section>, Vec<f64>)>,
 }
 
 /// Detects the beat grid and/or key `track` lacks, in the background;
 /// `None` when it has both.
-fn detect_missing(track: &LoadedTrack, audio: Arc<TrackAudio>) -> Option<Receiver<Detected>> {
-    let (grid, key) = (track.beats.is_empty(), track.key.is_none());
-    if !grid && !key {
+fn detect_missing(
+    track: &LoadedTrack,
+    audio: Arc<TrackAudio>,
+    analyze: bool,
+) -> Option<Receiver<Detected>> {
+    let (grid, key) = (analyze && track.beats.is_empty(), analyze && track.key.is_none());
+    // Loaded without its sections, on a grid it has: they come now.
+    let own_grid = (track.analysed_sections.is_empty() && !track.beats.is_empty())
+        .then(|| track.beats.clone());
+    if !grid && !key && own_grid.is_none() {
         return None;
     }
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         use rofloxbox_analysis::beats::{DEFAULT_RANGE, beat_grid};
-        let samples = audio.to_f32();
-        let grid = grid.then(|| beat_grid(&samples, audio.sample_rate, DEFAULT_RANGE)).flatten();
-        // With a grid now, the sections can be worked out too.
-        let sections = grid.map(|g| {
-            let duration = audio.duration_secs();
-            let beats = straight_beats(g.first_beat, u16::from(g.first_number), g.bpm, duration);
-            crate::sections::analyse(&audio, &beats)
-        });
+        let samples = (grid || key).then(|| audio.to_f32());
+        let grid = samples
+            .as_ref()
+            .filter(|_| grid)
+            .and_then(|s| beat_grid(s, audio.sample_rate, DEFAULT_RANGE));
+        // On the grid found, or the track's own.
+        let sections = match (grid, own_grid) {
+            (Some(g), _) => {
+                let duration = audio.duration_secs();
+                let beats = straight_beats(g.first_beat, u16::from(g.first_number), g.bpm, duration);
+                Some(crate::sections::analyse(&audio, &beats))
+            }
+            (None, Some(beats)) => Some(crate::sections::analyse(&audio, &beats)),
+            (None, None) => None,
+        };
         let found = Detected {
             grid,
-            key: key.then(|| rofloxbox_analysis::key::detect_key(&samples, audio.sample_rate)).flatten(),
+            key: samples
+                .as_ref()
+                .filter(|_| key)
+                .and_then(|s| rofloxbox_analysis::key::detect_key(s, audio.sample_rate)),
             sections,
         };
         let _ = tx.send(found);
     });
     Some(rx)
+}
+
+/// Lines for the app's log from work in the background (how long loads and
+/// separating took): readable on systems without a console.
+static LOG_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Puts a line in the app's log (and on the console).
+pub fn note(text: String) {
+    eprintln!("{text}");
+    if let Ok(mut notes) = LOG_LINES.lock() {
+        notes.push(text);
+    }
+}
+
+/// The lines noted since the last call.
+pub fn take_notes() -> Vec<String> {
+    LOG_LINES.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default()
 }
 
 /// When the first sound louder than `db` starts, in seconds.
@@ -2441,13 +2603,29 @@ pub const TRACK_GAIN_DB: std::ops::RangeInclusive<f32> = -12.0..=12.0;
 /// (the gating of EBU R 128, without its weighting filter).
 pub fn auto_gain_db(audio: &TrackAudio) -> f32 {
     let block = (audio.sample_rate as usize * 2 * 2 / 5).max(2);
-    let powers: Vec<f64> = audio
-        .to_f32()
-        .chunks(block)
-        .filter(|c| c.len() == block)
-        .map(|c| c.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>() / c.len() as f64)
-        .filter(|&p| p > 1e-7)
-        .collect();
+    // Loads wait for this: the blocks are shared out over a few threads.
+    let blocks = audio.len() / block;
+    let power = |i: usize| {
+        let square = |s: f32| f64::from(s) * f64::from(s);
+        (i * block..(i + 1) * block).map(|s| square(audio.sample(s))).sum::<f64>() / block as f64
+    };
+    let power = &power;
+    let powers: Vec<f64> = std::thread::scope(|scope| {
+        let share = blocks.div_ceil(4).max(1);
+        let parts: Vec<_> = (0..blocks)
+            .step_by(share)
+            .map(|from| {
+                scope.spawn(move || {
+                    (from..(from + share).min(blocks)).map(power).collect::<Vec<f64>>()
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|p| p.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .filter(|&p| p > 1e-7)
+            .collect()
+    });
     if powers.is_empty() {
         return 0.0;
     }
@@ -2535,13 +2713,23 @@ fn build_waveform(
     detail: crate::waveform::WaveformDetail,
 ) -> WaveformData {
     if detail == crate::waveform::WaveformDetail::High {
+        // Its three passes side by side.
         let per_second = crate::waveform::HIGH_COLUMNS_PER_SECOND;
-        return WaveformData::high_detail(
-            &rofloxbox_audio::peak_waveform_at(audio, per_second),
-            rofloxbox_audio::band_waveform_at(audio, per_second),
-            &rofloxbox_analysis::waveform::rgb_columns_at(&audio.to_f32(), audio.sample_rate, per_second),
-            per_second,
+        let (peaks, bands, rgb) = std::thread::scope(|scope| {
+            let peaks = scope.spawn(|| rofloxbox_audio::peak_waveform_at(audio, per_second));
+            let bands = scope.spawn(|| rofloxbox_audio::band_waveform_at(audio, per_second));
+            let rgb = rofloxbox_analysis::waveform::rgb_columns_at(
+                &audio.to_f32(),
+                audio.sample_rate,
+                per_second,
+            );
+            (peaks.join(), bands.join(), rgb)
+        });
+        let (peaks, bands) = (
+            peaks.unwrap_or_else(|e| std::panic::resume_unwind(e)),
+            bands.unwrap_or_else(|e| std::panic::resume_unwind(e)),
         );
+        return WaveformData::high_detail(&peaks, bands, &rgb, per_second);
     }
     // Without rekordbox's analysis: worked out to match its files, or
     // RofLoxBox's quicker way.
@@ -2555,11 +2743,23 @@ fn build_waveform(
         }
         AnalysisMethod::RofLoxBox => None,
     };
-    let mut waveform = WaveformData::from_analysis(ext, two_ex)
-        .or_else(worked_out)
-        .unwrap_or_else(|| WaveformData::from_peaks(&peak_waveform(audio), Vec::new()));
-    if !waveform.has_bands() {
-        waveform.bands = band_waveform(audio);
+    // The bands alongside, when the analysis files don't have them.
+    let from_files = WaveformData::from_analysis(ext, two_ex);
+    let (waveform, bands) = std::thread::scope(|scope| {
+        let bands = from_files
+            .as_ref()
+            .is_none_or(|w| !w.has_bands())
+            .then(|| scope.spawn(|| band_waveform(audio)));
+        let waveform = from_files
+            .or_else(worked_out)
+            .unwrap_or_else(|| WaveformData::from_peaks(&peak_waveform(audio), Vec::new()));
+        (waveform, bands.map(|b| b.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
+    });
+    let mut waveform = waveform;
+    if !waveform.has_bands()
+        && let Some(bands) = bands
+    {
+        waveform.bands = bands;
     }
     waveform.shape_from_bands();
     waveform
@@ -2574,8 +2774,31 @@ fn detail_of(waveform: &WaveformData) -> crate::waveform::WaveformDetail {
     }
 }
 
+/// What a loaded track's waveform is worked out from, besides the audio.
+struct WaveformRequest {
+    title: String,
+    ext: Option<AnlzFile>,
+    analysis_path: Option<PathBuf>,
+    analysis: AnalysisMethod,
+    detail: crate::waveform::WaveformDetail,
+}
+
+impl WaveformRequest {
+    fn build(self, audio: &TrackAudio) -> WaveformData {
+        let started = Instant::now();
+        let two_ex =
+            self.analysis_path.as_ref().and_then(|p| AnlzFile::open(p.with_extension("2EX")).ok());
+        let waveform =
+            build_waveform(audio, self.ext.as_ref(), two_ex.as_ref(), self.analysis, self.detail);
+        note(format!("Waveform of {} in {:.2} s", self.title, started.elapsed().as_secs_f64()));
+        waveform
+    }
+}
+
 impl LoadRequest {
-    fn load(self) -> LoadResult {
+    /// The track ready to play: audio, grid, cues and gain. Its waveform
+    /// takes longer and is left to do.
+    fn load(self) -> Result<(LoadedTrack, Arc<TrackAudio>, WaveformRequest)> {
         if !self.audio_path.is_file() {
             let name = self
                 .audio_path
@@ -2583,155 +2806,186 @@ impl LoadRequest {
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             anyhow::bail!("Audio file not found: {name}");
         }
+        let started = Instant::now();
+        let mut times: Vec<(&str, f64)> = Vec::new();
         let audio =
             decode_file(&self.audio_path).with_context(|| format!("loading {}", self.title))?;
+        times.push(("decode", started.elapsed().as_secs_f64()));
         let dat = self.analysis_path.as_ref().and_then(|p| AnlzFile::open(p).ok());
         let ext =
             self.analysis_path.as_ref().and_then(|p| AnlzFile::open(p.with_extension("EXT")).ok());
-
-        let two_ex =
-            self.analysis_path.as_ref().and_then(|p| AnlzFile::open(p.with_extension("2EX")).ok());
-        let waveform =
-            build_waveform(&audio, ext.as_ref(), two_ex.as_ref(), self.analysis, self.waveform_detail);
-        let mut beats: Vec<(f64, u16)> = dat
-            .as_ref()
-            .and_then(AnlzFile::beat_grid)
-            .map(|grid| {
-                grid.beats.iter().map(|b| (f64::from(b.time_ms) / 1000.0, b.bar_position)).collect()
-            })
-            .unwrap_or_default();
-        let bpm = if self.bpm > 0.0 {
-            self.bpm
-        } else {
-            dat.as_ref()
+        // The gain and the auto cue each on a thread of their own while the
+        // grid, cues and sections are read here.
+        let track = std::thread::scope(|scope| -> Result<LoadedTrack> {
+            let auto_cue_db = self.auto_cue_db;
+            let stored_gain = self.known.as_ref().and_then(|k| k.gain_db);
+            let audio_ref = &audio;
+            let gain_db = scope.spawn(move || stored_gain.unwrap_or_else(|| auto_gain_db(audio_ref)));
+            let first_sound = scope.spawn(move || auto_cue_db.and_then(|db| first_sound(audio_ref, db)));
+            let mut beats: Vec<(f64, u16)> = dat
+                .as_ref()
                 .and_then(AnlzFile::beat_grid)
-                .and_then(|g| g.beats.first())
-                .map_or(0.0, |b| b.bpm())
-        };
+                .map(|grid| {
+                    grid.beats.iter().map(|b| (f64::from(b.time_ms) / 1000.0, b.bar_position)).collect()
+                })
+                .unwrap_or_default();
+            let bpm = if self.bpm > 0.0 {
+                self.bpm
+            } else {
+                dat.as_ref()
+                    .and_then(AnlzFile::beat_grid)
+                    .and_then(|g| g.beats.first())
+                    .map_or(0.0, |b| b.bpm())
+            };
 
-        // Extended cue lists carry colors; fall back to the basic ones.
-        let mut hot_cues = [None; HOT_CUES];
-        let mut memory_cues = Vec::new();
-        let mut memory_loops = Vec::new();
-        let mut loop_beats = Vec::new();
-        let lists: Vec<_> = ext
-            .iter()
-            .flat_map(|f| f.cue_lists())
-            .filter(|l| l.extended)
-            .chain(dat.iter().flat_map(|f| f.cue_lists()))
-            .collect();
-        let extended = lists.iter().any(|l| l.extended && !l.cues.is_empty());
-        for list in lists.into_iter().filter(|l| l.extended == extended) {
-            for cue in &list.cues {
-                let seconds = f64::from(cue.time_ms) / 1000.0;
-                match (list.kind, cue.hot_cue) {
-                    (CueListKind::Hot, Some(n)) if (1..=HOT_CUES as u32).contains(&n) => {
-                        let color = cue.hot_cue_color.map_or(HOT_CUE_DEFAULT, |c| {
-                            Color32::from_rgb(c.rgb[0], c.rgb[1], c.rgb[2])
-                        });
-                        hot_cues[n as usize - 1] = Some(HotCue { seconds, color });
-                    }
-                    (CueListKind::Memory, _) => match (cue.kind, cue.loop_end_ms) {
-                        (CueKind::Loop, Some(end)) => {
-                            let range = (seconds, f64::from(end) / 1000.0);
-                            memory_loops.push(range);
-                            if let Some(beats) = cue.loop_beats {
-                                loop_beats.push((range, beats));
-                            }
+            // Extended cue lists carry colors; fall back to the basic ones.
+            let mut hot_cues = [None; HOT_CUES];
+            let mut memory_cues = Vec::new();
+            let mut memory_loops = Vec::new();
+            let mut loop_beats = Vec::new();
+            let lists: Vec<_> = ext
+                .iter()
+                .flat_map(|f| f.cue_lists())
+                .filter(|l| l.extended)
+                .chain(dat.iter().flat_map(|f| f.cue_lists()))
+                .collect();
+            let extended = lists.iter().any(|l| l.extended && !l.cues.is_empty());
+            for list in lists.into_iter().filter(|l| l.extended == extended) {
+                for cue in &list.cues {
+                    let seconds = f64::from(cue.time_ms) / 1000.0;
+                    match (list.kind, cue.hot_cue) {
+                        (CueListKind::Hot, Some(n)) if (1..=HOT_CUES as u32).contains(&n) => {
+                            let color = cue.hot_cue_color.map_or(HOT_CUE_DEFAULT, |c| {
+                                Color32::from_rgb(c.rgb[0], c.rgb[1], c.rgb[2])
+                            });
+                            hot_cues[n as usize - 1] = Some(HotCue { seconds, color });
                         }
-                        _ => memory_cues.push(seconds),
-                    },
-                    _ => {}
+                        (CueListKind::Memory, _) => match (cue.kind, cue.loop_end_ms) {
+                            (CueKind::Loop, Some(end)) => {
+                                let range = (seconds, f64::from(end) / 1000.0);
+                                memory_loops.push(range);
+                                if let Some(beats) = cue.loop_beats {
+                                    loop_beats.push((range, beats));
+                                }
+                            }
+                            _ => memory_cues.push(seconds),
+                        },
+                        _ => {}
+                    }
                 }
             }
-        }
-        memory_cues.sort_by(f64::total_cmp);
-        // rekordbox's "active loop": flagged in the basic memory cue list.
-        let active_loop = dat
-            .iter()
-            .flat_map(|f| f.cue_lists())
-            .filter(|l| !l.extended && l.kind == CueListKind::Memory)
-            .flat_map(|l| l.cues.clone())
-            .find(|c| c.status == Some(CueStatus::ActiveLoop))
-            .and_then(|c| {
-                c.loop_end_ms.map(|end| (f64::from(c.time_ms) / 1000.0, f64::from(end) / 1000.0))
-            })
-            .filter(|(start, end)| end > start);
-        let mut active_loop = active_loop;
-        let stored_gain = self.known.as_ref().and_then(|k| k.gain_db);
-        let stored_sections = self.known.as_ref().map(|k| k.sections.clone()).unwrap_or_default();
-        if let Some(known) = self.known {
-            // Collection tracks: the collection's grid and cues (edited in
-            // RofLoxBox) win over rekordbox's analysis, which then only gives
-            // the waveform. Otherwise the analysis wins.
-            let known_cues = known.hot_cues.iter().any(Option::is_some)
-                || !known.memory_cues.is_empty()
-                || !known.memory_loops.is_empty();
-            let no_cues = hot_cues.iter().all(Option::is_none)
-                && memory_cues.is_empty()
-                && memory_loops.is_empty();
-            if beats.is_empty() || (self.from_collection && !known.beats.is_empty()) {
-                beats = known.beats;
+            memory_cues.sort_by(f64::total_cmp);
+            // rekordbox's "active loop": flagged in the basic memory cue list.
+            let active_loop = dat
+                .iter()
+                .flat_map(|f| f.cue_lists())
+                .filter(|l| !l.extended && l.kind == CueListKind::Memory)
+                .flat_map(|l| l.cues.clone())
+                .find(|c| c.status == Some(CueStatus::ActiveLoop))
+                .and_then(|c| {
+                    c.loop_end_ms.map(|end| (f64::from(c.time_ms) / 1000.0, f64::from(end) / 1000.0))
+                })
+                .filter(|(start, end)| end > start);
+            let mut active_loop = active_loop;
+            let stored_sections = self.known.as_ref().map(|k| k.sections.clone()).unwrap_or_default();
+            if let Some(known) = self.known {
+                // Collection tracks: the collection's grid and cues (edited in
+                // RofLoxBox) win over rekordbox's analysis, which then only gives
+                // the waveform. Otherwise the analysis wins.
+                let known_cues = known.hot_cues.iter().any(Option::is_some)
+                    || !known.memory_cues.is_empty()
+                    || !known.memory_loops.is_empty();
+                let no_cues = hot_cues.iter().all(Option::is_none)
+                    && memory_cues.is_empty()
+                    && memory_loops.is_empty();
+                if beats.is_empty() || (self.from_collection && !known.beats.is_empty()) {
+                    beats = known.beats;
+                }
+                if no_cues || (self.from_collection && known_cues) {
+                    (hot_cues, memory_cues, memory_loops, loop_beats, active_loop) = (
+                        known.hot_cues,
+                        known.memory_cues,
+                        known.memory_loops,
+                        known.loop_beats,
+                        known.active_loop,
+                    );
+                }
             }
-            if no_cues || (self.from_collection && known_cues) {
-                (hot_cues, memory_cues, memory_loops, loop_beats, active_loop) = (
-                    known.hot_cues,
-                    known.memory_cues,
-                    known.memory_loops,
-                    known.loop_beats,
-                    known.active_loop,
-                );
-            }
-        }
 
-        // Phrases: the analysis file's (on the grid stored with them) when
-        // they are wanted, otherwise worked out on the track's grid.
-        let structure =
-            ext.as_ref().and_then(AnlzFile::song_structure).filter(|_| self.file_sections);
-        let from_file = match (structure, dat.as_ref().and_then(AnlzFile::beat_grid)) {
-            (Some(structure), Some(grid)) => {
-                crate::sections::from_file(structure, grid, &beats, audio.duration_secs())
-            }
-            _ => Vec::new(),
-        };
-        let (analysed_sections, phrase_ticks) = if from_file.is_empty() {
-            crate::sections::analyse(&audio, &beats)
-        } else {
-            crate::sections::merge_runs(&from_file)
-        };
-        // Set by hand: those win.
-        let edited = crate::sections::from_marks(&stored_sections, audio.duration_secs());
-        let sections_edited = !edited.is_empty();
-        let sections = if sections_edited { edited } else { analysed_sections.clone() };
-        let track = LoadedTrack {
-            id: self.id,
-            path: self.audio_path.clone(),
-            from_collection: self.from_collection,
-            usb_root: self.usb_root,
-            first_sound: self.auto_cue_db.and_then(|db| first_sound(&audio, db)),
-            active_loop,
-            title: self.title,
-            artist: self.artist,
-            key: self.key,
-            bpm,
-            duration: audio.duration_secs(),
-            waveform,
-            beats,
-            hot_cues,
-            memory_cues,
-            memory_loops,
-            loop_beats,
-            analysis_path: self.analysis_path.clone(),
-            gain_db: stored_gain.unwrap_or_else(|| auto_gain_db(&audio)),
-            sections,
-            sections_edited,
-            phrase_ticks,
-            analysed_sections,
-        };
+            // Phrases: the analysis file's (on the grid stored with them) when
+            // they are wanted, otherwise worked out on the track's grid.
+            let structure =
+                ext.as_ref().and_then(AnlzFile::song_structure).filter(|_| self.file_sections);
+            let from_file = match (structure, dat.as_ref().and_then(AnlzFile::beat_grid)) {
+                (Some(structure), Some(grid)) => {
+                    crate::sections::from_file(structure, grid, &beats, audio.duration_secs())
+                }
+                _ => Vec::new(),
+            };
+            // Worked out after the load (it takes long on long tracks): see
+            // `detect_missing`.
+            let (analysed_sections, phrase_ticks) = if from_file.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                crate::sections::merge_runs(&from_file)
+            };
+            // Set by hand: those win.
+            let edited = crate::sections::from_marks(&stored_sections, audio.duration_secs());
+            let sections_edited = !edited.is_empty();
+            let sections = if sections_edited { edited } else { analysed_sections.clone() };
+            times.push(("grid, cues and sections", started.elapsed().as_secs_f64()));
+            let failed = || anyhow::anyhow!("working out {} failed", self.title);
+            let gain_db = gain_db.join().map_err(|_| failed())?;
+            let first_sound = first_sound.join().map_err(|_| failed())?;
+            times.push(("then gain and auto cue", started.elapsed().as_secs_f64()));
+            // Where a slow load spends its time, for the log.
+            let mut before = 0.0;
+            let stages: Vec<String> = times
+                .iter()
+                .map(|&(stage, at)| {
+                    let text = format!("{stage} {:.3} s", at - before);
+                    before = at;
+                    text
+                })
+                .collect();
+            note(format!("Loaded {} in {:.3} s ({})", self.title, before, stages.join(", ")));
+            Ok(LoadedTrack {
+                id: self.id,
+                path: self.audio_path.clone(),
+                from_collection: self.from_collection,
+                usb_root: self.usb_root,
+                first_sound,
+                active_loop,
+                title: self.title.clone(),
+                artist: self.artist,
+                key: self.key,
+                bpm,
+                duration: audio.duration_secs(),
+                waveform: WaveformData::default(),
+                beats,
+                hot_cues,
+                memory_cues,
+                memory_loops,
+                loop_beats,
+                analysis_path: self.analysis_path.clone(),
+                gain_db,
+                sections,
+                sections_edited,
+                phrase_ticks,
+                analysed_sections,
+            })
+        })?;
         let audio = Arc::new(audio);
         rofloxbox_audio::remember_track(&audio, &self.audio_path);
         rofloxbox_audio::remember_grid(&audio, track.session_grid());
-        Ok((track, audio))
+        let waveform = WaveformRequest {
+            title: self.title,
+            ext,
+            analysis_path: self.analysis_path,
+            analysis: self.analysis,
+            detail: self.waveform_detail,
+        };
+        Ok((track, audio, waveform))
     }
 }
 
@@ -2765,7 +3019,89 @@ mod tests {
         let started = std::time::Instant::now();
         let _ = first_sound(&audio, -40.0);
         time("first sound", started);
+        // Sections need a grid: a straight one at 128 BPM.
+        let beats: Vec<(f64, u16)> = (0..(audio.duration_secs() * 128.0 / 60.0) as usize)
+            .map(|i| (0.1 + i as f64 * 60.0 / 128.0, (i % 4 + 1) as u16))
+            .collect();
+        let started = std::time::Instant::now();
+        let _ = crate::sections::analyse(&audio, &beats);
+        time("sections", started);
         eprintln!("{:.0} s of audio", audio.duration_secs());
+        // The whole load as a deck does it (it logs its stages).
+        for detail in [crate::waveform::WaveformDetail::Standard, crate::waveform::WaveformDetail::High] {
+            let request = LoadRequest {
+                id: 0,
+                waveform_detail: detail,
+                known: None,
+                auto_cue_db: Some(-40.0),
+                from_collection: false,
+                usb_root: None,
+                title: format!("{detail:?}"),
+                artist: String::new(),
+                key: None,
+                bpm: 0.0,
+                audio_path: path.clone(),
+                // An analysed track's `.DAT` file, if given.
+                analysis_path: std::env::var_os("ROFLOXBOX_TEST_ANLZ").map(PathBuf::from),
+                analysis: AnalysisMethod::default(),
+                file_sections: true,
+            };
+            let (_, audio, waveform) = request.load().unwrap();
+            waveform.build(&audio);
+        }
+    }
+
+    /// A load alone, then while the quiet section analysis runs, as at the
+    /// app's start (same variable as `load_steps`; best in `--release`).
+    #[test]
+    #[ignore]
+    fn load_while_analysing() {
+        let path = PathBuf::from(std::env::var("ROFLOXBOX_TEST_TRACK").unwrap());
+        let load = |title: &str| {
+            let request = LoadRequest {
+                id: 0,
+                waveform_detail: crate::waveform::WaveformDetail::High,
+                known: None,
+                auto_cue_db: Some(-40.0),
+                from_collection: false,
+                usb_root: None,
+                title: title.into(),
+                artist: String::new(),
+                key: None,
+                bpm: 0.0,
+                audio_path: path.clone(),
+                // An analysed track's `.DAT` file, if given.
+                analysis_path: std::env::var_os("ROFLOXBOX_TEST_ANLZ").map(PathBuf::from),
+                analysis: AnalysisMethod::default(),
+                file_sections: true,
+            };
+            let (_, audio, waveform) = request.load().unwrap();
+            waveform.build(&audio);
+        };
+        load("alone");
+        let beats = straight_beats(0.1, 1, 128.0, 360.0);
+        let jobs = (0..60)
+            .map(|id| crate::analyze::Job {
+                id,
+                path: path.clone(),
+                beats: beats.clone(),
+                parts: crate::analyze::Parts::SECTIONS,
+            })
+            .collect();
+        let analysis = crate::analyze::Analysis::start(jobs, false);
+        std::thread::sleep(Duration::from_millis(700));
+        for _ in 0..3 {
+            load("while analysing");
+        }
+        // As the app does: the analysis waits for the deck.
+        for _ in 0..3 {
+            crate::analyze::set_loading(true);
+            load("with the analysis waiting");
+            crate::analyze::set_loading(false);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        assert!(!analysis.is_finished(), "it ran all along");
+        analysis.cancel();
     }
     use super::*;
 
@@ -2786,6 +3122,47 @@ mod tests {
         assert!(plan_bpm(174.0, 360.0, six, &ranges).is_err(), "more than ±100 %");
         assert!(plan_bpm(120.0, 500.0, six, &ranges).is_err(), "out of the limits");
         assert!(plan_bpm(120.0, 10.0, six, &ranges).is_err(), "out of the limits");
+    }
+
+    #[test]
+    fn a_turning_wheel_holds_the_record_until_it_stands() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut grip = WheelGrip::default();
+        assert!(!grip.stopped(at(0)) && !grip.holds());
+        assert!(grip.turned(at(0)), "the first step takes hold");
+        // Slow scratching: a step now and then keeps it.
+        assert!(!grip.turned(at(40)) && !grip.stopped(at(80)) && !grip.turned(at(90)));
+        assert!(grip.holds() && !grip.stopped(at(149)));
+        assert!(grip.stopped(at(150)), "let go once");
+        assert!(!grip.stopped(at(200)) && !grip.holds());
+        assert!(grip.turned(at(300)), "and taken again");
+        assert!(grip.release() && !grip.release());
+    }
+
+    #[test]
+    fn a_fader_near_its_middle_is_centred() {
+        // 24 steps of 8192 off, either way.
+        for off in [0.0, 1.0, -1.0, 24.0, -24.0] {
+            assert_eq!(fader_with_centre(off / 8192.0), 0.0, "{off} steps");
+        }
+        assert_eq!((fader_with_centre(1.0), fader_with_centre(-1.0)), (1.0, -1.0));
+        // No jump at the edge of the middle, and both sides alike.
+        let edge = fader_with_centre(FADER_CENTRE + 1.0 / 8192.0);
+        assert!(edge > 0.0 && edge < 2.0 / 8192.0, "{edge}");
+        assert_eq!(fader_with_centre(-0.5), -fader_with_centre(0.5));
+    }
+
+    /// Worked out through a tempo ratio, a BPM can be a hair off.
+    #[test]
+    fn bpms_a_hair_off_show_as_they_are() {
+        for hundredths in 2000..=40_000 {
+            let bpm = f64::from(hundredths) / 100.0;
+            let shown = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+            for off in [-1e-5, -1e-12, 0.0, 1e-12, 1e-5] {
+                assert_eq!(format_bpm(bpm + off), shown);
+            }
+        }
     }
 
     #[test]

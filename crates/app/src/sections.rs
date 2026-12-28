@@ -2,6 +2,7 @@
 //! for the decks: read from the track's analysis files when they have them,
 //! otherwise worked out from the audio.
 
+use crate::lang::{fill, tr};
 use eframe::egui::Color32;
 use rofloxbox_analysis::structure::{
     Label, LabelSettings, PhraseInput, PhraseSettings, beat_features, label_phrases, phrase_changes,
@@ -14,6 +15,9 @@ use rofloxbox_formats::anlz::{BeatGrid, Mood, Phrase, SongStructure};
 pub enum SectionKind {
     Intro,
     BuildUp,
+    /// A build-up between two drops that keeps their energy: half build-up,
+    /// half drop. Analysis files, which have no such kind, get a build-up.
+    BuildDrop,
     Drop,
     Break,
     Outro,
@@ -25,10 +29,13 @@ pub enum SectionKind {
 }
 
 impl SectionKind {
+    /// The name it is saved under, the same in every language; see
+    /// [`Self::label`] for the one to show.
     pub fn name(self) -> String {
         match self {
             Self::Intro => "Intro".into(),
             Self::BuildUp => "Build-up".into(),
+            Self::BuildDrop => "Build/Drop".into(),
             Self::Drop => "Drop".into(),
             Self::Break => "Break".into(),
             Self::Outro => "Outro".into(),
@@ -38,17 +45,33 @@ impl SectionKind {
         }
     }
 
-    /// A shorter name, for little room.
-    pub fn short_name(self) -> String {
+    /// The name to show, in the chosen language.
+    pub fn label(self) -> String {
         match self {
-            Self::Intro => "In".into(),
-            Self::BuildUp => "Build".into(),
-            Self::Drop => "Drop".into(),
-            Self::Break => "Brk".into(),
-            Self::Outro => "Out".into(),
-            Self::Verse(n) => format!("V{n}"),
-            Self::Chorus => "Ch".into(),
-            Self::Bridge => "Br".into(),
+            Self::Intro => tr("Intro").into(),
+            Self::BuildUp => tr("Build-up").into(),
+            Self::BuildDrop => tr("Build/Drop").into(),
+            Self::Drop => tr("Drop").into(),
+            Self::Break => tr("Break").into(),
+            Self::Outro => tr("Outro").into(),
+            Self::Verse(n) => fill(tr("Verse {}"), &[&n]),
+            Self::Chorus => tr("Chorus").into(),
+            Self::Bridge => tr("Bridge").into(),
+        }
+    }
+
+    /// A shorter [`Self::label`], for little room.
+    pub fn short_label(self) -> String {
+        match self {
+            Self::Intro => tr("In").into(),
+            Self::BuildUp => tr("Build").into(),
+            Self::BuildDrop => tr("B/D").into(),
+            Self::Drop => tr("Drop").into(),
+            Self::Break => tr("Brk").into(),
+            Self::Outro => tr("Out").into(),
+            Self::Verse(n) => fill(tr("V{}"), &[&n]),
+            Self::Chorus => tr("Ch").into(),
+            Self::Bridge => tr("Br").into(),
         }
     }
 
@@ -57,6 +80,7 @@ impl SectionKind {
         Some(match name {
             "Intro" => Self::Intro,
             "Build-up" => Self::BuildUp,
+            "Build/Drop" => Self::BuildDrop,
             "Drop" => Self::Drop,
             "Break" => Self::Break,
             "Outro" => Self::Outro,
@@ -70,6 +94,7 @@ impl SectionKind {
         match self {
             Self::Intro => Color32::from_rgb(70, 170, 200),
             Self::BuildUp => Color32::from_rgb(240, 180, 40),
+            Self::BuildDrop => Color32::from_rgb(240, 120, 60),
             Self::Drop | Self::Chorus => Color32::from_rgb(235, 60, 90),
             Self::Break => Color32::from_rgb(90, 110, 235),
             Self::Outro => Color32::from_rgb(110, 150, 170),
@@ -89,12 +114,13 @@ pub struct Section {
 
 /// The section analysis' version: stored sections found by an older one are
 /// worked out again.
-pub const ANALYSIS_VERSION: u32 = 1;
+pub const ANALYSIS_VERSION: u32 = 6;
 
 /// The kinds a section can be set to by hand.
-pub const CHOICES: [SectionKind; 8] = [
+pub const CHOICES: [SectionKind; 9] = [
     SectionKind::Intro,
     SectionKind::BuildUp,
+    SectionKind::BuildDrop,
     SectionKind::Drop,
     SectionKind::Break,
     SectionKind::Outro,
@@ -219,11 +245,12 @@ pub fn length_text(section: &Section, beats: &[(f64, u16)]) -> String {
     let count =
         beats.iter().filter(|b| b.0 >= section.start - 0.01 && b.0 < section.end - 0.01).count();
     let (bars, rest) = (count / 4, count % 4);
-    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    let bars_text = || if bars == 1 { tr("1 bar").into() } else { fill(tr("{} bars"), &[&bars]) };
+    let beats_text = || if rest == 1 { tr("1 beat").into() } else { fill(tr("{} beats"), &[&rest]) };
     match (bars, rest) {
-        (0, _) => plural(rest, "beat"),
-        (_, 0) => plural(bars, "bar"),
-        _ => format!("{} {}", plural(bars, "bar"), plural(rest, "beat")),
+        (0, _) => beats_text(),
+        (_, 0) => bars_text(),
+        _ => format!("{} {}", bars_text(), beats_text()),
     }
 }
 
@@ -353,15 +380,15 @@ pub fn song_structure(
 
 /// A section's phrase kind in an analysis file of `mood`.
 fn file_code(mood: Mood, kind: SectionKind) -> u16 {
-    use SectionKind::{Break, Bridge, BuildUp, Chorus, Drop, Intro, Outro, Verse};
+    use SectionKind::{Break, Bridge, BuildDrop, BuildUp, Chorus, Drop, Intro, Outro, Verse};
     match (mood, kind) {
         (_, Intro) => 1,
-        (Mood::High, BuildUp | Verse(_)) => 2,
+        (Mood::High, BuildUp | BuildDrop | Verse(_)) => 2,
         (Mood::High, Break | Bridge) => 3,
         (Mood::High, Drop | Chorus) => 5,
         (Mood::High, Outro) => 6,
         (_, Verse(n)) => u16::from(n).clamp(1, 6) + 1,
-        (_, BuildUp) => 2,
+        (_, BuildUp | BuildDrop) => 2,
         (_, Break | Bridge) => 8,
         (_, Drop | Chorus) => 9,
         (_, Outro) => 10,
@@ -395,7 +422,9 @@ const LONGEST_JOINED: usize = 128;
 /// Sections worked out from the audio on `beats` (times with bar
 /// positions), and where phrases start inside them. Phrases of one kind
 /// make one section, unless the music clearly changes between them or the
-/// section would pass 32 bars. Empty without a grid.
+/// section would pass 32 bars. Drops are the exception: each phrase of a
+/// drop is a drop section of its own, as drops have parts too. Empty
+/// without a grid.
 pub fn analyse(audio: &TrackAudio, beats: &[(f64, u16)]) -> (Vec<Section>, Vec<f64>) {
     let Some(downbeat) = beats.iter().position(|b| b.1 == 1) else {
         return (Vec::new(), Vec::new());
@@ -413,6 +442,7 @@ pub fn analyse(audio: &TrackAudio, beats: &[(f64, u16)]) -> (Vec<Section>, Vec<f
     let kind_of = |label: Label| match label {
         Label::Intro => SectionKind::Intro,
         Label::Up => SectionKind::BuildUp,
+        Label::UpChorus => SectionKind::BuildDrop,
         Label::Chorus => SectionKind::Drop,
         Label::Down => SectionKind::Break,
         Label::Outro => SectionKind::Outro,
@@ -425,6 +455,10 @@ pub fn analyse(audio: &TrackAudio, beats: &[(f64, u16)]) -> (Vec<Section>, Vec<f
         let kind = kind_of(label);
         let end = starts.get(i + 1).copied().unwrap_or(beats.len());
         let strong = i > 0 && changes[i - 1].1 >= STRONG_CHANGE;
+        if kind == SectionKind::Drop {
+            sections.push((beat, kind));
+            continue;
+        }
         match sections.last() {
             Some(&(first, last)) if last == kind && !strong && end - first <= LONGEST_JOINED => {
                 ticks.push(times[beat]);

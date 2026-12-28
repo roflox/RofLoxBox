@@ -1,6 +1,7 @@
 //! Parts of the mixer and the FX strip that can be hidden one by one or a
 //! group at a time (View menu). Saved in the config as the hidden ones.
 
+use crate::lang::{msg, tr};
 use serde::{Deserialize, Serialize};
 
 /// A piece of the on-screen mixer.
@@ -27,7 +28,7 @@ impl MixerPart {
     /// Groups for the View menu: (name, parts).
     pub const GROUPS: [(&'static str, &'static [MixerPart]); 4] = [
         (
-            "Channels",
+            msg("Channels"),
             &[
                 Self::Trim,
                 Self::High,
@@ -40,9 +41,9 @@ impl MixerPart {
                 Self::CrossfaderAssign,
             ],
         ),
-        ("Master", &[Self::MasterLevel, Self::MasterMeter]),
-        ("Headphones", &[Self::PhonesMix, Self::PhonesLevel]),
-        ("Crossfader", &[Self::Crossfader, Self::ChannelOrder]),
+        (msg("Master"), &[Self::MasterLevel, Self::MasterMeter]),
+        (msg("Headphones"), &[Self::PhonesMix, Self::PhonesLevel]),
+        (msg("Crossfader"), &[Self::Crossfader, Self::ChannelOrder]),
     ];
 
     pub fn label(self) -> &'static str {
@@ -52,16 +53,16 @@ impl MixerPart {
             Self::Mid => "MID",
             Self::Low => "LOW",
             Self::Filter => "FILTER",
-            Self::ChannelCue => "CUE (headphones)",
-            Self::Fader => "Channel fader",
-            Self::ChannelMeter => "Channel level meter",
-            Self::CrossfaderAssign => "Crossfader assign A / T / B",
-            Self::MasterLevel => "Master level",
-            Self::MasterMeter => "Master level meter",
-            Self::PhonesMix => "Phones CUE/MASTER mix",
-            Self::PhonesLevel => "Phones level",
-            Self::Crossfader => "Crossfader",
-            Self::ChannelOrder => "Channel order (4 decks)",
+            Self::ChannelCue => tr("CUE (headphones)"),
+            Self::Fader => tr("Channel fader"),
+            Self::ChannelMeter => tr("Channel level meter"),
+            Self::CrossfaderAssign => tr("Crossfader assign A / T / B"),
+            Self::MasterLevel => tr("Master level"),
+            Self::MasterMeter => tr("Master level meter"),
+            Self::PhonesMix => tr("Phones CUE/MASTER mix"),
+            Self::PhonesLevel => tr("Phones level"),
+            Self::Crossfader => tr("Crossfader"),
+            Self::ChannelOrder => tr("Channel order (4 decks)"),
         }
     }
 }
@@ -77,14 +78,14 @@ pub enum FxPart {
 
 impl FxPart {
     pub const GROUPS: [(&'static str, &'static [FxPart]); 1] =
-        [("FX and sampler", &[Self::BeatFx, Self::ColorFx, Self::MasterCue, Self::Sampler])];
+        [(msg("FX and sampler"), &[Self::BeatFx, Self::ColorFx, Self::MasterCue, Self::Sampler])];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::BeatFx => "Beat FX",
-            Self::ColorFx => "Color FX",
+            Self::BeatFx => tr("Beat FX"),
+            Self::ColorFx => tr("Color FX"),
             Self::MasterCue => "MASTER CUE",
-            Self::Sampler => "Sampler",
+            Self::Sampler => tr("Sampler"),
         }
     }
 }
@@ -104,7 +105,7 @@ pub fn grouped_checkboxes<T: Copy + PartialEq>(
         let mut all = shown == parts.len();
         let some = shown > 0 && !all;
         let group =
-            eframe::egui::Checkbox::new(&mut all, eframe::egui::RichText::new(name).strong())
+            eframe::egui::Checkbox::new(&mut all, eframe::egui::RichText::new(tr(name)).strong())
                 .indeterminate(some);
         if ui.add(group).clicked() {
             hidden.retain(|h| !parts.contains(h));

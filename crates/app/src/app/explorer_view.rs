@@ -2,6 +2,7 @@
 //! a folder's audio files in the list, loadable without adding them to the
 //! collection.
 
+use crate::lang::{fill, msg, tr};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -23,13 +24,59 @@ pub struct ExplorerView {
     subfolders: HashMap<PathBuf, Vec<PathBuf>>,
     /// The folder whose files are listed.
     pub folder: Option<PathBuf>,
-    /// Its audio files, in name order (row ids are positions here).
+    /// Its audio files and those of its subfolders, folder by folder in
+    /// name order, as they are found (row ids are positions here).
     files: Vec<ScannedFile>,
-    /// Tags still being read for the folder.
-    reading: Option<Receiver<ScannedFile>>,
+    /// Where each file is in `files`.
+    positions: HashMap<PathBuf, usize>,
+    /// Files still being looked for, then their tags read.
+    reading: Option<Receiver<Found>>,
     /// "Add to playlist" asked for the folder shown: the playlist chosen
     /// (`None`: a new one named like the folder).
     adding: Option<Option<u32>>,
+}
+
+/// What the background walk of a folder sends.
+enum Found {
+    /// A file, before its tags are read.
+    File(PathBuf),
+    /// Its tags.
+    Tags(Box<ScannedFile>),
+}
+
+/// The most files a folder lists (with its subfolders).
+const MOST_FILES: usize = 20_000;
+
+/// Audio files in `folder` and its subfolders (not hidden ones, nor
+/// packages such as apps), each folder's files by name before its
+/// subfolders'; `found` hears each, and the walk stops when it says no.
+fn walk_audio(folder: &Path, found: &mut dyn FnMut(PathBuf) -> bool) {
+    let mut stack = vec![folder.to_path_buf()];
+    let mut count = 0;
+    while let Some(dir) = stack.pop() {
+        let mut files = Vec::new();
+        let mut dirs = Vec::new();
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let hidden = entry.file_name().to_string_lossy().starts_with('.');
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() && !hidden && path.extension().is_none() {
+                dirs.push(path);
+            } else if kind.is_file() && is_audio(&path) {
+                files.push(path);
+            }
+        }
+        files.sort_by_key(|p| name(p).to_lowercase());
+        for file in files {
+            count += 1;
+            if count > MOST_FILES || !found(file) {
+                return;
+            }
+        }
+        // Popped in name order.
+        dirs.sort_by_key(|p| std::cmp::Reverse(name(p).to_lowercase()));
+        stack.extend(dirs);
+    }
 }
 
 impl ExplorerView {
@@ -44,9 +91,9 @@ fn roots() -> Vec<(String, PathBuf)> {
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let home = PathBuf::from(home);
         if home.join("Music").is_dir() {
-            roots.push(("Music".to_owned(), home.join("Music")));
+            roots.push((tr("Music").to_owned(), home.join("Music")));
         }
-        roots.push(("Home".to_owned(), home));
+        roots.push((tr("Home").to_owned(), home));
     }
     if cfg!(target_os = "macos") {
         roots.extend(subfolders(Path::new("/Volumes")).into_iter().map(|p| (name(&p), p)));
@@ -82,6 +129,10 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+fn stem(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -97,46 +148,32 @@ pub fn file_id(path: &Path) -> u32 {
 }
 
 impl RofLoxBoxApp {
-    /// Shows a folder's audio files, reading their tags in the background.
+    /// Shows the audio files of a folder and its subfolders: found, then
+    /// their tags read, in the background (given up when another folder is
+    /// opened).
     pub(super) fn open_explorer_folder(&mut self, folder: PathBuf) {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && is_audio(p))
-            .collect();
-        files.sort_by_key(|p| name(p).to_lowercase());
         let (tx, rx) = channel();
-        let to_read = files.clone();
+        let root = folder.clone();
         std::thread::spawn(move || {
-            for path in to_read {
+            let mut found = Vec::new();
+            walk_audio(&root, &mut |path| {
+                found.push(path.clone());
+                tx.send(Found::File(path)).is_ok()
+            });
+            for path in found {
                 let file = read_file(&path).unwrap_or_else(|_| ScannedFile {
-                    title: path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
+                    title: stem(&path),
                     path: path.clone(),
                     ..ScannedFile::default()
                 });
-                if tx.send(file).is_err() {
+                if tx.send(Found::Tags(Box::new(file))).is_err() {
                     break;
                 }
             }
         });
-        // Until the tags arrive, the file names.
         let view = &mut self.explorer;
-        view.files = files
-            .into_iter()
-            .map(|path| ScannedFile {
-                title: path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                path,
-                ..ScannedFile::default()
-            })
-            .collect();
+        view.files.clear();
+        view.positions.clear();
         view.reading = Some(rx);
         view.folder = Some(folder);
         self.selected = None;
@@ -149,9 +186,18 @@ impl RofLoxBoxApp {
         let Some(rx) = &view.reading else { return };
         loop {
             match rx.try_recv() {
-                Ok(file) => {
-                    if let Some(slot) = view.files.iter_mut().find(|f| f.path == file.path) {
-                        *slot = file;
+                // Until its tags arrive, the file's name.
+                Ok(Found::File(path)) => {
+                    view.positions.insert(path.clone(), view.files.len());
+                    view.files.push(ScannedFile {
+                        title: stem(&path),
+                        path,
+                        ..ScannedFile::default()
+                    });
+                }
+                Ok(Found::Tags(file)) => {
+                    if let Some(&i) = view.positions.get(&file.path) {
+                        view.files[i] = *file;
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -172,8 +218,8 @@ impl RofLoxBoxApp {
             if disclosure(ui, self.explorer.open).clicked() {
                 self.explorer.open = !self.explorer.open;
             }
-            ui.label(RichText::new("EXPLORER").strong()).on_hover_text(
-                "Load files without adding them",
+            ui.label(RichText::new(tr("EXPLORER")).strong()).on_hover_text(
+                tr("Load files without adding them"),
             );
         });
         if !self.explorer.open {
@@ -205,7 +251,7 @@ impl RofLoxBoxApp {
                 self.focus = Focus::Playlists;
             }
             response.context_menu(|ui| {
-                if ui.button("Add to playlist…").on_hover_text(ADD_HINT).clicked() {
+                if ui.button(tr("Add to playlist…")).on_hover_text(tr(ADD_HINT)).clicked() {
                     self.open_explorer_folder(path.to_path_buf());
                     self.start_adding_folder();
                     ui.close();
@@ -316,7 +362,7 @@ impl RofLoxBoxApp {
     /// The folder's files: search, load buttons and the list.
     pub(super) fn explorer_list(&mut self, ui: &mut Ui, stroke: Stroke, ctx: &egui::Context) {
         let Some(folder) = self.explorer.folder.clone() else {
-            ui.label("Choose a folder in EXPLORER.");
+            ui.label(tr("Choose a folder in EXPLORER."));
             return;
         };
         let shown = self.shown_decks();
@@ -325,24 +371,24 @@ impl RofLoxBoxApp {
             ui.label("🔍");
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Search title, artist, album, genre, label")
+                    .hint_text(tr("Search title, artist, album, genre, label"))
                     .desired_width(320.0),
             );
             if let Some(id) = self.selected {
                 ui.separator();
                 for &deck in &shown {
-                    if ui.button(format!("Load to deck {}", deck + 1)).clicked() {
+                    if ui.button(fill(tr("Load to deck {}"), &[&(deck + 1)])).clicked() {
                         load = Some((id, deck));
                     }
                 }
             }
             ui.separator();
-            if ui.button("Add to playlist…").on_hover_text(ADD_HINT).clicked() {
+            if ui.button(tr("Add to playlist…")).on_hover_text(tr(ADD_HINT)).clicked() {
                 self.start_adding_folder();
             }
             if ui
-                .button("Add folder to collection")
-                .on_hover_text("Add with subfolders, kept scanned")
+                .button(tr("Add folder to collection"))
+                .on_hover_text(tr("Add with subfolders, kept scanned"))
                 .clicked()
             {
                 self.add_music(vec![folder.clone()]);
@@ -355,7 +401,7 @@ impl RofLoxBoxApp {
         let rows = self.explorer_rows();
         if rows.is_empty() {
             ui.add_space(20.0);
-            ui.label("No audio files in this folder.");
+            ui.label(tr("No audio files in this folder."));
         }
         // Deck markers: which row each deck plays.
         let loaded: Vec<Option<u32>> = self
@@ -395,7 +441,7 @@ impl RofLoxBoxApp {
                     &options,
                     &mut |ui, row| {
                         for &deck in &shown {
-                            if ui.button(format!("Load to deck {}", deck + 1)).clicked() {
+                            if ui.button(fill(tr("Load to deck {}"), &[&(deck + 1)])).clicked() {
                                 load = Some((row.id, deck));
                                 ui.close();
                             }
@@ -403,8 +449,8 @@ impl RofLoxBoxApp {
                         ui.separator();
                         let ids = group(row);
                         let label = match ids.len() {
-                            1 => "Add to collection".to_owned(),
-                            n => format!("Add {n} tracks to collection"),
+                            1 => tr("Add to collection").to_owned(),
+                            n => crate::lang::fill(tr("Add {} tracks to collection"), &[&n]),
                         };
                         if ui.button(label).clicked() {
                             add = Some(ids);
@@ -496,7 +542,7 @@ impl RofLoxBoxApp {
                 (n.id, label)
             })
             .collect();
-        let new_label = format!("New playlist \"{folder_name}\"");
+        let new_label = crate::lang::fill(tr("New playlist \"{}\""), &[&folder_name]);
         let label_of = |id: Option<u32>| match id {
             None => new_label.clone(),
             Some(id) => playlists
@@ -507,12 +553,12 @@ impl RofLoxBoxApp {
         let missing = self.folder_files_missing_from(chosen);
         let total = self.explorer.files.len();
         let (mut choice, mut answer) = (chosen, None);
-        egui::Window::new(format!("Add \"{folder_name}\" to a playlist"))
+        egui::Window::new(fill(tr("Add \"{}\" to a playlist"), &[&folder_name]))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                egui::ComboBox::from_label("Playlist")
+                egui::ComboBox::from_label(tr("Playlist"))
                     .selected_text(label_of(choice))
                     .width(320.0)
                     .show_ui(ui, |ui| {
@@ -522,20 +568,20 @@ impl RofLoxBoxApp {
                         }
                     });
                 ui.label(match (missing.len(), total) {
-                    (_, 0) => "There are no audio files in this folder.".to_owned(),
-                    (0, n) => format!("All {n} tracks are in it already."),
-                    (m, n) if m == n => format!("None of the {n} tracks are in it yet."),
-                    (m, n) => format!("{m} of the {n} tracks aren't in it yet."),
+                    (_, 0) => tr("There are no audio files in this folder.").to_owned(),
+                    (0, n) => crate::lang::fill(tr("All {} tracks are in it already."), &[&n]),
+                    (m, n) if m == n => crate::lang::fill(tr("None of the {} tracks are in it yet."), &[&n]),
+                    (m, n) => crate::lang::fill(tr("{} of the {} tracks aren't in it yet."), &[&m, &n]),
                 });
                 ui.label(
-                    RichText::new("Only this folder's files, not its subfolders.").small().weak(),
+                    RichText::new(tr("Only this folder's files, not its subfolders.")).small().weak(),
                 );
                 ui.horizontal(|ui| {
-                    let add = format!("Add {} track(s)", missing.len());
+                    let add = crate::lang::fill(tr("Add {} track(s)"), &[&missing.len()]);
                     if ui.add_enabled(!missing.is_empty(), egui::Button::new(add)).clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("Cancel").clicked()
+                    if ui.button(tr("Cancel")).clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Escape))
                     {
                         answer = Some(false);
@@ -558,7 +604,7 @@ impl RofLoxBoxApp {
                 self.add_files_to_playlist(missing, playlist, None);
                 let name =
                     self.collection.node(playlist).map_or_else(String::new, |n| n.name.clone());
-                self.status = Some(format!("Adding {count} track(s) to {name}"));
+                self.status = Some(fill(tr("Adding {} track(s) to {}"), &[&count, &name]));
             }
             Some(false) => self.explorer.adding = None,
             None => {}
@@ -566,5 +612,5 @@ impl RofLoxBoxApp {
     }
 }
 
-const ADD_HINT: &str = "Adds this folder's tracks that aren't in a playlist yet to it \
-                        (the playlist named like the folder, if there is one)";
+const ADD_HINT: &str = msg("Adds this folder's tracks that aren't in a playlist yet to it \
+                        (the playlist named like the folder, if there is one)");

@@ -10,8 +10,8 @@
 //! together.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::{Result, anyhow, bail};
 use rustfft::num_complex::Complex32;
@@ -66,46 +66,119 @@ pub fn stopped() -> bool {
     STOP.with(|s| s.borrow().as_ref().is_some_and(|s| s.load(Ordering::Relaxed)))
 }
 
-/// Opens the network at `path`: on a Mac with the GPU wanted, as a Metal
-/// Performance Shaders graph (or, should that fail, on the processor);
-/// elsewhere with candle on `device`.
+/// Whether the networks run in our own compute shaders (wgpu) when the GPU
+/// is wanted: everywhere but on a Mac (its Metal graph is faster) and in a
+/// CUDA build; on a Mac too with `ROFLOXBOX_STEMS_WGPU` set, for testing.
+fn wgpu_wanted() -> bool {
+    if cfg!(target_os = "macos") {
+        std::env::var_os("ROFLOXBOX_STEMS_WGPU").is_some()
+    } else {
+        !cfg!(feature = "cuda")
+    }
+}
+
+/// Opens the network at `path`: with the GPU wanted, in our compute shaders
+/// (see [`wgpu_wanted`]) or on a Mac as a Metal Performance Shaders graph
+/// (or, should that fail, on the processor); else with candle on `device`.
 fn open(
     path: &Path,
     sources: usize,
     device: &candle_core::Device,
     (segment, bins, frames): (usize, usize, usize),
 ) -> Result<Model> {
-    #[cfg(target_os = "macos")]
-    if super::demucs::gpu_wanted() {
-        match super::mps::Mps::load(path, sources, segment, bins, frames) {
-            Ok(mps) => return Ok(Model::Mps(mps)),
-            Err(err) => {
-                eprintln!("stems: the GPU graph would not build ({err:#}); on the processor")
+    if super::demucs::gpu_wanted() && wgpu_wanted() {
+        match super::gpu::Gpu::load(path, sources, segment, bins, frames) {
+            Ok(gpu) => {
+                let name = super::gpu::adapter_name().unwrap_or_default();
+                crate::deck::note(format!("Stems: on the GPU, {name}"));
+                return Ok(Model::Gpu(gpu));
+            }
+            Err(err) => crate::deck::note(format!(
+                "Stems: no GPU to run on ({err:#}); on the processor"
+            )),
+        }
+    } else {
+        #[cfg(target_os = "macos")]
+        if super::demucs::gpu_wanted() {
+            match super::mps::Mps::load(path, sources, segment, bins, frames) {
+                Ok(mps) => return Ok(Model::Mps(mps)),
+                Err(err) => {
+                    eprintln!("stems: the GPU graph would not build ({err:#}); on the processor")
+                }
             }
         }
     }
-    let _ = (segment, bins, frames);
     Ok(Model::Candle(Demucs::load(path, sources, device)?))
 }
 
-/// Threads the network gets on the processor: two spread the work over
-/// time instead of heating up the machine (a segment still takes well under
-/// the time it plays).
-const CPU_THREADS: usize = 2;
+/// Threads the network gets on the processor (Preferences; two by
+/// default: they spread the work over time instead of heating up the
+/// machine).
+static CPU_THREADS: AtomicUsize = AtomicUsize::new(2);
+/// The most of the GPU or processor the networks may use, in percent of
+/// the time: separating for the decks, and making stems.
+static LIVE_SHARE: AtomicUsize = AtomicUsize::new(30);
+static MAKE_SHARE: AtomicUsize = AtomicUsize::new(100);
+
+thread_local! {
+    /// This thread separates for the decks (see [`set_live`]).
+    static LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Preferences: the share of the time separating may take for the decks
+/// and when making stems (percent), and the processor threads.
+pub fn set_limits(live: u8, make: u8, threads: u8) {
+    LIVE_SHARE.store(usize::from(live.clamp(10, 100)), Ordering::Relaxed);
+    MAKE_SHARE.store(usize::from(make.clamp(10, 100)), Ordering::Relaxed);
+    CPU_THREADS.store(usize::from(threads.max(1)), Ordering::Relaxed);
+}
+
+/// Runs on this thread separate for the decks: they keep to that share.
+pub fn set_live() {
+    LIVE.with(|l| l.set(true));
+}
+
+/// The share of the time this thread's separating may take, 0.1 to 1.
+pub fn share() -> f64 {
+    let percent = if LIVE.with(std::cell::Cell::get) { &LIVE_SHARE } else { &MAKE_SHARE };
+    percent.load(Ordering::Relaxed) as f64 / 100.0
+}
+
+/// After `busy` of work, rests as long as keeps this thread to its share
+/// (giving up early when its run is stopped).
+pub fn rest_after(busy: std::time::Duration) {
+    let share = share();
+    if share >= 1.0 {
+        return;
+    }
+    let rest = busy.mul_f64(1.0 / share - 1.0).min(std::time::Duration::from_secs(10));
+    let until = std::time::Instant::now() + rest;
+    while !stopped() {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(std::time::Duration::from_millis(20)));
+    }
+}
 
 /// The thread pool the network runs on when on the processor, apart from
-/// the app's other work.
-fn cpu_pool() -> Result<&'static rayon::ThreadPool> {
-    static POOL: OnceLock<std::result::Result<rayon::ThreadPool, String>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(CPU_THREADS)
-            .thread_name(|i| format!("stems {i}"))
-            .build()
-            .map_err(|e| e.to_string())
-    })
-    .as_ref()
-    .map_err(|e| anyhow!("starting the stems threads: {e}"))
+/// the app's other work: one per thread count asked for.
+fn cpu_pool() -> Result<Arc<rayon::ThreadPool>> {
+    static POOLS: Mutex<Vec<Arc<rayon::ThreadPool>>> = Mutex::new(Vec::new());
+    let threads = CPU_THREADS.load(Ordering::Relaxed);
+    let mut pools = POOLS.lock().map_err(|_| anyhow!("stems threads lock"))?;
+    if let Some(pool) = pools.iter().find(|p| p.current_num_threads() == threads) {
+        return Ok(pool.clone());
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|i| format!("stems {i}"))
+        .build()
+        .map_err(|e| anyhow!("starting the stems threads: {e}"))?;
+    let pool = Arc::new(pool);
+    pools.push(pool.clone());
+    Ok(pool)
 }
 
 /// What every htdemucs network works with.
@@ -134,6 +207,8 @@ enum Model {
     /// The Mac's GPU, as one Metal Performance Shaders graph.
     #[cfg(target_os = "macos")]
     Mps(super::mps::Mps),
+    /// Any GPU, in our own compute shaders.
+    Gpu(super::gpu::Gpu),
     /// candle: an NVIDIA GPU in a CUDA build, else the processor.
     Candle(Demucs),
 }
@@ -193,6 +268,23 @@ impl Engine {
         self.shape.rate
     }
 
+    /// Where the networks run, for the log.
+    pub fn device_name(&self) -> String {
+        let Some(network) = self.networks.first() else { return String::new() };
+        match network.model.lock().as_deref() {
+            #[cfg(target_os = "macos")]
+            Ok(Model::Mps(_)) => "the GPU (Metal graph)".to_owned(),
+            Ok(Model::Gpu(_)) => {
+                format!("the GPU, {}", super::gpu::adapter_name().unwrap_or_default())
+            }
+            Ok(Model::Candle(model)) if model.device().is_cpu() => {
+                format!("the processor ({} threads)", CPU_THREADS.load(Ordering::Relaxed))
+            }
+            Ok(Model::Candle(_)) => "the GPU (CUDA)".to_owned(),
+            Err(_) => String::new(),
+        }
+    }
+
     /// Runs a silent segment through the first network, so the GPU has its
     /// programs ready before the first real piece.
     pub fn warm(&self) -> Result<()> {
@@ -243,7 +335,13 @@ impl Engine {
                     bail!("stopped");
                 }
                 let chunk = segment.min(length - offset);
+                let started = std::time::Instant::now();
                 let stems = self.run_segment(network, &padded(&mix, offset, chunk, segment))?;
+                // Our compute shaders keep to the share themselves, step by
+                // step; the others between segments.
+                if !matches!(network.model.lock().as_deref(), Ok(Model::Gpu(_))) {
+                    rest_after(started.elapsed());
+                }
                 // The middle `chunk` samples: the padding was split
                 // around it.
                 let trim = (segment - chunk) / 2;
@@ -295,6 +393,7 @@ impl Engine {
         let (spec_out, wave_out) = match &*model {
             #[cfg(target_os = "macos")]
             Model::Mps(mps) => mps.forward(&wave, &spec)?,
+            Model::Gpu(gpu) => gpu.forward(&wave, &spec)?,
             Model::Candle(model) => {
                 let device = model.device();
                 let mix = candle_core::Tensor::from_vec(wave, (1, 2, segment), device)?;

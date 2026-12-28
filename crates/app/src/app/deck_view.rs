@@ -2,6 +2,7 @@
 //! layout-editing mode the elements can be dragged to other rows, into the
 //! side column, or onto "Hide".
 
+use crate::lang::{fill, tr};
 use rofloxbox_audio::Engine;
 use rofloxbox_control::{DeckAction, PadMode, Value};
 use eframe::egui::{self, Color32, RichText, Sense, Slider, Stroke, Ui, UiBuilder, vec2};
@@ -215,7 +216,7 @@ impl RofLoxBoxApp {
     /// side column on its left.
     pub(super) fn deck_ui(&mut self, ui: &mut Ui, index: usize, compact: bool, mirror: bool) {
         if self.engine.is_none() {
-            ui.label("No audio output");
+            ui.label(tr("No audio output"));
             return;
         }
         set_button_scale(self.config.prefs.button_scale);
@@ -292,13 +293,13 @@ impl RofLoxBoxApp {
                             if editing {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(s(SECTION_GAP), s(SECTION_GAP));
-                                    ui.label(RichText::new("Under the deck name:").small().weak());
+                                    ui.label(RichText::new(tr("Under the deck name:")).small().weak());
                                     for &section in &layout.header {
                                         place_section(ui, section, &layout, &mut parts, editing, &mut moved);
                                     }
                                     drop_zone(ui, "+", 22.0, Some(Place::Header), &mut moved);
                                     ui.separator();
-                                    for (right, label) in [(false, "◀ Left"), (true, "Right ▶")] {
+                                    for (right, label) in [(false, tr("◀ Left")), (true, tr("Right ▶"))] {
                                         if ui.selectable_label(layout.header_right == right, label).clicked() {
                                             align = Some(right);
                                         }
@@ -327,8 +328,8 @@ impl RofLoxBoxApp {
                             }
                             if editing {
                                 ui.horizontal(|ui| {
-                                    drop_zone(ui, "New row", 120.0, Some(Place::NewRow), &mut moved);
-                                    drop_zone(ui, "Hide", 80.0, None, &mut moved);
+                                    drop_zone(ui, tr("New row"), 120.0, Some(Place::NewRow), &mut moved);
+                                    drop_zone(ui, tr("Hide"), 80.0, None, &mut moved);
                                 });
                             }
                         },
@@ -455,9 +456,9 @@ fn tempo_display(
     let edit_id = egui::Id::new(("tempo edit", index));
     let mut editing: Option<String> = ui.data(|d| d.get_temp(edit_id));
     if response.double_clicked() && deck.track.is_some() {
-        editing = Some(deck.current_bpm().map(|b| format!("{b:.2}")).unwrap_or_default());
+        editing = Some(deck.current_bpm().map(crate::deck::format_bpm).unwrap_or_default());
     }
-    let response = response.on_hover_text("Double-click to type the BPM");
+    let response = response.on_hover_text(tr("Double-click to type the BPM"));
     let painter = ui.painter_at(rect.expand(2.0));
     let center = rect.center();
     let radius = size / 2.0 - 2.0;
@@ -474,8 +475,10 @@ fn tempo_display(
     match deck.current_bpm() {
         _ if editing.is_some() => {}
         Some(bpm) => {
-            let whole = format!("{}", bpm.trunc() as i64);
-            let decimals = format!(".{:02}", ((bpm.fract() * 100.0).round() as i64).min(99));
+            // Rounded as a whole, then split: 129.999 is 130.00.
+            let text = crate::deck::format_bpm(bpm);
+            let (whole, decimals) = text.split_at(text.find('.').unwrap_or(text.len()));
+            let (whole, decimals) = (whole.to_owned(), decimals.to_owned());
             let big = ui.painter().layout_no_wrap(whole, egui::FontId::proportional(size * 0.2), strong);
             let small = ui.painter().layout_no_wrap(decimals, egui::FontId::proportional(size * 0.11), strong);
             let width = big.size().x + small.size().x;
@@ -520,7 +523,7 @@ fn tempo_display(
     let cycle = ui
         .interact(line_rect, egui::Id::new(("tempo range cycle", index)), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Click: the next tempo range");
+        .on_hover_text(tr("Click: the next tempo range"));
     if cycle.hovered() {
         painter.rect_stroke(line_rect, 3.0, Stroke::new(1.0_f32, Color32::from_gray(90)), egui::StrokeKind::Inside);
     }
@@ -533,14 +536,14 @@ fn tempo_display(
     let y = center.y + size * 0.27;
     let small = |text: &str| egui::Button::new(egui::RichText::new(text).size((size * 0.06).clamp(10.0, 14.0))).small();
     let step = (TEMPO_NUDGE_STEP / deck.tempo_range.fraction()) as f32;
-    let hover = if deck.tempo_fader_active() { "Tempo −0.02 %" } else { "Follows the master (SYNC)" };
+    let hover = if deck.tempo_fader_active() { tr("Tempo −0.02 %") } else { tr("Follows the master (SYNC)") };
     // + on the left when mirrored.
     let side = if mirrored(ui) { -1.0 } else { 1.0 };
     let minus = egui::Rect::from_center_size(egui::pos2(center.x - side * button.x * 0.6, y), button);
     if ui.put(minus, small("−")).on_hover_text(hover).clicked() {
         deck.set_tempo_fader(deck.tempo_fader - step, engine);
     }
-    let hover = if deck.tempo_fader_active() { "Tempo +0.02 %" } else { "Follows the master (SYNC)" };
+    let hover = if deck.tempo_fader_active() { tr("Tempo +0.02 %") } else { tr("Follows the master (SYNC)") };
     let plus = egui::Rect::from_center_size(egui::pos2(center.x + side * button.x * 0.6, y), button);
     if ui.put(plus, small("+")).on_hover_text(hover).clicked() {
         deck.set_tempo_fader(deck.tempo_fader + step, engine);
@@ -564,10 +567,10 @@ fn tempo_display(
                 match text.trim().replace(',', ".").parse::<f64>() {
                     Ok(bpm) => {
                         if let Err(why) = deck.set_bpm(bpm, ranges, engine) {
-                            *status = Some(format!("Deck {}: {why}", index + 1));
+                            *status = Some(fill(tr("Deck {}: {}"), &[&(index + 1), &why]));
                         }
                     }
-                    Err(_) => *status = Some(format!("Deck {}: \"{}\" is not a BPM", index + 1, text.trim())),
+                    Err(_) => *status = Some(fill(tr("Deck {}: \"{}\" is not a BPM"), &[&(index + 1), &text.trim()])),
                 }
             }
             ui.data_mut(|d| d.remove::<String>(edit_id));
@@ -730,8 +733,8 @@ fn draw_section_sized(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mu
     // Every control hidden (seen only while editing the layout): say so.
     if lines.is_empty() {
         panel(ui, section.title(), |ui| {
-            ui.label(RichText::new(format!("{}: all hidden", section.label())).small().weak())
-                .on_hover_text("Show its controls in View → Deck elements");
+            ui.label(RichText::new(fill(tr("{}: all hidden"), &[&section.label()])).small().weak())
+                .on_hover_text(tr("Show its controls in View → Deck elements"));
         });
         return;
     }
@@ -805,7 +808,7 @@ fn place_section(
                 });
         })
         .response
-        .on_hover_text(format!("{} — drag to move", section.label()));
+        .on_hover_text(fill(tr("{} — drag to move"), &[&section.label()]));
     // While dragging, nothing counts as hovered; use the pointer itself.
     let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
     let after = pointer.is_some_and(|pos| pos.x > response.rect.center().x);
@@ -848,14 +851,14 @@ fn resize_edges(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Part
         };
         let id = egui::Id::new(("section edge", p.index, section, across));
         let (cursor, what) = if across {
-            (egui::CursorIcon::ResizeHorizontal, "wider or narrower")
+            (egui::CursorIcon::ResizeHorizontal, tr("wider or narrower"))
         } else {
-            (egui::CursorIcon::ResizeVertical, "taller or shorter")
+            (egui::CursorIcon::ResizeVertical, tr("taller or shorter"))
         };
         let handle = ui
             .interact(strip, id, Sense::click_and_drag())
             .on_hover_cursor(cursor)
-            .on_hover_text(format!("Drag to make {} {what} (double-click: 100 %)", section.label()));
+            .on_hover_text(fill(tr("Drag to make {} {} (double-click: 100 %)"), &[&section.label(), &what]));
         let hot = handle.hovered() || handle.dragged();
         let color = if hot { ACTIVE } else { Color32::from_gray(110) };
         // A grip in the middle of the edge; the whole edge lit while held.
@@ -920,7 +923,7 @@ fn resize_corner(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Par
     let handle = ui
         .interact(corner, egui::Id::new(("section corner", p.index, section)), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
-        .on_hover_text(format!("Drag to make {} bigger or smaller (double-click: 100 %)", section.label()));
+        .on_hover_text(fill(tr("Drag to make {} bigger or smaller (double-click: 100 %)"), &[&section.label()]));
     let color = if handle.hovered() || handle.dragged() { ACTIVE } else { Color32::from_gray(140) };
     for k in 1..=3 {
         let o = k as f32 * 3.5;
@@ -995,15 +998,12 @@ fn section_labels(
         let area = egui::Rect::from_x_y_ranges(left..=right.max(left + 2.0), rect.y_range());
         let length = crate::sections::length_text(section, &track.beats);
         let click = if gate {
-            "hold to play from here, back here on release (GATE; a playing deck jumps)"
+            tr("hold to play from here, back here on release (GATE; a playing deck jumps)")
         } else {
-            "click to play from here"
+            tr("click to play from here")
         };
-        let response = ui.interact(area, id.with(i), Sense::click_and_drag()).on_hover_text(format!(
-            "{} · {length}: {click}; Shift-click to play it when the section \
-             playing ends (again to play it once more); Shift-Option-click to take one off",
-            section.kind.name()
-        ));
+        let response = ui.interact(area, id.with(i), Sense::click_and_drag()).on_hover_text(fill(tr("{} · {}: {}; Shift-click to play it when the section \
+             playing ends (again to play it once more); Shift-Option-click to take one off"), &[&section.kind.label(), &length, &click]));
         let color = section.kind.color();
         let playing = position >= section.start && position < section.end;
         let fill = match (playing, response.hovered()) {
@@ -1024,7 +1024,7 @@ fn section_labels(
         let bars = track.beats.iter().filter(|b| {
             b.1 == 1 && b.0 >= section.start - 0.01 && b.0 < section.end - 0.01
         });
-        let names = [section.kind.name(), section.kind.short_name(), bars.count().to_string()];
+        let names = [section.kind.label(), section.kind.short_label(), bars.count().to_string()];
         for name in names {
             let galley = painter.layout_no_wrap(name, font.clone(), text_color);
             if galley.size().x + badge_width <= area.width() - 4.0 {
@@ -1154,7 +1154,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!("DECK {}", index + 1))
+                        RichText::new(fill(tr("DECK {}"), &[&(index + 1)]))
                             .strong()
                             .color(DECK_COLORS[index]),
                     );
@@ -1164,34 +1164,34 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                         let label = RichText::new(format!("⇄ {}", other + 1)).small().strong();
                         let label = if playing { label.color(DECK_COLORS[other]) } else { label.weak() };
                         let hint = if playing {
-                            format!("Show deck {} (playing)", other + 1)
+                            crate::lang::fill(tr("Show deck {} (playing)"), &[&(other + 1)])
                         } else {
-                            format!("Show deck {} here", other + 1)
+                            crate::lang::fill(tr("Show deck {} here"), &[&(other + 1)])
                         };
                         if ui.small_button(label).on_hover_text(hint).clicked() {
                             p.out.switch_to = Some(other);
                         }
                     }
                     if p.deck.sync {
-                        ui.label(RichText::new("SYNC").small().strong().color(ACTIVE));
+                        ui.label(RichText::new(tr("SYNC")).small().strong().color(ACTIVE));
                     }
                     if p.is_master {
-                        ui.label(RichText::new("MASTER").small().strong().color(CUE_COLOR));
+                        ui.label(RichText::new(tr("MASTER")).small().strong().color(CUE_COLOR));
                     }
                     if let Some(title) = p.deck.loading_title() {
                         ui.spinner();
-                        ui.label(format!("Loading {title}…"));
+                        ui.label(fill(tr("Loading {}…"), &[&title]));
                     }
                     if p.deck.track.is_some() {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let locked = p.load_lock && p.engine.is_playing(index);
                             let hint = if locked {
-                                "Eject/Load Lock: stop the deck first"
+                                tr("Eject/Load Lock: stop the deck first")
                             } else {
-                                "Take the track off this deck"
+                                tr("Take the track off this deck")
                             };
                             let eject = ui
-                                .add_enabled(!locked, egui::Button::new(RichText::new("EJECT").small()))
+                                .add_enabled(!locked, egui::Button::new(RichText::new(tr("EJECT")).small()))
                                 .on_hover_text(hint)
                                 .on_disabled_hover_text(hint);
                             p.out.eject = eject.clicked();
@@ -1219,17 +1219,17 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 let response = response
                     .interact(Sense::drag())
                     .on_hover_cursor(egui::CursorIcon::Grab)
-                    .on_hover_text("Drag to a playlist, deck or channel");
+                    .on_hover_text(tr("Drag to a playlist, deck or channel"));
                 p.out.drag_track |= response.drag_started();
             }
             // As tall as a loaded one's, so every deck is the same size.
             None if compact => {
-                ui.label(RichText::new("Empty — double-click a track in the library").weak());
+                ui.label(RichText::new(tr("Empty — double-click a track in the library")).weak());
             }
             None => {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Empty").size(18.0).weak());
-                    ui.label(RichText::new("Double-click a track in the library").weak());
+                    ui.label(RichText::new(tr("Empty")).size(18.0).weak());
+                    ui.label(RichText::new(tr("Double-click a track in the library")).weak());
                 });
             }
         },
@@ -1238,17 +1238,17 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             let Some(track) = &deck.track else {
                 // Placeholders, as tall as the values.
                 ui.label(RichText::new("---.--").size(size).monospace().weak());
-                ui.label(RichText::new("BPM").weak());
+                ui.label(RichText::new(tr("BPM")).weak());
                 return;
             };
             ui.label(
-                RichText::new(format!("{:.2}", deck.current_bpm().unwrap_or(0.0)))
+                RichText::new(crate::deck::format_bpm(deck.current_bpm().unwrap_or(0.0)))
                     .size(size)
                     .monospace(),
             );
-            ui.label("BPM");
+            ui.label(tr("BPM"));
             if deck.is_analysing() {
-                ui.spinner().on_hover_text("Detecting the beat grid and key");
+                ui.spinner().on_hover_text(tr("Detecting the beat grid and key"));
             }
             ui.separator();
             ui.label(
@@ -1286,14 +1286,14 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                             .fixed_decimals(1)
                             .custom_formatter(|v, _| format!("{v:+.1} dB")),
                     )
-                    .on_hover_text("Track gain: drag; right-click to re-measure");
+                    .on_hover_text(tr("Track gain: drag; right-click to re-measure"));
                 let mut measured = None;
                 response.context_menu(|ui| {
-                    if ui.button("Measure again").clicked() {
+                    if ui.button(tr("Measure again")).clicked() {
                         measured = deck.measured_gain_db();
                         ui.close();
                     }
-                    if ui.button("0 dB").clicked() {
+                    if ui.button(tr("0 dB")).clicked() {
                         measured = Some(0.0);
                         ui.close();
                     }
@@ -1313,17 +1313,17 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             ui.separator();
             let (bar, beat) = track.bar_and_beat(position);
             ui.label(RichText::new(format!("{bar}.{beat}")).size(size).monospace())
-                .on_hover_text("Bar and beat");
+                .on_hover_text(tr("Bar and beat"));
             if let Some(beats) = track.beats_to_next_memory(position) {
                 let soon = beats <= 16;
                 let color = if soon { CUE_COLOR } else { ui.visuals().weak_text_color() };
                 ui.label(
-                    RichText::new(format!("{} Bars", crate::deck::bars_label(beats)))
+                    RichText::new(fill(tr("{} Bars"), &[&crate::deck::bars_label(beats)]))
                         .size(size * 0.8)
                         .monospace()
                         .color(color),
                 )
-                .on_hover_text("Bars.beats to the next memory cue");
+                .on_hover_text(tr("Bars.beats to the next memory cue"));
             }
             if let Some(db) = new_gain {
                 deck.set_track_gain(db, engine);
@@ -1439,19 +1439,19 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 p.out.play = true;
             }
         }
-        E::Sync => p.out.toggle_sync = toggle(ui, deck.sync, "BEAT SYNC").clicked(),
+        E::Sync => p.out.toggle_sync = toggle(ui, deck.sync, tr("BEAT SYNC")).clicked(),
         E::Master => p.out.make_master_pressed = toggle_in(ui, p.is_master, "MASTER", CUE_COLOR).clicked(),
         E::Quantize => {
             if toggle_in(ui, deck.quantize, "Q", RED)
-                .on_hover_text("Snap cues and loops to the beat")
+                .on_hover_text(tr("Snap cues and loops to the beat"))
                 .clicked()
             {
                 deck.quantize = !deck.quantize;
             }
         }
         E::Vinyl => {
-            if toggle(ui, deck.vinyl, "VINYL")
-                .on_hover_text("Jog top scratches")
+            if toggle(ui, deck.vinyl, tr("VINYL"))
+                .on_hover_text(tr("Jog top scratches"))
                 .clicked()
             {
                 deck.vinyl = !deck.vinyl;
@@ -1459,8 +1459,8 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         }
         E::QueueMode => {
             let button = toggle_in(ui, deck.queue_mode, "QUEUE", RED).on_hover_text(
-                "SHIFT + a hot cue queues it instead of deleting it: it plays when the \
-                 section playing ends (Shift-click a section to queue that)",
+                tr("SHIFT + a hot cue queues it instead of deleting it: it plays when the \
+                 section playing ends (Shift-click a section to queue that)"),
             );
             let target = crate::tour::Target::QueueMode;
             crate::tour::mark_first(ui.ctx(), button.rect, target, button.clicked());
@@ -1470,7 +1470,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         }
         E::Slip => {
             if toggle_in(ui, deck.slip, "SLIP", RED)
-                .on_hover_text("Return where the track would be")
+                .on_hover_text(tr("Return where the track would be"))
                 .clicked()
             {
                 deck.toggle_slip(engine);
@@ -1482,7 +1482,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             let adjusting = |edge| deck.loop_adjust.is_some_and(|(e, _)| e == edge);
             let (in_adj, out_adj) =
                 (adjusting(crate::deck::LoopEdge::In), adjusting(crate::deck::LoopEdge::Out));
-            let adjust_tip = "During a loop: move this end with the jog; press again when done";
+            let adjust_tip = tr("During a loop: move this end with the jog; press again when done");
             split(ui, &[1.2, 1.2, 1.8], |ui, i| match i {
                 0 => {
                     let lit = in_adj || (deck.loop_in.is_some() && !looping);
@@ -1509,7 +1509,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         E::LoopResize => {
             split(ui, &[1.0, 1.0], |ui, i| {
                 let (label, factor, hover) =
-                    if i == 0 { ("½", 0.5, "Halve the loop") } else { ("×2", 2.0, "Double the loop") };
+                    if i == 0 { ("½", 0.5, tr("Halve the loop")) } else { ("×2", 2.0, tr("Double the loop")) };
                 if ui.button(label).on_hover_text(hover).clicked() {
                     deck.resize_loop(factor, engine);
                 }
@@ -1520,7 +1520,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             split(ui, &[1.0; 4], |ui, i| {
                 {
                     let beats = BEATS[i];
-                    if ui.button(format!("{beats}")).on_hover_text(format!("{beats}-beat loop")).clicked() {
+                    if ui.button(format!("{beats}")).on_hover_text(fill(tr("{}-beat loop"), &[&beats])).clicked() {
                         deck.beat_loop(beats, engine);
                     }
                 }
@@ -1531,37 +1531,37 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             let size = deck.jump_size;
             split(ui, &[1.0, 1.0, 2.2, 1.0, 1.0], |ui, i| match i + 1 {
                 1 => {
-                    if ui.button("◀").on_hover_text("Jump back").clicked() {
+                    if ui.button("◀").on_hover_text(tr("Jump back")).clicked() {
                         deck.beat_jump(-deck.jump_size, engine);
                     }
                 }
                 2 => {
                     let shorter = ui.add_enabled(size > 1.0 / 8.0, egui::Button::new("−"));
-                    if shorter.on_hover_text("Shorter jumps (½)").clicked() {
+                    if shorter.on_hover_text(tr("Shorter jumps (½)")).clicked() {
                         deck.change_jump_size(0.5);
                     }
                 }
                 3 => {
-                    let unit = if size == 1.0 { "beat" } else { "beats" };
-                    ui.label(RichText::new(format!("{} {unit}", beats_label(size))).monospace())
-                        .on_hover_text("How far ◀ ▶ jump");
+                    let beats = if size == 1.0 { tr("1 beat").to_owned() } else { crate::lang::fill(tr("{} beats"), &[&beats_label(size)]) };
+                    ui.label(RichText::new(beats).monospace())
+                        .on_hover_text(tr("How far ◀ ▶ jump"));
                 }
                 4 => {
                     let longer = ui.add_enabled(size < 64.0, egui::Button::new("+"));
-                    if longer.on_hover_text("Longer jumps (×2)").clicked() {
+                    if longer.on_hover_text(tr("Longer jumps (×2)")).clicked() {
                         deck.change_jump_size(2.0);
                     }
                 }
                 _ => {
-                    if ui.button("▶").on_hover_text("Jump forward").clicked() {
+                    if ui.button("▶").on_hover_text(tr("Jump forward")).clicked() {
                         deck.beat_jump(deck.jump_size, engine);
                     }
                 }
             });
         }
         E::Gate => {
-            if toggle(ui, deck.hot_cue_gate, "GATE")
-                .on_hover_text("Hot cues play only while held")
+            if toggle(ui, deck.hot_cue_gate, tr("GATE"))
+                .on_hover_text(tr("Hot cues play only while held"))
                 .clicked()
             {
                 deck.hot_cue_gate = !deck.hot_cue_gate;
@@ -1571,12 +1571,12 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             // ◀ MEMORY ▶, as on a CDJ.
             split(ui, &[1.0, 1.0], |ui, i| match i {
                 0 => {
-                    if ui.button("◀").on_hover_text("Previous memory cue").clicked() {
+                    if ui.button("◀").on_hover_text(tr("Previous memory cue")).clicked() {
                         deck.memory_call(false, engine);
                     }
                 }
                 _ => {
-                    if ui.button("▶").on_hover_text("Next memory cue").clicked() {
+                    if ui.button("▶").on_hover_text(tr("Next memory cue")).clicked() {
                         deck.memory_call(true, engine);
                     }
                 }
@@ -1585,13 +1585,13 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         E::MemorySet => {
             split(ui, &[1.2, 1.8], |ui, i| {
                 if i == 0 {
-                    let set = ui.button("SET");
-                    if set.on_hover_text("Save the cue or loop as a memory cue").clicked() {
+                    let set = ui.button(tr("SET"));
+                    if set.on_hover_text(tr("Save the cue or loop as a memory cue")).clicked() {
                         deck.memory_set(engine);
                     }
                 } else {
-                    let delete = ui.button("DELETE");
-                    if delete.on_hover_text("Delete the memory cue here").clicked() {
+                    let delete = ui.button(tr("DELETE"));
+                    if delete.on_hover_text(tr("Delete the memory cue here")).clicked() {
                         deck.memory_delete();
                     }
                 }
@@ -1603,8 +1603,8 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             // Then the memory list, in the pads' place.
             split(ui, &[weight; 9], |ui, i| {
                 let Some(&mode) = PadMode::ALL.get(i) else {
-                    let label = RichText::new("MEM").small();
-                    let hover = "MEMORY: the track's memory cues and loops, and which loop is active";
+                    let label = RichText::new(tr("MEM")).small();
+                    let hover = tr("MEMORY: the track's memory cues and loops, and which loop is active");
                     if ui.selectable_label(deck.memory_list && !deck.grid_edit, label).on_hover_text(hover).clicked() {
                         deck.grid_edit = false;
                         deck.memory_list = !deck.memory_list;
@@ -1624,7 +1624,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             // SHIFT works like the controller's: latch it on screen or hold
             // the keyboard's Shift key. (The pads' ◀ ▶ are under them.)
             if toggle_in(ui, deck.screen_shift, "SHIFT", CUE_COLOR)
-                .on_hover_text("The pads' second functions (or hold Shift)")
+                .on_hover_text(tr("The pads' second functions (or hold Shift)"))
                 .clicked()
             {
                 deck.screen_shift = !deck.screen_shift;
@@ -1683,10 +1683,10 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 if (down.is_some() || up.is_some()) && mode != PadMode::HotCue {
                     let caption = pad_parameter_caption(deck, p.effects, shift_held);
                     let (less, more) = match mode {
-                        PadMode::BeatJump if shift_held => ("Shorter jumps (÷16)", "Longer jumps (×16)"),
-                        PadMode::BeatJump => ("Shorter jumps (½); Shift: ÷16", "Longer jumps (×2); Shift: ×16"),
-                        PadMode::BeatLoop => ("Shorter loops (½)", "Longer loops (×2)"),
-                        _ => ("Previous", "Next"),
+                        PadMode::BeatJump if shift_held => (tr("Shorter jumps (÷16)"), tr("Longer jumps (×16)")),
+                        PadMode::BeatJump => (tr("Shorter jumps (½); Shift: ÷16"), tr("Longer jumps (×2); Shift: ×16")),
+                        PadMode::BeatLoop => (tr("Shorter loops (½)"), tr("Longer loops (×2)")),
+                        _ => (tr("Previous"), tr("Next")),
                     };
                     ui.horizontal(|ui| {
                         let side = (pads.size.x - 3.0 * s(PAD_GAP)) / 4.0;
@@ -1726,7 +1726,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         }
         E::MasterTempo => {
             if toggle_in(ui, deck.key_lock, "MT", RED)
-                .on_hover_text("Keep the key at any tempo")
+                .on_hover_text(tr("Keep the key at any tempo"))
                 .clicked()
             {
                 deck.toggle_key_lock(engine);
@@ -1736,18 +1736,18 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             {
                 split(ui, &[1.0, 1.0, 1.0], |ui, i| match i {
                     0 => {
-                        if ui.button("−").on_hover_text("Key down a semitone").clicked() {
+                        if ui.button("−").on_hover_text(tr("Key down a semitone")).clicked() {
                             deck.set_key_shift(deck.key_shift - 1, engine);
                         }
                     }
                     1 => {
                         let shift = ui.button(format!("{:+}", deck.key_shift));
-                        if shift.on_hover_text("Semitones; click to reset").clicked() {
+                        if shift.on_hover_text(tr("Semitones; click to reset")).clicked() {
                             deck.set_key_shift(0, engine);
                         }
                     }
                     _ => {
-                        if ui.button("+").on_hover_text("Key up a semitone").clicked() {
+                        if ui.button("+").on_hover_text(tr("Key up a semitone")).clicked() {
                             deck.set_key_shift(deck.key_shift + 1, engine);
                         }
                     }
@@ -1757,19 +1757,19 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         E::KeySyncTap => {
             stack(ui, 2, |ui, row| {
                 if row == 0 {
-                    p.out.key_sync = toggle(ui, deck.key_synced, "KEY SYNC")
-                        .on_hover_text("Match the master's key")
+                    p.out.key_sync = toggle(ui, deck.key_synced, tr("KEY SYNC"))
+                        .on_hover_text(tr("Match the master's key"))
                         .clicked();
-                } else if ui.button("TAP").on_hover_text("Tap the BPM").clicked()
+                } else if ui.button(tr("TAP")).on_hover_text(tr("Tap the BPM")).clicked()
                     && let Some(bpm) = deck.tap_bpm()
                 {
-                    p.out.status = Some(format!("Deck {}: BPM set to {bpm:.2} by tapping", index + 1));
+                    p.out.status = Some(fill(tr("Deck {}: BPM set to {} by tapping"), &[&(index + 1), &format!("{:.2}", bpm)]));
                 }
             });
         }
         E::GridEdit => {
-            if toggle(ui, deck.grid_edit, "GRID")
-                .on_hover_text("Edit the beat grid")
+            if toggle(ui, deck.grid_edit, tr("GRID"))
+                .on_hover_text(tr("Edit the beat grid"))
                 .clicked()
             {
                 deck.grid_edit = !deck.grid_edit;
@@ -1789,16 +1789,16 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 Slider::new(&mut fader, -1.0..=1.0).vertical().show_value(false),
             );
             if slider.changed() {
-                deck.set_tempo_fader(-fader, engine);
+                deck.set_tempo_fader(crate::deck::fader_with_centre(-fader), engine);
             }
-            slider.on_disabled_hover_text("Follows the master (SYNC)");
+            slider.on_disabled_hover_text(tr("Follows the master (SYNC)"));
         }
         E::TempoDisplay => {
             let ranges = p.tempo_ranges.clone();
             tempo_display(ui, deck, engine, playing, position, index, &ranges, &mut p.out.status);
         }
         E::TempoReset => {
-            if ui.button("RESET").on_hover_text("Tempo back to ±0").clicked() {
+            if ui.button(tr("RESET")).on_hover_text(tr("Tempo back to ±0")).clicked() {
                 deck.reset_tempo(engine);
             }
         }
@@ -1810,7 +1810,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 }
                 split(ui, &[1.0, 1.0], |ui, i| {
                     let (label, steps, hover) =
-                        if i == 0 { ("−", -3, "Nudge slower (hold)") } else { ("+", 3, "Nudge faster (hold)") };
+                        if i == 0 { ("−", -3, tr("Nudge slower (hold)")) } else { ("+", 3, tr("Nudge faster (hold)")) };
                     let button = ui.add(egui::Button::new(label).sense(Sense::click_and_drag()));
                     if button.on_hover_text(hover).is_pointer_button_down_on() {
                         deck.jog(steps, engine);
@@ -1831,7 +1831,7 @@ fn grid_editor(
     out: &mut DeckOut,
 ) {
     let Some(track) = &deck.track else {
-        ui.label(RichText::new("Load a track to edit its beat grid").weak());
+        ui.label(RichText::new(tr("Load a track to edit its beat grid")).weak());
         return;
     };
     let (straight, old_bpm) = (track.grid_is_straight(), track.grid_bpm());
@@ -1846,19 +1846,19 @@ fn grid_editor(
         ui.horizontal(|ui| {
             // The main one: the grid's beat 1 goes where the needle is.
             let renumber = wide(ui, 4.0);
-            let start = egui::Button::new(RichText::new("GRID STARTS HERE").strong().size(size))
+            let start = egui::Button::new(RichText::new(tr("GRID STARTS HERE")).strong().size(size))
                 .fill(CUE_COLOR.gamma_multiply(0.35))
                 .min_size(vec2(ui.available_width() - renumber.x - s(PAD_GAP), row_height));
             if ui
                 .add(start)
-                .on_hover_text("Beat 1 here")
+                .on_hover_text(tr("Beat 1 here"))
                 .clicked()
             {
                 edited |= deck.downbeat_here(position);
             }
             if ui
                 .add(egui::Button::new("1 ↻").min_size(renumber))
-                .on_hover_text("Nearest beat starts the bar")
+                .on_hover_text(tr("Nearest beat starts the bar"))
                 .clicked()
             {
                 edited |= deck.renumber_here(position);
@@ -1871,7 +1871,7 @@ fn grid_editor(
                 let way = if ms < 0 { "earlier" } else { "later" };
                 if ui
                     .add(egui::Button::new(label).min_size(w))
-                    .on_hover_text(format!("Move the grid {} ms {way}", ms.abs()))
+                    .on_hover_text(fill(tr("Move the grid {} ms {}"), &[&ms.abs(), &way]))
                     .clicked()
                 {
                     edited |= deck.shift_grid(f64::from(ms) / 1000.0);
@@ -1882,7 +1882,7 @@ fn grid_editor(
         let mut changed = false;
         ui.horizontal(|ui| {
             let w = wide(ui, 5.0);
-            if ui.add(egui::Button::new("−").min_size(w)).on_hover_text("BPM −0.01").clicked() {
+            if ui.add(egui::Button::new("−").min_size(w)).on_hover_text(tr("BPM −0.01")).clicked() {
                 (bpm, changed) = (bpm - 0.01, true);
             }
             // Only a drag or typing counts: a BPM the field merely
@@ -1896,15 +1896,15 @@ fn grid_editor(
                         .range(20.0..=999.0)
                         .clamp_existing_to_range(false),
                 )
-                .on_hover_text("BPM: drag or type");
+                .on_hover_text(tr("BPM: drag or type"));
             changed |= field.changed() && (field.dragged() || field.has_focus() || field.lost_focus());
-            if ui.add(egui::Button::new("+").min_size(w)).on_hover_text("BPM +0.01").clicked() {
+            if ui.add(egui::Button::new("+").min_size(w)).on_hover_text(tr("BPM +0.01")).clicked() {
                 (bpm, changed) = (bpm + 0.01, true);
             }
-            if ui.add(egui::Button::new("÷2").min_size(w)).on_hover_text("Halve the BPM").clicked() {
+            if ui.add(egui::Button::new("÷2").min_size(w)).on_hover_text(tr("Halve the BPM")).clicked() {
                 (bpm, changed) = (bpm / 2.0, true);
             }
-            if ui.add(egui::Button::new("×2").min_size(w)).on_hover_text("Double the BPM").clicked() {
+            if ui.add(egui::Button::new("×2").min_size(w)).on_hover_text(tr("Double the BPM")).clicked() {
                 (bpm, changed) = (bpm * 2.0, true);
             }
         });
@@ -1914,10 +1914,10 @@ fn grid_editor(
         }
     })
     .response
-    .on_disabled_hover_text("Variable-tempo grids can't be edited yet");
+    .on_disabled_hover_text(tr("Variable-tempo grids can't be edited yet"));
     if edited {
         let bpm = deck.track.as_ref().map_or(0.0, |t| t.bpm);
-        out.status = Some(format!("Deck {}: beat grid edited ({bpm:.2} BPM)", index + 1));
+        out.status = Some(fill(tr("Deck {}: beat grid edited ({} BPM)"), &[&(index + 1), &format!("{:.2}", bpm)]));
     }
 }
 
@@ -1973,9 +1973,9 @@ fn stems_strip(ui: &Ui, rect: egui::Rect, layers: &rofloxbox_audio::StemLayers) 
     }
     let share = layers.ready_share();
     ui.interact(rect, ui.id().with("stems strip"), Sense::hover()).on_hover_text(if share < 1.0 {
-        format!("Stems {:.0}% ready", share * 100.0)
+        crate::lang::fill(tr("Stems {}% ready"), &[&format!("{:.0}", share * 100.0)])
     } else {
-        "Stems ready".to_owned()
+        tr("Stems ready").to_owned()
     });
 }
 
@@ -2014,11 +2014,11 @@ fn stems_pads(
                     .fill(if on { color.gamma_multiply(0.85) } else { Color32::from_gray(30) })
                     .min_size(pads.pad);
                 let hover = if !ready {
-                    "Available once the track is separated (pad 6)".to_owned()
+                    tr("Available once the track is separated (pad 6)").to_owned()
                 } else if deck.has_part(part) {
-                    format!("Turn the {} off or on", label.to_lowercase())
+                    crate::lang::fill(tr("Turn the {} off or on"), &[&label.to_lowercase()])
                 } else {
-                    "This stem model has no such part; it stays in INST".to_owned()
+                    tr("This stem model has no such part; it stays in INST").to_owned()
                 };
                 if ui.add_enabled(ready && deck.has_part(part), button).on_disabled_hover_text(&hover).on_hover_text(&hover).clicked() {
                     deck.toggle_stem(part, engine);
@@ -2026,12 +2026,12 @@ fn stems_pads(
             }
         });
         ui.horizontal(|ui| {
-            let iso = egui::Button::new(RichText::new("ISOLATOR").strong().size(size))
+            let iso = egui::Button::new(RichText::new(tr("ISOLATOR")).strong().size(size))
                 .fill(if deck.part_isolator { ACTIVE.gamma_multiply(0.6) } else { Color32::from_gray(30) })
                 .min_size(pads.pad);
             if ui
                 .add_enabled(ready, iso)
-                .on_hover_text("HI / MID / LOW: vocal, inst, drums")
+                .on_hover_text(tr("HI / MID / LOW: vocal, inst, drums"))
                 .clicked()
             {
                 deck.toggle_part_isolator(engine);
@@ -2039,23 +2039,23 @@ fn stems_pads(
             let (label, hover, enabled) = match &deck.stems {
                 Stems::Ready(layers) if layers.ready_share() < 1.0 => (
                     format!("{:.0}%", layers.ready_share() * 100.0),
-                    "Separating piece by piece; the parts already work where it's done",
+                    tr("Separating piece by piece; the parts already work where it's done"),
                     false,
                 ),
-                Stems::Ready(_) => ("READY".to_owned(), "The track is separated", false),
+                Stems::Ready(_) => ("READY".to_owned(), tr("The track is separated"), false),
                 Stems::Separating(percent) => (
                     percent.map_or("…".to_owned(), |p| format!("{p}%")),
-                    "Separating; the track plays as it is meanwhile",
+                    tr("Separating; the track plays as it is meanwhile"),
                     false,
                 ),
-                Stems::Failed => ("RETRY".to_owned(), "Separating failed (see the log); try again", true),
+                Stems::Failed => ("RETRY".to_owned(), tr("Separating failed (see the log); try again"), true),
                 Stems::None if !live_stems => {
-                    ("OFF".to_owned(), "Stems are turned off in Preferences, Stems", false)
+                    ("OFF".to_owned(), tr("Stems are turned off in Preferences, Stems"), false)
                 }
                 Stems::None if !stem_model => {
-                    ("NO MODEL".to_owned(), "Add a stem model in Preferences, Stems", false)
+                    ("NO MODEL".to_owned(), tr("Add a stem model in Preferences, Stems"), false)
                 }
-                Stems::None => ("SEPARATE".to_owned(), "Separate the track into stems", true),
+                Stems::None => ("SEPARATE".to_owned(), tr("Separate the track into stems"), true),
             };
             let status = egui::Button::new(RichText::new(label).strong().size(size))
                 .fill(Color32::from_gray(30))
@@ -2106,7 +2106,7 @@ fn memory_list(
     out: &mut DeckOut,
 ) {
     let Some(track) = &deck.track else {
-        ui.label(RichText::new("Load a track to see its memory cues").weak());
+        ui.label(RichText::new(tr("Load a track to see its memory cues")).weak());
         return;
     };
     let points = deck.memory_points();
@@ -2129,7 +2129,7 @@ fn memory_list(
             if points.is_empty() {
                 ui.add_space(row * 0.5);
                 ui.label(
-                    RichText::new("No memory cues yet. MEMORY below stores the cue point, or the loop playing.")
+                    RichText::new(tr("No memory cues yet. MEMORY below stores the cue point, or the loop playing."))
                         .weak(),
                 );
             }
@@ -2141,7 +2141,7 @@ fn memory_list(
                     let what = match end {
                         Some(end) if bpm > 0.0 => {
                             let beats = ((end - start) * bpm / 60.0 * 100.0).round() / 100.0;
-                            format!("LOOP {} beats", beats_label(beats))
+                            crate::lang::fill(tr("LOOP {} beats"), &[&beats_label(beats)])
                         }
                         Some(end) => format!("LOOP {:.2} s", end - start),
                         None => "CUE".to_owned(),
@@ -2153,18 +2153,18 @@ fn memory_list(
                     if active[i] {
                         button = button.stroke(Stroke::new(1.5f32, WARN));
                     }
-                    if ui.add(button).on_hover_text("Call it").clicked() {
+                    if ui.add(button).on_hover_text(tr("Call it")).clicked() {
                         call = Some((start, end));
                     }
                     if let Some(end) = end {
-                        let label = RichText::new("ACTIVE").size(size - 2.0).strong();
+                        let label = RichText::new(tr("ACTIVE")).size(size - 2.0).strong();
                         let button = egui::Button::new(label)
                             .fill(if active[i] { WARN.gamma_multiply(0.6) } else { Color32::TRANSPARENT })
                             .min_size(vec2(active_w, row));
                         let hover = if active[i] {
-                            "Active loop: it loops by itself when playback gets there. Click to stop that"
+                            tr("Active loop: it loops by itself when playback gets there. Click to stop that")
                         } else {
-                            "Make it the active loop: it loops by itself when playback gets there (one per track)"
+                            tr("Make it the active loop: it loops by itself when playback gets there (one per track)")
                         };
                         if ui.add(button).on_hover_text(hover).clicked() {
                             set_active = Some(((start, end), !active[i]));
@@ -2173,7 +2173,7 @@ fn memory_list(
                         ui.add_space(active_w);
                     }
                     let delete = egui::Button::new(RichText::new("✕").size(size)).min_size(vec2(delete_w, row));
-                    if ui.add(delete).on_hover_text("Delete it").clicked() {
+                    if ui.add(delete).on_hover_text(tr("Delete it")).clicked() {
                         remove = Some((start, end));
                     }
                 });
@@ -2181,14 +2181,14 @@ fn memory_list(
         });
     ui.horizontal(|ui| {
         let side = (pads.size.x - 3.0 * s(PAD_GAP)) / 4.0;
-        let store = egui::Button::new(RichText::new("MEMORY").strong()).min_size(vec2(side, 0.0));
-        if ui.add(store).on_hover_text("Store the cue point, or the loop playing").clicked() {
+        let store = egui::Button::new(RichText::new(tr("MEMORY")).strong()).min_size(vec2(side, 0.0));
+        if ui.add(store).on_hover_text(tr("Store the cue point, or the loop playing")).clicked() {
             deck.memory_set(engine);
         }
         let count = points.len();
         let loops = points.iter().filter(|p| p.1.is_some()).count();
         ui.label(
-            RichText::new(format!("{} cues, {loops} loops", count - loops)).small().monospace(),
+            RichText::new(fill(tr("{} cues, {} loops"), &[&(count - loops), &loops])).small().monospace(),
         );
     });
     if let Some((start, end)) = call {
@@ -2196,8 +2196,8 @@ fn memory_list(
     }
     if let Some((range, on)) = set_active {
         deck.set_active_loop(range, on);
-        let what = if on { "is now the active loop" } else { "is no longer active" };
-        out.status = Some(format!("Deck {}: the loop at {} {what}", deck.index + 1, format_time(range.0)));
+        let what = if on { tr("is now the active loop") } else { tr("is no longer active") };
+        out.status = Some(fill(tr("Deck {}: the loop at {} {}"), &[&(deck.index + 1), &format_time(range.0), &what]));
     }
     if let Some((start, end)) = remove {
         deck.memory_remove(start, end);
@@ -2283,12 +2283,7 @@ fn pad_fx_area(
                             .min_size(pad)
                             .sense(Sense::click_and_drag());
                         let response =
-                            ui.add_enabled(deck.track.is_some(), button).on_hover_text(format!(
-                                "Pad {}: hold {}; Shift {}",
-                                char::from(b'A' + fx as u8),
-                                set.label(),
-                                effects.pad_slot((fx + 8) % 16).label(),
-                            ));
+                            ui.add_enabled(deck.track.is_some(), button).on_hover_text(fill(tr("Pad {}: hold {}; Shift {}"), &[&(char::from(b'A' + fx as u8)), &set.label(), &(effects.pad_slot((fx + 8) % 16).label())]));
                         hold_pad(
                             ui,
                             &response,
@@ -2309,7 +2304,7 @@ fn pad_fx_area(
                         usize::from(deck.pad_fx_page) == n,
                         RichText::new(label).strong(),
                     )
-                    .on_hover_text(if n == 0 { "Pads A–H" } else { "Pads I–P" })
+                    .on_hover_text(if n == 0 { tr("Pads A–H") } else { tr("Pads I–P") })
                     .clicked()
                 {
                     deck.pad_fx_page = n as u8;
@@ -2317,9 +2312,9 @@ fn pad_fx_area(
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let hover = if deck.pad_fx_settings {
-                    "Back to the pads"
+                    tr("Back to the pads")
                 } else {
-                    "Set what each pad does"
+                    tr("Set what each pad does")
                 };
                 if ui.selectable_label(deck.pad_fx_settings, "⚙").on_hover_text(hover).clicked() {
                     deck.pad_fx_settings = !deck.pad_fx_settings;
@@ -2327,7 +2322,7 @@ fn pad_fx_area(
                 if deck.pad_fx_settings
                     && ui
                         .small_button("↺")
-                        .on_hover_text("Reset these pads")
+                        .on_hover_text(tr("Reset these pads"))
                         .clicked()
                 {
                     let defaults = PadFxSlot::defaults().into_iter().enumerate();
@@ -2391,11 +2386,7 @@ fn pad_fx_settings(
                                 .sense(Sense::click_and_drag());
                             let response = ui
                                 .add_enabled(deck.track.is_some(), button)
-                                .on_hover_text(format!(
-                                    "Pad {}: hold for {}",
-                                    char::from(b'A' + slot as u8),
-                                    set.label(),
-                                ));
+                                .on_hover_text(crate::lang::fill(tr("Pad {}: hold for {}"), &[&(char::from(b'A' + slot as u8)), &set.label()]));
                             hold_pad(
                                 ui,
                                 &response,
@@ -2416,7 +2407,7 @@ fn pad_fx_settings(
                                     }
                                 })
                                 .response
-                                .on_hover_text("Effect");
+                                .on_hover_text(tr("Effect"));
                             egui::ComboBox::from_id_salt(("pad fx beat", index, slot))
                                 .selected_text(beat_label(set.beats))
                                 .width(list)
@@ -2430,7 +2421,7 @@ fn pad_fx_settings(
                                     }
                                 })
                                 .response
-                                .on_hover_text("Beat");
+                                .on_hover_text(tr("Beat"));
                             let mut level = (set.depth * 100.0).round() as u32;
                             egui::ComboBox::from_id_salt(("pad fx level", index, slot))
                                 .selected_text(level.to_string())
@@ -2441,7 +2432,7 @@ fn pad_fx_settings(
                                     }
                                 })
                                 .response
-                                .on_hover_text("Level/Depth");
+                                .on_hover_text(tr("Level/Depth"));
                             set.depth = level as f32 / 100.0;
                         });
                         if set != effects.pad_slot(slot) {

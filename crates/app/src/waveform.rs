@@ -2,6 +2,7 @@
 //! computed from the audio, and drawn into egui with cue markers and the
 //! deck's EQ applied.
 
+use crate::lang::tr;
 use rofloxbox_formats::anlz::{AnlzFile, Waveform as AnlzWaveform, WaveformKind};
 use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 
@@ -60,20 +61,20 @@ impl WaveformDrawing {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Soft => "Soft",
-            Self::Classic => "Classic",
-            Self::Simple => "Simple",
-            Self::Simplest => "Simplest",
+            Self::Soft => tr("Soft"),
+            Self::Classic => tr("Classic"),
+            Self::Simple => tr("Simple"),
+            Self::Simplest => tr("Simplest"),
         }
     }
 
     /// What it is, for Preferences.
     pub fn description(self) -> &'static str {
         match self {
-            Self::Soft => "The waveform's top and bottom, a lighter core, soft tips",
-            Self::Classic => "The waveform's top and bottom in plain colours",
-            Self::Simple => "One solid bar a column",
-            Self::Simplest => "Simple bars at rekordbox's own detail: the lightest to load and draw",
+            Self::Soft => tr("The waveform's top and bottom, a lighter core, soft tips"),
+            Self::Classic => tr("The waveform's top and bottom in plain colours"),
+            Self::Simple => tr("One solid bar a column"),
+            Self::Simplest => tr("Simple bars at rekordbox's own detail: the lightest to load and draw"),
         }
     }
 
@@ -754,7 +755,7 @@ fn draw_sections(
             let stroke = Stroke::new(2.0_f32, color.gamma_multiply(0.75));
             axes.line(painter, from, 0.0, breadth - strip, stroke);
             let at = axes.at(from + 3.0, breadth - strip - 2.0);
-            let galley = painter.layout_no_wrap(section.kind.name(), font.clone(), color);
+            let galley = painter.layout_no_wrap(section.kind.label(), font.clone(), color);
             let size = galley.size();
             let back = Rect::from_min_size(at - vec2(1.0, size.y), size + vec2(2.0, 0.0));
             painter.rect_filled(back, 2.0, Color32::from_black_alpha(150));
@@ -771,7 +772,7 @@ fn draw_sections(
     let current = crate::sections::at(markers.sections, markers.beats, position);
     if let Some((index, bar, bars)) = current {
         let section = markers.sections[index];
-        let text = format!("{} \u{2212}{}", section.kind.name(), bars + 1 - bar);
+        let text = format!("{} \u{2212}{}", section.kind.label(), bars + 1 - bar);
         let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
         let at = axes.at(length / 2.0 + 6.0, breadth - strip - 2.0);
         let size = galley.size();
@@ -791,7 +792,8 @@ pub fn draw_overview(
     markers: &Markers<'_>,
 ) {
     painter.rect_filled(rect, 2.0, Color32::from_gray(18));
-    if duration <= 0.0 || data.overview.is_empty() {
+    // Just loaded, the waveform isn't there yet: the markers already show.
+    if duration <= 0.0 {
         return;
     }
     let x_of = |t: f64| rect.left() + (t / duration).clamp(0.0, 1.0) as f32 * rect.width();

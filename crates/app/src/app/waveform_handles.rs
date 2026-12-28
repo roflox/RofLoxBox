@@ -5,6 +5,7 @@
 //! section under the pointer. Everywhere else the waveform scrubs and jumps
 //! as before.
 
+use crate::lang::{fill, msg, tr};
 use eframe::egui::{
     Align2, Button, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
     Ui, pos2, vec2,
@@ -85,7 +86,7 @@ impl RofLoxBoxApp {
             let a = along_of(section.start);
             if shown(a, GRAB) {
                 let area = Rect::from_two_pos(at(a - GRAB, breadth - STRIP), at(a + GRAB, breadth));
-                handles.push((Handle::Section(i), section.start, area, "section edge"));
+                handles.push((Handle::Section(i), section.start, area, msg("section edge")));
             }
         }
         for &t in &track.memory_cues {
@@ -93,7 +94,7 @@ impl RofLoxBoxApp {
             if shown(a, flag) {
                 let reach = flag * 0.6;
                 let area = Rect::from_two_pos(at(a - reach, 0.0), at(a + reach, flag * 0.8));
-                handles.push((Handle::Memory(t), t, area, "memory cue"));
+                handles.push((Handle::Memory(t), t, area, msg("memory cue")));
             }
         }
         // Hot cues last: their flags are on top.
@@ -102,7 +103,7 @@ impl RofLoxBoxApp {
             let a = along_of(cue.seconds);
             if shown(a, flag * 1.5) {
                 let area = Rect::from_two_pos(at(a - 4.0, 0.0), at(a + flag + 2.0, flag + 2.0));
-                handles.push((Handle::HotCue(slot), cue.seconds, area, "hot cue"));
+                handles.push((Handle::HotCue(slot), cue.seconds, area, msg("hot cue")));
             }
         }
 
@@ -114,10 +115,8 @@ impl RofLoxBoxApp {
         let mut jump = None;
         for &(handle, time, area, what) in &handles {
             let id = ui.id().with(("waveform handle", index, format!("{handle:?}")));
-            let response = ui.interact(area, id, Sense::click_and_drag()).on_hover_text(format!(
-                "Drag to move this {what} (a beat at a time; hold Shift to place it freely), \
-                 click to jump to it"
-            ));
+            let response = ui.interact(area, id, Sense::click_and_drag()).on_hover_text(fill(tr("Drag to move this {} (a beat at a time; hold Shift to place it freely), \
+                 click to jump to it"), &[&tr(what)]));
             if response.hovered() {
                 hovered = Some(handle);
             }
@@ -237,20 +236,20 @@ impl RofLoxBoxApp {
                 track.sections.get(i - 1).zip(track.sections.get(i)).map(|(before, after)| {
                     let text = format!(
                         "{} {}  |  {} {}",
-                        before.kind.name(),
+                        before.kind.label(),
                         sections::length_text(before, &track.beats),
-                        after.kind.name(),
+                        after.kind.label(),
                         sections::length_text(after, &track.beats)
                     );
                     (text, after.start, breadth - STRIP - 4.0, Align2::CENTER_BOTTOM)
                 })
             }
             Some(Handle::HotCue(slot)) => track.hot_cues.get(slot).copied().flatten().map(|c| {
-                let name = format!("Hot cue {}", char::from(b'A' + slot as u8));
+                let name = fill(tr("Hot cue {}"), &[&char::from(b'A' + slot as u8)]);
                 (place_text(&name, c.seconds, &track.beats), c.seconds, 4.0, Align2::LEFT_TOP)
             }),
             Some(Handle::Memory(t)) => {
-                Some((place_text("Memory cue", t, &track.beats), t, 4.0, Align2::LEFT_TOP))
+                Some((place_text(tr("Memory cue"), t, &track.beats), t, 4.0, Align2::LEFT_TOP))
             }
             None => None,
         };
@@ -277,22 +276,22 @@ impl RofLoxBoxApp {
         let Some(track) = &self.decks[index].track else { return };
         let Some(current) = track.sections.get(i).map(|s| s.kind) else { return };
         let edited = track.sections_edited;
-        ui.strong(format!("Section: {}", current.name()));
+        ui.strong(fill(tr("Section: {}"), &[&current.label()]));
         let mut change = None;
         for kind in CHOICES {
             let same = std::mem::discriminant(&kind) == std::mem::discriminant(&current);
-            if ui.selectable_label(same, kind.name()).clicked() && !same {
+            if ui.selectable_label(same, kind.label()).clicked() && !same {
                 change = Some(Change::Kind(kind));
             }
         }
         ui.separator();
-        if ui.button("Split at this bar").clicked() {
+        if ui.button(tr("Split at this bar")).clicked() {
             change = Some(Change::Split(at));
         }
-        if ui.add_enabled(i > 0, Button::new("Join with the section before")).clicked() {
+        if ui.add_enabled(i > 0, Button::new(tr("Join with the section before"))).clicked() {
             change = Some(Change::Join);
         }
-        if ui.add_enabled(edited, Button::new("Back to the analysis")).clicked() {
+        if ui.add_enabled(edited, Button::new(tr("Back to the analysis"))).clicked() {
             change = Some(Change::Revert);
         }
         let Some(change) = change else { return };

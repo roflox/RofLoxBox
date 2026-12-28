@@ -1,11 +1,35 @@
 //! Remembering deck, mixer and FX settings between runs.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rofloxbox_audio::{BeatFxKind, ColorFxKind, CrossfaderSide, FxTarget};
 
 use super::RofLoxBoxApp;
 use crate::config::{DeckSession, FxSession, Session, Side};
+
+/// What a restart (Preferences' "Restart now") takes over into the new
+/// start, beyond the saved session: the tracks on the decks, the
+/// Preferences page open, and the playlist or folder shown.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct RestartState {
+    decks: Vec<Option<PathBuf>>,
+    prefs: Option<crate::prefs_view::PrefsTab>,
+    playlist: Option<u32>,
+    explorer: Option<PathBuf>,
+}
+
+fn restart_file() -> PathBuf {
+    crate::config::data_dir().join("restart.json")
+}
+
+/// The state a restart left, taken (read once, then gone).
+pub(super) fn take_restart_state() -> Option<RestartState> {
+    let path = restart_file();
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    serde_json::from_str(&text).ok()
+}
 
 /// How often changed settings are written while running.
 const SAVE_EVERY: Duration = Duration::from_secs(3);
@@ -141,6 +165,48 @@ impl RofLoxBoxApp {
         if session != self.config.session {
             self.config.session = session;
             self.config.save();
+        }
+    }
+}
+
+impl RofLoxBoxApp {
+    /// Notes what the next start takes over, before a restart.
+    pub(super) fn save_restart_state(&self) {
+        let state = RestartState {
+            decks: self.decks.iter().map(|d| d.track.as_ref().map(|t| t.path.clone())).collect(),
+            prefs: self.show_prefs.then_some(self.prefs_tab),
+            playlist: (self.source == super::Source::Collection)
+                .then_some(self.collection_view.node)
+                .flatten(),
+            explorer: (self.source == super::Source::Explorer)
+                .then(|| self.explorer.folder.clone())
+                .flatten(),
+        };
+        if let Ok(json) = serde_json::to_string(&state) {
+            let _ = std::fs::write(restart_file(), json);
+        }
+    }
+
+    /// Takes over what the restart before left: decks loaded again, the
+    /// playlist or folder shown, Preferences open where they were.
+    pub(super) fn apply_restart_state(&mut self, ctx: &eframe::egui::Context) {
+        let Some(state) = self.restart_state.take() else { return };
+        // In front, as the app restarted from was.
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+        for (deck, path) in state.decks.into_iter().enumerate().take(self.decks.len()) {
+            if let Some(path) = path.filter(|p| p.is_file()) {
+                self.load_file(path, deck, ctx);
+            }
+        }
+        if let Some(folder) = state.explorer.filter(|f| f.is_dir()) {
+            self.open_explorer_folder(folder);
+        } else if let Some(id) = state.playlist.filter(|&id| self.collection.node(id).is_some()) {
+            self.set_source(super::Source::Collection);
+            self.collection_view.node = Some(id);
+        }
+        if let Some(tab) = state.prefs {
+            self.show_prefs = true;
+            self.prefs_tab = tab;
         }
     }
 }

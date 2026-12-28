@@ -2,6 +2,7 @@
 //! time, and a lane of automation for each knob and fader, to change and
 //! play into a new WAV.
 
+use crate::lang::{fill, tr};
 use crate::tour::Tag as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1480,21 +1481,21 @@ impl MixEditor {
         egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
             for (i, change) in self.redo.iter().enumerate() {
                 let text = RichText::new(&change.label).weak();
-                if ui.selectable_label(false, text).on_hover_text("Redo up to here").clicked() {
+                if ui.selectable_label(false, text).on_hover_text(tr("Redo up to here")).clicked() {
                     redo = self.redo.len() - i;
                 }
             }
-            ui.label(RichText::new("— now —").small().strong());
+            ui.label(RichText::new(tr("— now —")).small().strong());
             for (i, change) in self.undo.iter().enumerate().rev() {
                 let clicked = ui
                     .selectable_label(false, &change.label)
-                    .on_hover_text("Undo back to before this");
+                    .on_hover_text(tr("Undo back to before this"));
                 if clicked.clicked() {
                     undo = self.undo.len() - i;
                 }
             }
             if self.undo.is_empty() && self.redo.is_empty() {
-                ui.label(RichText::new("No changes yet").weak());
+                ui.label(RichText::new(tr("No changes yet")).weak());
             }
         });
         if undo + redo > 0 {
@@ -1691,11 +1692,7 @@ impl MixEditor {
         let Some(at) = self.marker_near(area, pos.x) else { return };
         let number = self.markers.iter().position(|&m| m == at).map_or(0, |i| i + 1);
         let secs = at as f64 / self.rate;
-        response.clone().on_hover_text(format!(
-            "Marker {number} · {}:{:05.2}\nRight-click: remove",
-            (secs / 60.0) as u64,
-            secs % 60.0
-        ));
+        response.clone().on_hover_text(fill(tr("Marker {} · {}:{}\nRight-click: remove"), &[&number, &((secs / 60.0) as u64), &format!("{:05.2}", secs % 60.0)]));
         if response.clicked() {
             self.range = None;
             self.cursor = at;
@@ -1905,7 +1902,7 @@ impl MixEditor {
             ui.add_space(6.0);
             ui.menu_button(RichText::new("+").strong(), |ui| menu(self, ui))
                 .response
-                .on_hover_text("Add or remove lanes")
+                .on_hover_text(tr("Add or remove lanes"))
                 .tour(crate::tour::Target::EditLanes);
         });
     }
@@ -1930,7 +1927,7 @@ impl MixEditor {
                 }
             }
         }
-        ui.label(RichText::new("• it moves in the recording").small().weak());
+        ui.label(RichText::new(tr("• it moves in the recording")).small().weak());
     }
 
     /// ← and → move the chosen track's move by a millisecond (a tenth
@@ -2004,7 +2001,7 @@ impl MixEditor {
         let label = if playing { "⏹ Stop" } else { "▶ Play" };
         if ui
             .add(egui::Button::new(label).selected(playing))
-            .on_hover_text("Play from the cursor (Space)")
+            .on_hover_text(tr("Play from the cursor (Space)"))
             .tour(crate::tour::Target::EditPlay)
             .clicked()
         {
@@ -2013,7 +2010,7 @@ impl MixEditor {
         let at = self.playhead().unwrap_or(self.cursor) as f64 / self.rate;
         ui.label(RichText::new(format!("{}:{:05.2}", (at / 60.0) as u64, at % 60.0)).monospace());
         if self.player.as_ref().is_some_and(|p| !p.ready()) {
-            ui.spinner().on_hover_text("Getting to the cursor…");
+            ui.spinner().on_hover_text(tr("Getting to the cursor…"));
         }
         if !self.markers.is_empty() {
             let mut chosen = None;
@@ -2028,7 +2025,7 @@ impl MixEditor {
                 }
             })
             .response
-            .on_hover_text("Go to a marker")
+            .on_hover_text(tr("Go to a marker"))
             .tour(crate::tour::Target::EditMarkers);
             if let Some(at) = chosen {
                 self.go_to(at);
@@ -2068,15 +2065,15 @@ impl MixEditor {
         ui.label(RichText::new(format!("{}:{:02}", secs / 60, secs % 60)).weak());
         if ui
             .button(super::collection_view::reveal_label())
-            .on_hover_text("Show the folder")
+            .on_hover_text(tr("Show the folder"))
             .clicked()
         {
             super::collection_view::reveal(&self.path);
         }
         if ui
-            .add_enabled(self.export.is_none(), egui::Button::new("Export with songs"))
+            .add_enabled(self.export.is_none(), egui::Button::new(tr("Export with songs")))
             .on_hover_text(
-                "Copy its songs into the recording's folder (tracks/), so it opens anywhere",
+                tr("Copy its songs into the recording's folder (tracks/), so it opens anywhere"),
             )
             .clicked()
         {
@@ -2088,9 +2085,9 @@ impl MixEditor {
             .any(|p| self.nudges.iter().any(|n| n.deck == p.deck && n.from < p.to && p.from <= n.to));
         if nudged
             && ui
-                .button("Remove nudges")
+                .button(tr("Remove nudges"))
                 .on_hover_text(
-                    "Keeps the beat in step (⌥: don't)",
+                    tr("Keeps the beat in step (⌥: don't)"),
                 )
                 .clicked()
         {
@@ -2103,7 +2100,7 @@ impl MixEditor {
         let idle = !self.busy();
         let undo = self.undo.last().map(|c| format!("Undo {} (⌘Z)", c.label));
         if ui
-            .add_enabled(idle && undo.is_some(), egui::Button::new("Undo"))
+            .add_enabled(idle && undo.is_some(), egui::Button::new(tr("Undo")))
             .on_hover_text(undo.unwrap_or_default())
             .tour(crate::tour::Target::EditUndo)
             .clicked()
@@ -2112,24 +2109,24 @@ impl MixEditor {
         }
         let redo = self.redo.last().map(|c| format!("Redo {} (⇧⌘Z)", c.label));
         if ui
-            .add_enabled(idle && redo.is_some(), egui::Button::new("Redo"))
+            .add_enabled(idle && redo.is_some(), egui::Button::new(tr("Redo")))
             .on_hover_text(redo.unwrap_or_default())
             .clicked()
         {
             self.redo();
         }
-        ui.add_enabled_ui(idle, |ui| ui.menu_button("History", |ui| self.history(ui)));
+        ui.add_enabled_ui(idle, |ui| ui.menu_button(tr("History"), |ui| self.history(ui)));
         let selected = idle && self.selection.is_some();
         if ui
-            .add_enabled(selected, egui::Button::new("Flatten"))
-            .on_hover_text("Hold the value through the selection")
+            .add_enabled(selected, egui::Button::new(tr("Flatten")))
+            .on_hover_text(tr("Hold the value through the selection"))
             .clicked()
         {
             self.flatten();
         }
         if ui
-            .add_enabled(selected, egui::Button::new("Ramp"))
-            .on_hover_text("Straight line through the selection")
+            .add_enabled(selected, egui::Button::new(tr("Ramp")))
+            .on_hover_text(tr("Straight line through the selection"))
             .clicked()
         {
             self.ramp();
@@ -2157,13 +2154,13 @@ impl MixEditor {
             "Bass clashes".to_owned()
         };
         ui.toggle_value(&mut self.show_clashes, clashes).on_hover_text(
-            "Where two decks' bass overlaps",
+            tr("Where two decks' bass overlaps"),
         );
         if self.heard_stale
             && ui
-                .button("⟳ Waveforms")
+                .button(tr("⟳ Waveforms"))
                 .on_hover_text(
-                    "Redraw with mix changes",
+                    tr("Redraw with mix changes"),
                 )
                 .clicked()
         {
@@ -2171,21 +2168,21 @@ impl MixEditor {
         }
         if !self.sync.is_empty() {
             ui.separator();
-            ui.checkbox(&mut self.follow, "Synced decks follow").on_hover_text(
-                "Synced decks follow tempo changes",
+            ui.checkbox(&mut self.follow, tr("Synced decks follow")).on_hover_text(
+                tr("Synced decks follow tempo changes"),
             );
         }
         ui.separator();
-        ui.toggle_value(&mut self.snap, "Snap")
-            .on_hover_text("Snap to the grid (⌘: free, ⇧: fine)")
+        ui.toggle_value(&mut self.snap, tr("Snap"))
+            .on_hover_text(tr("Snap to the grid (⌘: free, ⇧: fine)"))
             .tour(crate::tour::Target::EditSnap);
         ui.toggle_value(&mut self.quantize, "Q").on_hover_text(
-            "Quantize: selections, the cursor and automation points land on beats (⌘: free)",
+            tr("Quantize: selections, the cursor and automation points land on beats (⌘: free)"),
         );
-        ui.toggle_value(&mut self.follow_playhead, "Follow playhead").on_hover_text(
-            "Scroll along while playing",
+        ui.toggle_value(&mut self.follow_playhead, tr("Follow playhead")).on_hover_text(
+            tr("Scroll along while playing"),
         );
-        if ui.button("Fit").on_hover_text("The whole set on view").clicked() {
+        if ui.button(tr("Fit")).on_hover_text(tr("The whole set on view")).clicked() {
             (self.view_from, self.view_secs) = (0.0, self.secs().max(1.0));
         }
     }
@@ -2406,10 +2403,10 @@ impl MixEditor {
             self.group_name(ui, row, "Effects", ui.visuals().strong_text_color(), folded);
             if !folded {
                 self.add_button(ui, |editor, ui| {
-                    ui.checkbox(&mut editor.show_color_fx, "Color FX (where they were on)");
-                    ui.checkbox(&mut editor.show_beat_fx, "Beat FX");
+                    ui.checkbox(&mut editor.show_color_fx, tr("Color FX (where they were on)"));
+                    ui.checkbox(&mut editor.show_beat_fx, tr("Beat FX"));
                     ui.label(
-                        RichText::new("Color FX are changed per deck: under each deck's +")
+                        RichText::new(tr("Color FX are changed per deck: under each deck's +"))
                             .small()
                             .weak(),
                     );
@@ -2684,7 +2681,7 @@ impl MixEditor {
             if span.scratch {
                 name = format!("Scratch  ·  {name}");
             } else if let Some(bpm) = self.bpms.get(&span.path) {
-                name.push_str(&format!("  ·  {bpm:.1} BPM"));
+                name.push_str(&format!("  ·  {} BPM", crate::deck::format_bpm(*bpm)));
             }
             let mut boxes = Vec::with_capacity(shown.len());
             for (i, &(from, to)) in shown.iter().enumerate() {
@@ -4301,20 +4298,20 @@ impl MixEditor {
                     let s = at as f64 / self.rate;
                     format!("{}:{:04.1}", (s / 60.0) as u64, s % 60.0)
                 };
-                ui.label(RichText::new(format!("Master from {} to {}", secs(from), secs(to))).weak());
+                ui.label(RichText::new(fill(tr("Master from {} to {}"), &[&secs(from), &secs(to)])).weak());
                 for d in 0..decks {
-                    if ui.button(format!("Deck {}", d + 1)).clicked() {
+                    if ui.button(fill(tr("Deck {}"), &[&(d + 1)])).clicked() {
                         chosen = Some((from, to, Some(d)));
                         ui.close();
                     }
                 }
-                if ui.button("Off (no sync)").clicked() {
+                if ui.button(tr("Off (no sync)")).clicked() {
                     chosen = Some((from, to, None));
                     ui.close();
                 }
                 if self.master_menu_point.is_some() {
                     ui.separator();
-                    if ui.button("Remove this point").clicked() {
+                    if ui.button(tr("Remove this point")).clicked() {
                         remove = self.master_menu_point;
                         ui.close();
                     }
@@ -5053,9 +5050,9 @@ impl MixEditor {
             // that part (a block of its own), or off.
             if let Some((from, to)) = self.fx_selection {
                 response.context_menu(|ui| {
-                    ui.label(RichText::new("The selected part").small().weak());
+                    ui.label(RichText::new(tr("The selected part")).small().weak());
                     let beat = self.beat_len(from).unwrap_or(1.0);
-                    ui.menu_button("Beat", |ui| {
+                    ui.menu_button(tr("Beat"), |ui| {
                         for (multiple, label) in BEATS {
                             if ui.button(label).clicked() {
                                 let secs = (beat * multiple) as f32;
@@ -5069,7 +5066,7 @@ impl MixEditor {
                             }
                         }
                     });
-                    ui.menu_button("Type", |ui| {
+                    ui.menu_button(tr("Type"), |ui| {
                         for kind in BeatFxKind::ALL {
                             if ui.button(kind.label()).clicked() {
                                 self.change_fx_part(from, to, |p| p.kind = kind, kind.label());
@@ -5077,7 +5074,7 @@ impl MixEditor {
                             }
                         }
                     });
-                    if ui.button("Remove (Delete)").clicked() {
+                    if ui.button(tr("Remove (Delete)")).clicked() {
                         self.delete_selection();
                         ui.close();
                     }
@@ -5834,28 +5831,28 @@ impl MixEditor {
             }
             many => format!("{} stretches", many.len()),
         };
-        egui::Window::new("Delete")
+        egui::Window::new(tr("Delete"))
             .id(egui::Id::new("delete audio"))
             .collapsible(false)
             .resizable(false)
             .default_pos(d.pos + vec2(10.0, 10.0))
             .show(ctx, |ui| {
                 ui.label(RichText::new(what).strong());
-                ui.add_enabled(false, egui::Checkbox::new(&mut true, "Audio, with its jog, loops and jumps"));
-                ui.checkbox(&mut d.options.eq_filter, "EQ & filter on this deck");
-                ui.checkbox(&mut d.options.volume, "Volume & trim on this deck");
-                ui.checkbox(&mut d.options.beat_fx, "Beat FX in this range");
+                ui.add_enabled(false, egui::Checkbox::new(&mut true, tr("Audio, with its jog, loops and jumps")));
+                ui.checkbox(&mut d.options.eq_filter, tr("EQ & filter on this deck"));
+                ui.checkbox(&mut d.options.volume, tr("Volume & trim on this deck"));
+                ui.checkbox(&mut d.options.beat_fx, tr("Beat FX in this range"));
                 ui.separator();
-                ui.checkbox(&mut d.remember, "Remember as default (don't ask again)");
+                ui.checkbox(&mut d.remember, tr("Remember as default (don't ask again)"));
                 if had_default {
                     ask_again = ui
-                        .small_button("Ask every time")
-                        .on_hover_text("Delete asks again (also in Preferences)")
+                        .small_button(tr("Ask every time"))
+                        .on_hover_text(tr("Delete asks again (also in Preferences)"))
                         .clicked();
                 }
                 ui.horizontal(|ui| {
-                    cancel |= ui.button("Cancel").clicked();
-                    done |= ui.button(RichText::new("Delete").strong()).clicked();
+                    cancel |= ui.button(tr("Cancel")).clicked();
+                    done |= ui.button(RichText::new(tr("Delete")).strong()).clicked();
                 });
             });
         if ask_again {
@@ -5893,7 +5890,7 @@ impl MixEditor {
         let Some(edit) = self.point_edit.as_mut() else { return };
         let (mut done, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
         let label = self.lanes.get(&edit.setting).map_or("", |_| edit.setting.label());
-        egui::Window::new(format!("{label} point"))
+        egui::Window::new(fill(tr("{} point"), &[&label]))
             .id(egui::Id::new("point value"))
             .collapsible(false)
             .resizable(false)
@@ -5910,8 +5907,8 @@ impl MixEditor {
                     done = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 });
                 ui.horizontal(|ui| {
-                    done |= ui.button(RichText::new("Set").strong()).clicked();
-                    cancel |= ui.button("Cancel").clicked();
+                    done |= ui.button(RichText::new(tr("Set")).strong()).clicked();
+                    cancel |= ui.button(tr("Cancel")).clicked();
                 });
             });
         if cancel {
@@ -5962,14 +5959,14 @@ impl MixEditor {
         let Some(mut add) = self.adding_fx else { return };
         let (mut done, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
         let secs = add.at as f64 / self.rate;
-        egui::Window::new("Add Beat FX")
+        egui::Window::new(tr("Add Beat FX"))
             .id(egui::Id::new("add beat fx"))
             .collapsible(false)
             .resizable(false)
             .default_pos(add.pos + vec2(8.0, 8.0))
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new(format!("From {}:{:05.2}", (secs / 60.0) as u64, secs % 60.0))
+                    RichText::new(fill(tr("From {}:{}"), &[&((secs / 60.0) as u64), &format!("{:05.2}", secs % 60.0)]))
                         .weak(),
                 );
                 ui.add_space(4.0);
@@ -5983,7 +5980,7 @@ impl MixEditor {
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label("On");
+                    ui.label(tr("On"));
                     for target in [
                         FxTarget::Channel(0),
                         FxTarget::Channel(1),
@@ -5997,34 +5994,34 @@ impl MixEditor {
                 });
                 if add.kind.uses_beat() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("Beat");
+                        ui.label(tr("Beat"));
                         for (beat, label) in BEATS {
                             ui.selectable_value(&mut add.beat, beat, label);
                         }
                     });
                 }
                 ui.horizontal(|ui| {
-                    ui.label("Length");
+                    ui.label(tr("Length"));
                     for beats in [1, 2, 4, 8, 16, 32] {
                         ui.selectable_value(&mut add.beats, beats, beats.to_string());
                     }
-                    ui.label("beats");
+                    ui.label(tr("beats"));
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Depth");
+                    ui.label(tr("Depth"));
                     ui.add(
                         egui::Slider::new(&mut add.depth, 0.0..=1.0)
                             .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
                     )
                     .on_hover_text(
-                        "Start depth for both edges; drag them apart later",
+                        tr("Start depth for both edges; drag them apart later"),
                     );
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    done = ui.button(RichText::new("Add").strong()).clicked()
+                    done = ui.button(RichText::new(tr("Add")).strong()).clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    cancel |= ui.button("Cancel").clicked();
+                    cancel |= ui.button(tr("Cancel")).clicked();
                 });
             });
         if done {
@@ -6041,7 +6038,7 @@ impl MixEditor {
     /// An effect's menu: its type, what it is on, its depth (wet/dry)
     /// through the stretch, or off.
     fn fx_menu(&mut self, ui: &mut Ui, span: &rofloxbox_audio::FxSpan) {
-        ui.menu_button(format!("Type: {}", span.kind.label()), |ui| {
+        ui.menu_button(fill(tr("Type: {}"), &[&span.kind.label()]), |ui| {
             for kind in BeatFxKind::ALL {
                 if ui.selectable_label(kind == span.kind, kind.label()).clicked() {
                     let changes = restyle_fx(&self.fx, span, Some(kind), None, None);
@@ -6052,7 +6049,7 @@ impl MixEditor {
         });
         if span.kind.uses_beat() {
             let now = self.beat_name(span.from, span.beat_secs);
-            ui.menu_button(format!("Beat: {now}"), |ui| {
+            ui.menu_button(fill(tr("Beat: {}"), &[&now]), |ui| {
                 let beat = self.beat_len(span.from).unwrap_or(1.0);
                 for (multiple, label) in BEATS {
                     if ui.selectable_label(label == now, label).clicked() {
@@ -6064,7 +6061,7 @@ impl MixEditor {
                 }
             });
         }
-        ui.menu_button(format!("On: {}", target_label(span.target)), |ui| {
+        ui.menu_button(fill(tr("On: {}"), &[&target_label(span.target)]), |ui| {
             for target in [
                 FxTarget::Channel(0),
                 FxTarget::Channel(1),
@@ -6089,8 +6086,8 @@ impl MixEditor {
         if span.kind.has_tail() {
             let mut release = span.release;
             if ui
-                .checkbox(&mut release, "Release FX")
-                .on_hover_text("Cut the sound, let echoes ring")
+                .checkbox(&mut release, tr("Release FX"))
+                .on_hover_text(tr("Cut the sound, let echoes ring"))
                 .changed()
             {
                 let (from, to) = (span.from, span.to);
@@ -6107,7 +6104,7 @@ impl MixEditor {
         let id = ui.id().with("fx depth");
         let mut depth = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(now);
         ui.horizontal(|ui| {
-            ui.label("Depth");
+            ui.label(tr("Depth"));
             let slider = ui.add(
                 egui::Slider::new(&mut depth, 0.0..=1.0)
                     .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
@@ -6119,9 +6116,9 @@ impl MixEditor {
             }
         })
         .response
-        .on_hover_text("0% dry · 100% only the effect");
+        .on_hover_text(tr("0% dry · 100% only the effect"));
         ui.separator();
-        if ui.button("Remove").clicked() {
+        if ui.button(tr("Remove")).clicked() {
             let changes = remove_fx(&self.fx, span);
             self.set_fx(changes, "remove");
             self.chosen_fx = None;
@@ -6659,31 +6656,31 @@ impl MixEditor {
             response.context_menu(|ui| {
                 if let Some((_, from, to)) = selected {
                     if ui
-                        .button("Reset selection to original")
-                        .on_hover_text("Back to as recorded")
+                        .button(tr("Reset selection to original"))
+                        .on_hover_text(tr("Back to as recorded"))
                         .clicked()
                     {
                         self.reset(setting, from, to);
                         ui.close();
                     }
-                    if ui.button("Flatten").clicked() {
+                    if ui.button(tr("Flatten")).clicked() {
                         self.flatten();
                         ui.close();
                     }
-                    if ui.button("Ramp").clicked() {
+                    if ui.button(tr("Ramp")).clicked() {
                         self.ramp();
                         ui.close();
                     }
                     ui.separator();
                 }
                 if ui
-                    .add_enabled(changed, egui::Button::new("Reset whole lane to original"))
+                    .add_enabled(changed, egui::Button::new(tr("Reset whole lane to original")))
                     .clicked()
                 {
                     self.reset(setting, 0, self.length);
                     ui.close();
                 }
-                if ui.button("Hide lane").clicked() {
+                if ui.button(tr("Hide lane")).clicked() {
                     self.shown.retain(|s| *s != setting);
                     ui.close();
                 }
@@ -6767,7 +6764,7 @@ impl MixEditor {
         let response = ui
             .interact(foot, egui::Id::new(("deck row foot", deck)), Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::ResizeVertical)
-            .on_hover_text("Drag: the decks' rows taller or shorter (double-click: as at first)");
+            .on_hover_text(tr("Drag: the decks' rows taller or shorter (double-click: as at first)"));
         if response.hovered() || response.dragged() {
             ui.painter().hline(foot.x_range(), row.bottom(), Stroke::new(2.0_f32, SNAP));
         }
@@ -7009,8 +7006,8 @@ fn value_tag(painter: &egui::Painter, area: Rect, pos: Pos2, text: &str) {
 
 /// EDIT mode is not finished: says so.
 fn wip(ui: &mut Ui) {
-    ui.label(RichText::new("WORK IN PROGRESS").small().strong().color(WARN)).on_hover_text(
-        "EDIT is unfinished. Edits save as new files; recordings stay untouched.",
+    ui.label(RichText::new(tr("WORK IN PROGRESS")).small().strong().color(WARN)).on_hover_text(
+        tr("EDIT is unfinished. Edits save as new files; recordings stay untouched."),
     );
 }
 
@@ -7056,7 +7053,7 @@ impl RofLoxBoxApp {
         ui.horizontal_wrapped(|ui| {
             let opening = self.edit_view.opening.is_some();
             if ui
-                .add_enabled(!opening, egui::Button::new("Open session…"))
+                .add_enabled(!opening, egui::Button::new(tr("Open session…")))
                 .tour(crate::tour::Target::EditOpen)
                 .clicked()
                 && let Some(path) = rfd::FileDialog::new()
@@ -7069,8 +7066,8 @@ impl RofLoxBoxApp {
             }
             let mut recent = None;
             ui.add_enabled_ui(!opening, |ui| {
-                ui.menu_button("Recent", |ui| {
-                    ui.label(RichText::new("Newest first").small().weak());
+                ui.menu_button(tr("Recent"), |ui| {
+                    ui.label(RichText::new(tr("Newest first")).small().weak());
                     egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
                         recent = self.project_list(ui, 40);
                     });
@@ -7079,48 +7076,48 @@ impl RofLoxBoxApp {
                     }
                 })
                 .response
-                .on_hover_text("The sessions in the recordings folder, last changed first");
+                .on_hover_text(tr("The sessions in the recordings folder, last changed first"));
             });
             if let Some(path) = recent {
                 self.open_session(path, ui.ctx());
             }
             if let Some((name, _)) = &self.edit_view.opening {
                 ui.spinner();
-                ui.label(format!("Opening {name}…"));
+                ui.label(fill(tr("Opening {}…"), &[&name]));
             }
             let Some(editor) = self.edit_view.editor.as_mut() else { return };
             let idle = !editor.busy();
             if ui
-                .add_enabled(idle, egui::Button::new("Save"))
-                .on_hover_text("Saves the edit over this session (⌘S). The recording is kept beside it, as .session.orig")
+                .add_enabled(idle, egui::Button::new(tr("Save")))
+                .on_hover_text(tr("Saves the edit over this session (⌘S). The recording is kept beside it, as .session.orig"))
                 .tour(crate::tour::Target::EditSave)
                 .clicked()
             {
                 message = Some(editor.save());
             }
             if ui
-                .add_enabled(idle, egui::Button::new("Save as…"))
-                .on_hover_text("Saves the edit as a new session, the next version by default (⇧⌘S)")
+                .add_enabled(idle, egui::Button::new(tr("Save as…")))
+                .on_hover_text(tr("Saves the edit as a new session, the next version by default (⇧⌘S)"))
                 .clicked()
             {
                 message = editor.save_as();
             }
             if ui
-                .add_enabled(idle, egui::Button::new("Close"))
+                .add_enabled(idle, egui::Button::new(tr("Close")))
                 .on_hover_text(
-                    "Closes the session and frees what it loaded (its audio, waveforms, stems), \
-                     before playing a set",
+                    tr("Closes the session and frees what it loaded (its audio, waveforms, stems), \
+                     before playing a set"),
                 )
-                .on_disabled_hover_text("Wait until it's done")
+                .on_disabled_hover_text(tr("Wait until it's done"))
                 .clicked()
             {
                 close = Some(editor.edited);
             }
             if ui
-                .add_enabled(idle, egui::Button::new("Debug report"))
+                .add_enabled(idle, egui::Button::new(tr("Debug report")))
                 .on_hover_text(
-                    "Something went wrong? Writes the edit, its history and what was done into a \
-                     folder beside the session, to send along",
+                    tr("Something went wrong? Writes the edit, its history and what was done into a \
+                     folder beside the session, to send along"),
                 )
                 .clicked()
             {
@@ -7166,7 +7163,7 @@ impl RofLoxBoxApp {
                     ui.add(egui::Spinner::new().size(size.y * 0.7));
                     ui.add(egui::Label::new(RichText::new(busy).small()).truncate());
                 } else if editor.edited {
-                    ui.label(RichText::new("edited").small().color(WARN));
+                    ui.label(RichText::new(tr("edited")).small().color(WARN));
                 }
             });
             ui.separator();
@@ -7190,10 +7187,10 @@ impl RofLoxBoxApp {
         let Some(editor) = self.edit_view.editor.as_mut() else {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Edit a recorded set").size(18.0).strong());
+                ui.label(RichText::new(tr("Edit a recorded set")).size(18.0).strong());
                 wip(ui);
                 ui.label(
-                    "Open a recording's .session to edit it and render a new WAV.",
+                    tr("Open a recording's .session to edit it and render a new WAV."),
                 );
             });
             ui.add_space(20.0);
@@ -7201,7 +7198,7 @@ impl RofLoxBoxApp {
             let mut picked = None;
             ui.vertical_centered(|ui| {
                 ui.set_max_width(520.0);
-                ui.label(RichText::new("Sessions, newest first").strong());
+                ui.label(RichText::new(tr("Sessions, newest first")).strong());
                 ui.label(RichText::new(folder.display().to_string()).small().weak());
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -7315,7 +7312,7 @@ impl RofLoxBoxApp {
         let open = self.edit_view.editor.as_ref().map(|e| e.path.clone());
         let mut picked = None;
         if projects.is_empty() {
-            ui.label(RichText::new("No sessions in the recordings folder yet").weak());
+            ui.label(RichText::new(tr("No sessions in the recordings folder yet")).weak());
         }
         for project in projects.iter().take(limit) {
             let here = open.as_ref() == Some(&project.path);
@@ -7333,7 +7330,7 @@ impl RofLoxBoxApp {
             });
         }
         if projects.len() > limit {
-            ui.label(RichText::new(format!("and {} more", projects.len() - limit)).small().weak());
+            ui.label(RichText::new(fill(tr("and {} more"), &[&(projects.len() - limit)])).small().weak());
         }
         picked
     }
@@ -7349,7 +7346,7 @@ impl RofLoxBoxApp {
         let name = editor.name.clone();
         drop(editor);
         self.edit_view.separator = None;
-        self.status = Some(format!("Closed {name}; what it loaded is freed"));
+        self.status = Some(fill(tr("Closed {}; what it loaded is freed"), &[&name]));
     }
 
     /// "Close without saving?" for a session with changes.
@@ -7362,20 +7359,20 @@ impl RofLoxBoxApp {
             return;
         };
         let mut answer = None;
-        egui::Window::new("Close the session")
+        egui::Window::new(tr("Close the session"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label(format!("\"{name}\" has changes that aren't saved."));
+                ui.label(fill(tr("\"{}\" has changes that aren't saved."), &[&name]));
                 ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Save and close").strong()).clicked() {
+                    if ui.button(RichText::new(tr("Save and close")).strong()).clicked() {
                         answer = Some(Some(true));
                     }
-                    if ui.button("Close without saving").clicked() {
+                    if ui.button(tr("Close without saving")).clicked() {
                         answer = Some(Some(false));
                     }
-                    if ui.button("Cancel").clicked()
+                    if ui.button(tr("Cancel")).clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Escape))
                     {
                         answer = Some(None);
@@ -7437,7 +7434,7 @@ impl RofLoxBoxApp {
                     }
                     let warnings = session.warnings().join("; ");
                     if !warnings.is_empty() {
-                        self.status = Some(format!("Opened with differences: {warnings}"));
+                        self.status = Some(fill(tr("Opened with differences: {}"), &[&warnings]));
                     }
                     // A lane for each Color FX type of each deck.
                     session.split_color_fx();
@@ -7446,7 +7443,7 @@ impl RofLoxBoxApp {
                     // Edited as clips and lanes from now on; the recording
                     // itself is never written.
                     if let Err(err) = session.make_editable(&path) {
-                        self.status = Some(format!("Could not open the session to edit: {err:#}"));
+                        self.status = Some(fill(tr("Could not open the session to edit: {}"), &[&format!("{:#}", err)]));
                         return;
                     }
                     let mut editor = MixEditor::new(path, session);
@@ -7463,7 +7460,7 @@ impl RofLoxBoxApp {
                     }
                     self.edit_view.editor = Some(editor);
                 }
-                Err(err) => self.status = Some(format!("Could not open the session: {err:#}")),
+                Err(err) => self.status = Some(fill(tr("Could not open the session: {}"), &[&format!("{:#}", err)])),
             }
         }
         self.poll_stem_jobs(ctx);
@@ -7477,7 +7474,7 @@ impl RofLoxBoxApp {
                             editor.synced();
                             editor.played_stale = true;
                         }
-                        Err(err) => self.status = Some(format!("Not synced again: {err:#}")),
+                        Err(err) => self.status = Some(fill(tr("Not synced again: {}"), &[&format!("{:#}", err)])),
                     }
                 }
                 Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
@@ -7494,7 +7491,7 @@ impl RofLoxBoxApp {
                             self.status = Some(note);
                             super::collection_view::reveal(&dir);
                         }
-                        Err(err) => self.status = Some(format!("Export failed: {err:#}")),
+                        Err(err) => self.status = Some(fill(tr("Export failed: {}"), &[&format!("{:#}", err)])),
                     }
                 }
                 Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),

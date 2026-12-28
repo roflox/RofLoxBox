@@ -1,6 +1,7 @@
 //! Selecting tracks in the lists (click, Cmd/Ctrl-click, Shift-click,
 //! select all, arrow keys) and dragging them onto playlists and decks.
 
+use crate::lang::{fill, tr};
 use std::path::PathBuf;
 
 use rofloxbox_library::NodeKind;
@@ -127,7 +128,7 @@ impl RofLoxBoxApp {
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.label(if count == 1 {
-                        "1 track".to_owned()
+                        tr("1 track").to_owned()
                     } else {
                         format!("{count} tracks")
                     });
@@ -224,8 +225,8 @@ impl RofLoxBoxApp {
         };
         let name = self.collection.node(playlist).map_or_else(String::new, |n| n.name.clone());
         let already =
-            if skipped > 0 { format!(" ({skipped} already in it)") } else { String::new() };
-        self.status = Some(format!("Added {} track(s) to {name}{already}", new.len()));
+            if skipped > 0 { crate::lang::fill(tr(" ({} already in it)"), &[&skipped]) } else { String::new() };
+        self.status = Some(fill(tr("Added {} track(s) to {}{}"), &[&new.len(), &name, &already]));
     }
 
     /// Files dropped on a deck: the first one is loaded.

@@ -13,7 +13,9 @@ rofloxbox-control = { version = "0.1.0", path = "../control" }
 rofloxbox-analysis = { version = "0.1.0", path = "../analysis" }
 rofloxbox-formats = { version = "0.1.0", path = "../formats" }
 rofloxbox-library = { version = "0.1.0", path = "../library" }
-eframe = "0.33.3"
+# Drawn with OpenGL or wgpu (Metal, Vulkan, DirectX 12), as Preferences
+# choose.
+eframe = { version = "0.33.3", features = ["wgpu"] }
 egui_extras = "0.33"
 png = "0.18.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
@@ -30,8 +32,11 @@ candle-core = "0.11.1"
 candle-nn = "0.11.1"
 # Its processor work on a pool of its own, kept small.
 rayon = "1.12.0"
+# And on any GPU (AMD, NVIDIA, Intel): compute shaders of our own through
+# Vulkan or DirectX 12 (Metal on a Mac, for testing). The version eframe
+# draws with on macOS.
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "dx12", "metal"] }
 
-# macOS draws through Metal (wgpu); other systems keep OpenGL.
 [features]
 # The stems engine on NVIDIA GPUs (Windows, Linux). Building needs NVIDIA's
 # CUDA toolkit, and the result starts only where NVIDIA's driver is: a
@@ -45,7 +50,6 @@ cudnn = ["cuda", "candle-core/cudnn"]
 # products.
 candle-core = { version = "0.11.1", features = ["accelerate"] }
 candle-nn = { version = "0.11.1", features = ["accelerate"] }
-eframe = { version = "0.33.3", features = ["wgpu"] }
 # Where the pointer is while files are dragged in from Finder.
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent", "NSScreen"] }

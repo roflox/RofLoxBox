@@ -93,6 +93,7 @@ impl Stage {
         }
     }
 
+    #[inline(always)]
     fn process(&mut self, x: f64) -> f64 {
         let feed = self.x[1].mul_add(self.b[2], self.x[0].mul_add(self.b[1], x * self.b[0]));
         let back = self.y[1].mul_add(self.a[1], self.y[0] * self.a[0]);
@@ -107,6 +108,7 @@ impl Stage {
 struct Band(Vec<Stage>);
 
 impl Band {
+    #[inline(always)]
     fn level(&mut self, x: f32) -> f32 {
         let y = self.0.iter_mut().fold(f64::from(x), |v, stage| stage.process(v));
         (y as f32).abs() * 32768.0
@@ -661,6 +663,27 @@ fn mono(left: f32, right: f32) -> f32 {
 /// The `PWAV` preview (400 bytes: 5 bits of height, 3 of whiteness) and the
 /// `PWV2` dots (100 bytes, sizes 1–15) of interleaved stereo samples.
 pub fn preview(samples: &[f32], rate: u32) -> (Vec<u8>, Vec<u8>) {
+    // Builds for every x86-64 processor call a library function for each
+    // `mul_add`, which is many times slower than the instruction nearly all
+    // of them have. The results are the same bits.
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("fma") {
+        // SAFETY: the processor was just found to have FMA.
+        return unsafe { preview_fma(samples, rate) };
+    }
+    make(samples, rate)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "fma")]
+fn preview_fma(samples: &[f32], rate: u32) -> (Vec<u8>, Vec<u8>) {
+    make(samples, rate)
+}
+
+/// Inlined into its callers, so that `mul_add` is made for the processor
+/// they are for.
+#[inline(always)]
+fn make(samples: &[f32], rate: u32) -> (Vec<u8>, Vec<u8>) {
     // One frame less than the file holds, as the reference files have it.
     let frames = (samples.len() / 2).saturating_sub(1);
     let mut preview = Preview::new(rate, frames);
@@ -697,6 +720,21 @@ mod tests {
         assert_eq!(dot(0x50c3), 15);
         assert_eq!(HEIGHT_STEPS[0].to_bits(), 0x4746_6666);
         assert_eq!(HEIGHT_STEPS[22].to_bits(), 0x4509_374c);
+    }
+
+    /// The way chosen for this processor gives what the plain one does.
+    #[test]
+    fn same_on_every_processor() {
+        let mut noise = 1u32;
+        let samples: Vec<f32> = (0..44_100 * 2 * 20)
+            .map(|i| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let t = (i / 2) as f32 / 44_100.0;
+                let bass = (t * 60.0 * std::f32::consts::TAU).sin() * (-(t % 0.46) * 9.0).exp();
+                bass * 0.7 + (noise >> 16) as f32 / 655_360.0 - 0.05
+            })
+            .collect();
+        assert_eq!(preview(&samples, 44_100), make(&samples, 44_100));
     }
 
     #[test]

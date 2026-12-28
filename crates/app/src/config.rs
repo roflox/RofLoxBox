@@ -2,6 +2,7 @@
 //! `~/Library/Application Support/RofLoxBox/config.toml` (`%APPDATA%\RofLoxBox`
 //! on Windows).
 
+use crate::lang::tr;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -191,6 +192,62 @@ pub struct FxSession {
     pub color_on: Option<bool>,
 }
 
+/// What draws the window: chosen in Preferences, used from the next start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DrawEngine {
+    /// Metal on a Mac, OpenGL elsewhere.
+    #[default]
+    Automatic,
+    OpenGl,
+    Vulkan,
+    DirectX12,
+    Metal,
+}
+
+impl DrawEngine {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::OpenGl => "OpenGL",
+            Self::Vulkan => "Vulkan",
+            Self::DirectX12 => "DirectX 12",
+            Self::Metal => "Metal",
+        }
+    }
+
+    /// The engines this system offers.
+    pub fn choices() -> &'static [Self] {
+        if cfg!(target_os = "macos") {
+            &[Self::Automatic, Self::Metal, Self::OpenGl]
+        } else if cfg!(windows) {
+            &[Self::Automatic, Self::DirectX12, Self::Vulkan, Self::OpenGl]
+        } else {
+            &[Self::Automatic, Self::Vulkan, Self::OpenGl]
+        }
+    }
+
+    /// The engine Automatic stands for here.
+    pub fn resolved(self) -> Self {
+        match self {
+            Self::Automatic if cfg!(target_os = "macos") => Self::Metal,
+            Self::Automatic => Self::OpenGl,
+            other => other,
+        }
+    }
+
+    /// From a name as `ROFLOXBOX_RENDERER` takes it.
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.trim().to_lowercase().as_str() {
+            "auto" | "automatic" => Self::Automatic,
+            "opengl" | "gl" | "glow" => Self::OpenGl,
+            "vulkan" => Self::Vulkan,
+            "dx12" | "directx" | "directx12" => Self::DirectX12,
+            "metal" => Self::Metal,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Theme {
     #[default]
@@ -233,6 +290,8 @@ pub struct Preferences {
     /// (`None`: ask each time).
     pub edit_delete: Option<rofloxbox_audio::DeleteOptions>,
     pub theme: Theme,
+    /// What draws the window (from the next start).
+    pub draw_engine: DrawEngine,
     /// Text size in percent of the normal size.
     pub text_scale: u32,
     /// The deck controls' size in percent (buttons, pads, the side column).
@@ -252,9 +311,16 @@ pub struct Preferences {
     /// Separated stems stay on disk between runs (up to the cache's
     /// limit); off, they are deleted when the app quits.
     pub keep_stems: bool,
-    /// Built-in stem models run on the GPU where this build has one (a
-    /// Mac's, or NVIDIA's in a CUDA build); off, on the processor.
+    /// Built-in stem models run on the GPU where there is one; off, on the
+    /// processor.
     pub stems_gpu: bool,
+    /// The most of the GPU (or processor) built-in models may use, in
+    /// percent of the time: for stems of tracks on the decks, and when
+    /// stems are made.
+    pub stems_live_share: u8,
+    pub stems_make_share: u8,
+    /// Threads built-in models get on the processor.
+    pub stems_threads: u8,
     /// The passphrase of rekordbox's library (`master.db`): fetched from
     /// pyrekordbox the first time, or entered.
     pub rekordbox_key: String,
@@ -273,6 +339,8 @@ pub struct Preferences {
     pub rekordbox_wait_closed: bool,
     /// Where tracks made from stems go; the default when unset.
     pub stems_folder: Option<PathBuf>,
+    /// The app's language: the code of a language file (see `lang.rs`).
+    pub language: String,
     /// The computer keyboard plays the decks.
     pub keyboard_mixing: bool,
     /// Keys moved from the defaults, by function; empty takes the key away.
@@ -392,6 +460,7 @@ impl Default for Preferences {
             beat_fx_cycle: rofloxbox_audio::BeatFxKind::ALL.to_vec(),
             edit_delete: None,
             theme: Theme::Dark,
+            draw_engine: DrawEngine::Automatic,
             text_scale: 100,
             button_scale: 100,
             tempo_display_scale: 100,
@@ -402,12 +471,16 @@ impl Default for Preferences {
             demucs_python: None,
             keep_stems: false,
             stems_gpu: true,
+            stems_live_share: 30,
+            stems_make_share: 100,
+            stems_threads: 2,
             rekordbox_key: String::new(),
             rekordbox_db: None,
             rekordbox_at_start: true,
             rekordbox_write: false,
             rekordbox_autosave: true,
             rekordbox_wait_closed: false,
+            language: crate::lang::ENGLISH.into(),
             keyboard_mixing: true,
             key_bindings: Default::default(),
             analysis: Default::default(),
@@ -458,9 +531,9 @@ impl CrossfaderCurveSetting {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Smooth => "Smooth (long blend)",
-            Self::Standard => "Standard",
-            Self::Sharp => "Sharp (scratch)",
+            Self::Smooth => tr("Smooth (long blend)"),
+            Self::Standard => tr("Standard"),
+            Self::Sharp => tr("Sharp (scratch)"),
         }
     }
 
@@ -487,9 +560,9 @@ impl FaderCurveSetting {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Slow => "Slow rise",
-            Self::Standard => "Standard",
-            Self::Fast => "Fast rise",
+            Self::Slow => tr("Slow rise"),
+            Self::Standard => tr("Standard"),
+            Self::Fast => tr("Fast rise"),
         }
     }
 

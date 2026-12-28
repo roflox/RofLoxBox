@@ -5,6 +5,7 @@ mod action;
 mod learn;
 mod mapping;
 mod midi;
+pub mod numark;
 pub mod pioneer;
 pub mod rekordbox;
 
@@ -14,6 +15,6 @@ pub use action::{
 };
 pub use learn::Learner;
 pub use mapping::{
-    Binding, ControlEvent, Encoding, Mapping, MessageType, Output, ShiftControl, Translator, Value,
+    Binding, ControlEvent, Encoding, MAX_DEAD_ZONE, Mapping, MessageType, Output, ShiftControl, Translator, Value,
 };
 pub use midi::{FastPath, MidiInput, MidiMessage, MidiOutput, input_ports, output_ports};

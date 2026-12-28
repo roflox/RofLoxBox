@@ -174,6 +174,9 @@ pub enum DeckAction {
     JogTurn,
     /// Jog wheel top: scratches in vinyl mode, bends otherwise.
     JogScratch,
+    /// Turns scratching with the whole wheel on or off, for wheels that
+    /// don't feel a touch: turning takes the record, stopping lets it go.
+    WheelScratch,
     LoopIn,
     LoopOut,
     ReloopExit,
@@ -234,6 +237,9 @@ pub enum DeckAction {
     /// Stops the slot, or loads the selected track into it when it is silent.
     SamplerStop(u8),
     PadMode(PadMode),
+    /// Pad 0–7 of whatever mode the deck's pads are in, for controllers
+    /// whose pads send the same in every mode.
+    Pad(u8),
     /// Sampler bank 1–4 down / up.
     SamplerBankDown,
     SamplerBankUp,
@@ -279,6 +285,8 @@ pub enum GlobalAction {
     SwitchFocus,
     /// Adds the master mix to the headphones.
     MasterCue,
+    /// Scratching with the whole wheel, on every deck at once.
+    WheelScratch,
     ColorFxOn,
     /// Steps through the Color FX types.
     ColorFxSelect,
@@ -344,6 +352,7 @@ impl DeckAction {
             JogTouch,
             JogTurn,
             JogScratch,
+            WheelScratch,
             LoopIn,
             LoopOut,
             ReloopExit,
@@ -366,6 +375,7 @@ impl DeckAction {
         all.extend((0..8).map(SamplerPlay));
         all.extend((0..8).map(SamplerStop));
         all.extend(self::PadMode::ALL.map(PadMode));
+        all.extend((0..8).map(Pad));
         all.extend([
             SamplerBankDown,
             SamplerBankUp,
@@ -417,6 +427,7 @@ impl DeckAction {
             JogTouch => "jog_touch".into(),
             JogTurn => "jog_turn".into(),
             JogScratch => "jog_scratch".into(),
+            WheelScratch => "wheel_scratch".into(),
             LoopIn => "loop_in".into(),
             LoopOut => "loop_out".into(),
             ReloopExit => "reloop_exit".into(),
@@ -461,6 +472,7 @@ impl DeckAction {
                 format!("part_isolator_{}", ["vocal", "inst", "drums"][usize::from(n % 3)])
             }
             PadMode(mode) => format!("pad_mode_{}", mode.name()),
+            Pad(n) => format!("pad_{}", n + 1),
             Keyboard(n) => format!("keyboard_{}", n + 1),
             KeyboardDown => "keyboard_down".into(),
             KeyboardUp => "keyboard_up".into(),
@@ -504,6 +516,7 @@ impl GlobalAction {
             BrowseBottom,
             SwitchFocus,
             MasterCue,
+            WheelScratch,
             ColorFxOn,
             ColorFxSelect,
             FxDepth,
@@ -544,6 +557,7 @@ impl GlobalAction {
             BrowseBottom => "browse_bottom".into(),
             SwitchFocus => "switch_focus".into(),
             MasterCue => "master_cue".into(),
+            WheelScratch => "wheel_scratch".into(),
             ColorFxOn => "color_fx_on".into(),
             ColorFxSelect => "color_fx_select".into(),
             FxDepth => "fx_depth".into(),
@@ -596,6 +610,7 @@ impl Action {
                     D::SyncMaster => F::SyncMaster,
                     D::Quantize => F::Quantize,
                     D::Vinyl => F::Vinyl,
+                    D::WheelScratch => F::WheelScratch,
                     D::Slip => F::Slip,
                     D::QueueMode => F::QueueMode,
                     D::ReloopExit
@@ -649,6 +664,7 @@ impl Action {
                     GlobalAction::FxRelease => GlobalFeedback::FxRelease,
                     GlobalAction::ColorFxOn => GlobalFeedback::ColorFxOn,
                     GlobalAction::MasterCue => GlobalFeedback::MasterCue,
+                    GlobalAction::WheelScratch => GlobalFeedback::WheelScratch,
                     GlobalAction::FxType(n) => GlobalFeedback::FxType(n),
                     GlobalAction::FxAssign(n) => GlobalFeedback::FxAssign(n),
                     GlobalAction::FxTap | GlobalAction::FxAutoBeat => GlobalFeedback::FxTapped,
@@ -741,6 +757,8 @@ pub enum DeckFeedback {
     /// LOOP IN / OUT: lit during a loop; flashing while adjusting that end.
     LoopIn,
     LoopOut,
+    /// Lit while turning the whole wheel scratches.
+    WheelScratch,
 }
 
 /// State of the mixer-wide sections.
@@ -750,6 +768,8 @@ pub enum GlobalFeedback {
     FxRelease,
     ColorFxOn,
     MasterCue,
+    /// Lit while every deck scratches with the whole wheel.
+    WheelScratch,
     /// Beat FX beat length, as the value that lights the controller's beat
     /// indicator for it.
     FxBeat,
@@ -767,7 +787,7 @@ impl GlobalFeedback {
             vec![Self::FxOn, Self::FxRelease, Self::ColorFxOn, Self::MasterCue, Self::FxBeat];
         all.extend((0..14).map(Self::FxType));
         all.extend((0..6).map(Self::FxAssign));
-        all.push(Self::FxTapped);
+        all.extend([Self::FxTapped, Self::WheelScratch]);
         all
     }
 
@@ -777,6 +797,7 @@ impl GlobalFeedback {
             Self::FxRelease => "fx_release".into(),
             Self::ColorFxOn => "color_fx_on".into(),
             Self::MasterCue => "master_cue".into(),
+            Self::WheelScratch => "wheel_scratch".into(),
             Self::FxBeat => "fx_beat".into(),
             Self::FxType(n) => format!("fx_type_{}_on", n + 1),
             Self::FxAssign(n @ 0..=3) => format!("fx_assign_ch{}_on", n + 1),
@@ -832,7 +853,7 @@ impl DeckFeedback {
         all.extend((0..4).map(StemOn));
         all.extend([PartIsolator, HotCueGateMode]);
         all.extend((0..3).map(CrossfaderSide));
-        all.extend([Selected, KeyShifted, PadFxPage, TempoRangeWide, LoopIn, LoopOut]);
+        all.extend([Selected, KeyShifted, PadFxPage, TempoRangeWide, LoopIn, LoopOut, WheelScratch]);
         all.extend(self::PadMode::ALL.map(PadMode));
         for mode in [
             self::PadMode::Keyboard,
@@ -857,6 +878,7 @@ impl DeckFeedback {
             Sync => "sync".into(),
             SyncMaster => "sync_master".into(),
             Quantize => "quantize".into(),
+            WheelScratch => "wheel_scratch".into(),
             Vinyl => "vinyl".into(),
             Slip => "slip".into(),
             QueueMode => "queue_mode".into(),

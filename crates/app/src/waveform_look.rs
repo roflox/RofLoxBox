@@ -2,6 +2,7 @@
 //! each drawing method, the soft method's colour turn and height curve, and
 //! the fixed colours (3-band, background).
 
+use crate::lang::tr;
 use eframe::egui::{self, Color32, Ui};
 use serde::{Deserialize, Serialize};
 
@@ -237,7 +238,7 @@ fn gradient_editor(ui: &mut Ui, look: &mut WaveformLook, drawing: WaveformDrawin
     ui.horizontal(|ui| {
         // Simplest draws with Simple's gradient.
         let title = match drawing {
-            WaveformDrawing::Simple => "Simple and Simplest",
+            WaveformDrawing::Simple => tr("Simple and Simplest"),
             other => other.label(),
         };
         ui.label(egui::RichText::new(title).strong());
@@ -245,19 +246,19 @@ fn gradient_editor(ui: &mut Ui, look: &mut WaveformLook, drawing: WaveformDrawin
         let changed = *look.stops(drawing) != default_stops(drawing)
             || *look.bands_mut(drawing) != PLAIN_BANDS
             || look.pastel(drawing) != pastel_default;
-        if ui.add_enabled(changed, egui::Button::new("Reset")).clicked() {
+        if ui.add_enabled(changed, egui::Button::new(tr("Reset"))).clicked() {
             *look.stops_mut(drawing) = default_stops(drawing);
             *look.bands_mut(drawing) = PLAIN_BANDS;
             *look.pastel_mut(drawing) = pastel_default;
         }
     });
     ui.horizontal(|ui| {
-        ui.label("Colours");
+        ui.label(tr("Colours"));
         let pastel = look.pastel_mut(drawing);
-        ui.selectable_value(pastel, false, "Own").on_hover_text("Each band against the loudest: strong reds, greens, blues");
-        ui.selectable_value(pastel, true, "Pastel").on_hover_text("Softer, lighter mixes (needs High detail)");
+        ui.selectable_value(pastel, false, tr("Own")).on_hover_text(tr("Each band against the loudest: strong reds, greens, blues"));
+        ui.selectable_value(pastel, true, tr("Pastel")).on_hover_text(tr("Softer, lighter mixes (needs High detail)"));
         ui.separator();
-        for (name, rgb) in ["Lows", "Mids", "Highs"].into_iter().zip(look.bands_mut(drawing).iter_mut()) {
+        for (name, rgb) in [tr("Lows"), tr("Mids"), tr("Highs")].into_iter().zip(look.bands_mut(drawing).iter_mut()) {
             ui.label(name);
             color_button(ui, rgb);
         }
@@ -267,10 +268,10 @@ fn gradient_editor(ui: &mut Ui, look: &mut WaveformLook, drawing: WaveformDrawin
     egui::Grid::new(("gradient", drawing.label())).num_columns(5).spacing([10.0, 4.0]).show(
         ui,
         |ui| {
-            ui.label(egui::RichText::new("Where").small().weak());
-            ui.label(egui::RichText::new("Blend to").small().weak());
-            ui.label(egui::RichText::new("Amount").small().weak());
-            ui.label(egui::RichText::new("Opacity").small().weak());
+            ui.label(egui::RichText::new(tr("Where")).small().weak());
+            ui.label(egui::RichText::new(tr("Blend to")).small().weak());
+            ui.label(egui::RichText::new(tr("Amount")).small().weak());
+            ui.label(egui::RichText::new(tr("Opacity")).small().weak());
             ui.end_row();
             for i in 0..stops.len() {
                 let (low, high) = (
@@ -301,7 +302,7 @@ fn gradient_editor(ui: &mut Ui, look: &mut WaveformLook, drawing: WaveformDrawin
 /// The Preferences part on how the waveforms look: each drawing's
 /// gradient (Simplest shares Simple's) and colours.
 pub fn look_prefs(ui: &mut Ui, look: &mut WaveformLook) {
-    ui.label("Each column is shaded from the middle out to its tips.");
+    ui.label(tr("Each column is shaded from the middle out to its tips."));
     for drawing in WaveformDrawing::ALL.into_iter().filter(|d| *d == d.shape()) {
         ui.add_space(6.0);
         gradient_editor(ui, look, drawing);
@@ -309,19 +310,19 @@ pub fn look_prefs(ui: &mut Ui, look: &mut WaveformLook) {
             ui.indent("soft extras", |ui| {
                 let defaults = WaveformLook::default();
                 ui.horizontal(|ui| {
-                    ui.add(egui::Slider::new(&mut look.hue_turn, -0.15..=0.15).text("Hue turn"));
-                    ui.add(egui::Slider::new(&mut look.saturation, 0.0..=1.5).text("Saturation"));
+                    ui.add(egui::Slider::new(&mut look.hue_turn, -0.15..=0.15).text(tr("Hue turn")));
+                    ui.add(egui::Slider::new(&mut look.saturation, 0.0..=1.5).text(tr("Saturation")));
                 });
                 ui.horizontal(|ui| {
-                    ui.add(egui::Slider::new(&mut look.height_curve, 0.4..=1.5).text("Height curve"))
-                        .on_hover_text("Below 1 quiet parts stand taller; 1 is linear");
-                    ui.checkbox(&mut look.smooth_outline, "Smooth outline");
+                    ui.add(egui::Slider::new(&mut look.height_curve, 0.4..=1.5).text(tr("Height curve")))
+                        .on_hover_text(tr("Below 1 quiet parts stand taller; 1 is linear"));
+                    ui.checkbox(&mut look.smooth_outline, tr("Smooth outline"));
                 });
                 let changed = look.hue_turn != defaults.hue_turn
                     || look.saturation != defaults.saturation
                     || look.height_curve != defaults.height_curve
                     || look.smooth_outline != defaults.smooth_outline;
-                if ui.add_enabled(changed, egui::Button::new("Reset these")).clicked() {
+                if ui.add_enabled(changed, egui::Button::new(tr("Reset these"))).clicked() {
                     look.hue_turn = defaults.hue_turn;
                     look.saturation = defaults.saturation;
                     look.height_curve = defaults.height_curve;
@@ -332,18 +333,18 @@ pub fn look_prefs(ui: &mut Ui, look: &mut WaveformLook) {
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Colours").strong());
+        ui.label(egui::RichText::new(tr("Colours")).strong());
         let changed = look.background != [12; 3] || look.three_band != DEFAULT_THREE_BAND;
-        if ui.add_enabled(changed, egui::Button::new("Reset")).clicked() {
+        if ui.add_enabled(changed, egui::Button::new(tr("Reset"))).clicked() {
             look.background = [12; 3];
             look.three_band = DEFAULT_THREE_BAND;
         }
     });
     ui.horizontal(|ui| {
-        ui.label("Background");
+        ui.label(tr("Background"));
         color_button(ui, &mut look.background);
         ui.separator();
-        ui.label("3-Band:");
+        ui.label(tr("3-Band:"));
         for (name, rgb) in ["lows", "mids", "both", "highs"].into_iter().zip(look.three_band.iter_mut()) {
             ui.label(name);
             color_button(ui, rgb);

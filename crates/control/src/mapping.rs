@@ -41,6 +41,9 @@ pub enum MessageType {
 pub enum Encoding {
     /// Note on/off, or a CC that is non-zero while held.
     Button,
+    /// A button that stays on or off by itself: note on as it is switched
+    /// on, note off as it is switched off.
+    Switch,
     /// One 7-bit CC.
     Absolute7,
     /// A 7-bit MSB CC plus an LSB CC (`lsb`), or a pitch bend.
@@ -83,6 +86,13 @@ pub struct ShiftControl {
     pub number: u8,
 }
 
+impl Encoding {
+    /// A button of either sort: it has a light.
+    fn is_button(self) -> bool {
+        matches!(self, Self::Button | Self::Switch)
+    }
+}
+
 mod action_name {
     use super::Action;
     use serde::{Deserialize, Deserializer, Serializer};
@@ -99,6 +109,57 @@ mod action_name {
 /// Whether two bindings are on the same control.
 fn same_control(a: &Binding, b: &Binding) -> bool {
     a.message == b.message && a.channel == b.channel && a.number == b.number
+}
+
+/// The ends of a worn fader or knob: this much of its travel counts as all
+/// the way, and a sudden jump away from there is ignored (see [`End`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeadZone {
+    #[serde(with = "action_name")]
+    pub action: Action,
+    /// Of the whole travel, at each end.
+    pub percent: u8,
+}
+
+/// The widest dead zone, in percent.
+pub const MAX_DEAD_ZONE: u8 = 40;
+
+/// Follows a control with a dead zone. A worn track loses contact at its
+/// end, and the control then reports somewhere else at once: from within
+/// the dead zone, a jump is not believed until the control moves on from
+/// where it landed, as one really moved there does.
+#[derive(Debug, Clone, Copy, Default)]
+struct End {
+    last: Option<f32>,
+    /// The end kept, and where the control says it is.
+    held: Option<(f32, f32)>,
+}
+
+impl End {
+    /// Further than a hand moves it between two messages.
+    const JUMP: f32 = 0.25;
+    /// Moving this far from where it landed, it is really there.
+    const MOVED: f32 = 0.1;
+
+    fn follow(&mut self, value: f32, percent: u8) -> f32 {
+        let zone = f32::from(percent.min(MAX_DEAD_ZONE)) / 100.0;
+        if let Some((end, landed)) = self.held {
+            if (value - landed).abs() < Self::MOVED {
+                return end;
+            }
+            self.held = None;
+        } else if let Some(last) = self.last
+            && (last <= zone || last >= 1.0 - zone)
+            && (value - last).abs() > Self::JUMP
+        {
+            let end = if last <= zone { 0.0 } else { 1.0 };
+            self.held = Some((end, value));
+            return end;
+        }
+        self.last = Some(value);
+        // The rest of the travel covers the whole range, its middle exact.
+        (0.5 + (value - 0.5) / (1.0 - 2.0 * zone)).clamp(0.0, 1.0)
+    }
 }
 
 /// Where a light is: (message, channel, number).
@@ -175,6 +236,9 @@ pub struct Mapping {
     /// are added once (see [`Mapping::add_new_functions`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offered: Vec<String>,
+    /// Dead zones of worn faders and knobs, by function.
+    #[serde(default, rename = "dead_zone", skip_serializing_if = "Vec::is_empty")]
+    pub dead_zones: Vec<DeadZone>,
 }
 
 /// Jog steps per turn of models whose wheels differ from the common 720.
@@ -183,6 +247,18 @@ const JOG_STEPS_PER_TURN: &[(&str, u32)] = &[("DDJ-GRV6", 6480)];
 const DEFAULT_JOG_STEPS_PER_TURN: u32 = 720;
 
 impl Mapping {
+    /// The dead zone at the ends of `action`'s control, in percent; 0: none.
+    pub fn dead_zone(&self, action: Action) -> u8 {
+        self.dead_zones.iter().find(|z| z.action == action).map_or(0, |z| z.percent)
+    }
+
+    pub fn set_dead_zone(&mut self, action: Action, percent: u8) {
+        self.dead_zones.retain(|z| z.action != action);
+        if percent > 0 {
+            self.dead_zones.push(DeadZone { action, percent: percent.min(MAX_DEAD_ZONE) });
+        }
+    }
+
     /// How many jog steps make one full turn of a wheel.
     pub fn jog_steps_per_turn(&self) -> u32 {
         self.jog_resolution.filter(|&n| n > 0).unwrap_or_else(|| {
@@ -236,7 +312,7 @@ impl Mapping {
     /// function in that layer (and in the pad mode the light was showing),
     /// and the lights of buttons the function leaves go dark.
     pub fn bind(&mut self, binding: Binding) {
-        if binding.encoding == Encoding::Button {
+        if binding.encoding.is_button() {
             let layer = binding.shift;
             let here = self.light_of(&binding);
             let before = self.shown_by(&binding, layer);
@@ -295,7 +371,7 @@ impl Mapping {
         let left: Vec<((MessageType, u8, u8), bool)> = self
             .bindings
             .iter()
-            .filter(|b| b.action == action && b.encoding == Encoding::Button)
+            .filter(|b| b.action == action && b.encoding.is_button())
             .map(|b| (self.light_of(b), b.shift))
             .collect();
         if let Some(feedback) = action.feedback() {
@@ -471,6 +547,14 @@ impl Mapping {
         self
     }
 
+    /// Whether the light at (type, channel, number) is a switch's own.
+    pub fn is_switch(&self, message: MessageType, channel: u8, number: u8) -> bool {
+        self.bindings.iter().any(|b| {
+            b.encoding == Encoding::Switch
+                && (b.message, b.channel, b.number) == (message, channel, number)
+        })
+    }
+
     pub fn binding_for(&self, action: Action) -> Option<&Binding> {
         self.bindings.iter().find(|b| b.action == action)
     }
@@ -480,6 +564,8 @@ impl Mapping {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Value {
     Pressed(bool),
+    /// A switch that keeps its own state is on or off now.
+    Switched(bool),
     /// 0.0–1.0
     Absolute(f32),
     /// Steps; positive = clockwise / forward.
@@ -503,6 +589,8 @@ pub struct Translator {
     held_shift: std::collections::HashSet<ShiftControl>,
     /// Actions a held button pressed, by (type, channel 0–15, number).
     pressed: HashMap<(MessageType, u8, u8), Vec<Action>>,
+    /// The controls with a dead zone, by action.
+    ends: Vec<(Action, End)>,
 }
 
 impl Translator {
@@ -519,11 +607,20 @@ impl Translator {
         self.halves.clear();
         self.held_shift.clear();
         self.pressed.clear();
+        self.ends.clear();
     }
 
     /// Whether a Shift button is held.
     pub fn shift_held(&self) -> bool {
         !self.held_shift.is_empty()
+    }
+
+    /// Whether the control at (type, channel, number) is a Shift button, and
+    /// if so, whether it is held.
+    pub fn shift_button(&self, message: MessageType, channel: u8, number: u8) -> Option<bool> {
+        let control = ShiftControl { message, channel, number };
+        let is_shift = self.mapping.shift_controls.contains(&control);
+        is_shift.then(|| self.held_shift.contains(&control))
     }
 
     /// Tracks Shift buttons; returns `true` if `message` came from one.
@@ -547,7 +644,12 @@ impl Translator {
             return false;
         }
         if down {
-            self.held_shift.insert(control);
+            // Pressed again without having been let go: a button that only
+            // tells of presses. Each press turns Shift on or off.
+            let again = !self.held_shift.insert(control);
+            if again && control.message == MessageType::Note {
+                self.held_shift.remove(&control);
+            }
         } else {
             self.held_shift.remove(&control);
         }
@@ -588,6 +690,7 @@ impl Translator {
                     }
                     match binding.encoding {
                         Encoding::Button => Value::Pressed(value > 0),
+                        Encoding::Switch => Value::Switched(value > 0),
                         Encoding::Absolute7 => Value::Absolute(centred(value.into(), 127)),
                         Encoding::Absolute14 => {
                             let halves = self.halves.entry((c, binding.number)).or_insert((0, 0));
@@ -609,8 +712,20 @@ impl Translator {
                 _ => continue,
             };
             let value = match value {
+                Value::Pressed(on) if binding.encoding == Encoding::Switch => Value::Switched(on),
                 Value::Absolute(v) if binding.invert => Value::Absolute(1.0 - v),
                 other => other,
+            };
+            let value = match (value, self.mapping.dead_zone(binding.action)) {
+                (Value::Absolute(v), percent @ 1..) => {
+                    let at = self.ends.iter().position(|(a, _)| *a == binding.action);
+                    let at = at.unwrap_or_else(|| {
+                        self.ends.push((binding.action, End::default()));
+                        self.ends.len() - 1
+                    });
+                    Value::Absolute(self.ends[at].1.follow(v, percent))
+                }
+                (value, _) => value,
             };
             candidates.push((binding.shift, ControlEvent { action: binding.action, value }));
         }
@@ -677,6 +792,49 @@ mod tests {
 
     fn light(feedback: Feedback, channel: u8, number: u8) -> Output {
         Output { feedback, message: MessageType::Note, channel, number, shift: false, mode: None }
+    }
+
+    /// A worn fader that reports half at its end stays at the end; moved
+    /// for real it follows, and one without a dead zone is as before.
+    #[test]
+    fn a_dead_zone_holds_the_end() {
+        use crate::action::DeckAction as D;
+        let volume = Action::Deck(0, D::Volume);
+        let fader = Binding { encoding: Encoding::Absolute7, ..button(volume, 1, 0x1c) };
+        let fader = Binding { message: MessageType::Cc, ..fader };
+        let mut mapping = Mapping { bindings: vec![fader], ..Mapping::default() };
+        let follow = |mapping: &Mapping, values: &[u8]| -> Vec<f32> {
+            let mut midi = Translator::new(mapping.clone());
+            let cc = |value| MidiMessage::ControlChange { channel: 0, control: 0x1c, value };
+            values
+                .iter()
+                .map(|&v| match midi.translate(cc(v))[0].value {
+                    Value::Absolute(v) => v,
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(follow(&mapping, &[120, 126, 64]), [120, 126, 64].map(|v| centred(v, 127)));
+
+        mapping.set_dead_zone(volume, 5);
+        // To the top, contact lost (trembling around half), and back down.
+        let out = follow(&mapping, &[110, 124, 64, 66, 62, 64, 118, 100]);
+        assert_eq!(out[1..6], [1.0; 5]);
+        assert!(out[6] < 1.0 && out[7] < out[6], "{out:?}");
+        // The same at the bottom.
+        assert_eq!(follow(&mapping, &[20, 3, 64, 63])[1..], [0.0; 3]);
+        // Pulled down fast: it follows once it moves on.
+        let out = follow(&mapping, &[127, 80, 50, 10]);
+        assert_eq!(out[..2], [1.0, 1.0]);
+        assert!(out[2] < 0.5 && out[3] < 0.1, "{out:?}");
+        // The middle stays the middle, and both ends are reached.
+        assert_eq!(follow(&mapping, &[64, 90, 121, 127])[0], 0.5);
+        assert_eq!(follow(&mapping, &[121])[0], 1.0);
+
+        let saved = toml::to_string_pretty(&mapping).unwrap();
+        assert_eq!(toml::from_str::<Mapping>(&saved).unwrap(), mapping);
+        mapping.set_dead_zone(volume, 0);
+        assert!(mapping.dead_zones.is_empty());
     }
 
     /// A rebound button lights for its new function, at its own light even
@@ -880,6 +1038,7 @@ mod tests {
             shift_controls: Vec::new(),
             jog_resolution: None,
             offered: Vec::new(),
+            dead_zones: Vec::new(),
         }
     }
 

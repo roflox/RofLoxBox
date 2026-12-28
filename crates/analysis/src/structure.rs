@@ -203,20 +203,21 @@ const MAX_PHRASE_BARS: usize = 48;
 
 /// How likely a phrase is to last 1, 2, … bars (index 0 is 1 bar): the
 /// first phrase of a track, the ones in between, and the last. Measured on
-/// 304 analysed tracks; lengths not listed get [`LENGTH_FLOOR`].
+/// the sections of 87 reference tracks (mostly 16 bars, then 8); lengths
+/// not listed get [`LENGTH_FLOOR`].
 const FIRST_LENGTHS: [f64; 24] = [
-    0.020, 0.076, 0.062, 0.211, 0.030, 0.039, 0.013, 0.224, 0.059, 0.004, 0.010, 0.039, 0.013,
-    0.004, 0.010, 0.138, 0.004, 0.004, 0.004, 0.004, 0.004, 0.004, 0.004, 0.043,
+    0.005, 0.066, 0.005, 0.025, 0.005, 0.005, 0.015, 0.167, 0.015, 0.025, 0.005, 0.005, 0.005,
+    0.005, 0.025, 0.480, 0.066, 0.005, 0.005, 0.015, 0.005, 0.005, 0.005, 0.015,
 ];
 const MIDDLE_LENGTHS: [f64; 24] = [
-    0.002, 0.016, 0.025, 0.175, 0.026, 0.024, 0.022, 0.419, 0.018, 0.017, 0.005, 0.041, 0.005,
-    0.009, 0.005, 0.168, 0.002, 0.006, 0.002, 0.005, 0.002, 0.002, 0.002, 0.004,
+    0.001, 0.002, 0.001, 0.005, 0.001, 0.002, 0.001, 0.195, 0.001, 0.005, 0.001, 0.006, 0.002,
+    0.011, 0.002, 0.685, 0.003, 0.019, 0.002, 0.006, 0.002, 0.005, 0.001, 0.025,
 ];
 const LAST_LENGTHS: [f64; 24] = [
-    0.005, 0.059, 0.086, 0.095, 0.053, 0.046, 0.082, 0.168, 0.043, 0.039, 0.007, 0.043, 0.020,
-    0.020, 0.026, 0.135, 0.023, 0.030, 0.005, 0.013, 0.005, 0.007, 0.005, 0.005,
+    0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.167, 0.005, 0.005, 0.005, 0.025, 0.005,
+    0.005, 0.005, 0.702, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005,
 ];
-const LENGTH_FLOOR: f64 = 0.002;
+const LENGTH_FLOOR: f64 = 0.001;
 
 /// Settings of the phrase search.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -240,17 +241,18 @@ pub struct PhraseSettings {
 }
 
 impl Default for PhraseSettings {
-    /// Tuned on half of 177 analysed tracks (`examples/compare_phrases
-    /// --tune`); the other half scores the same.
+    /// Tuned with the labelling on half of 87 reference tracks
+    /// (`examples/compare_sections --tune`), checked on the other half and
+    /// on tracks with sections set by hand.
     fn default() -> Self {
         Self {
-            group_weights: [1.0, 2.0, 0.0, 0.0, 0.25, 0.75, 0.75, 0.5, 0.25, 1.5],
+            group_weights: [1.5, 1.5, 0.0, 0.0, 0.25, 0.25, 0.25, 0.5, 0.25, 1.5],
             side_weights: [1.0, 1.25, 0.5],
-            change: 1.5,
-            lines: [0.5, 0.0, 0.5],
-            cost: 0.0,
+            change: 2.5,
+            lines: [0.0, 0.0, 0.0],
+            cost: 2.0,
             lengths: 1.75,
-            repetition: [0.25, 0.5, 0.75, 0.5],
+            repetition: [0.75, 0.5, 1.25, 1.5],
         }
     }
 }
@@ -319,9 +321,8 @@ impl PhraseInput {
         // Phrase lines count from the first full bar with sound: a partial
         // bar or silence before it belongs to the first phrase.
         let full = usize::from(first > 0);
-        let first_line = (full..bars.len())
-            .find(|&bar| bars[bar].loudness > SILENCE_DB)
-            .unwrap_or(full);
+        let first_line =
+            (full..bars.len()).find(|&bar| bars[bar].loudness > SILENCE_DB).unwrap_or(full);
         Self {
             changes: bar_changes(&bars),
             repetition: bar_repetition(&bars),
@@ -356,6 +357,9 @@ pub enum Label {
     /// A quieter stretch between the main parts: a break or breakdown.
     Down,
     Outro,
+    /// A build-up between two choruses that keeps their energy: half
+    /// build-up, half drop.
+    UpChorus,
 }
 
 /// Settings of the labelling.
@@ -373,27 +377,68 @@ pub struct LabelSettings {
     pub kick: f64,
     /// How much being right before a chorus makes a phrase a build-up.
     pub before_chorus: f64,
+    /// That counts only when the chorus has at least this much more energy:
+    /// a build-up leads up to something bigger (in a track as loud all the
+    /// way, a chorus before a chorus is a chorus too).
+    pub rise: f64,
+    /// …and only for a phrase at least this far above the chorus energy
+    /// itself: one plainly as loud as the choruses around it. Lower, quiet
+    /// risers before a drop turn into drops too.
+    pub steady: f64,
     /// How much coming right after a chorus makes a phrase a break.
     pub after_chorus: f64,
     /// Energy below which the second phrase is still the intro.
     pub intro: f64,
+    /// A chorus that leads into a build-up and then into a chorus with at
+    /// least this much more energy is part of the build toward it (a loud
+    /// verse), not a drop of its own. Infinite: never. 0.5 (checked on
+    /// the reference and hand-marked tracks) turns only clear cases.
+    pub lead_in: f64,
 }
 
 impl Default for LabelSettings {
-    /// Tuned on half of 161 High-mood analysed tracks with their own
-    /// phrases (`examples/compare_phrases --tune`); the other half scores
-    /// the same.
+    /// Tuned with the phrase search (see [`PhraseSettings::default`]). Sub
+    /// bass weighs more and the low mids count against, so a loud build-up
+    /// with no sub bass under it is no longer called a drop.
     fn default() -> Self {
         Self {
-            energy_weights: [3.125, 0.5, 0.0, 0.0, 0.25, 0.5, 0.5625, 0.125],
-            chorus: -0.3,
-            down: -0.76875,
-            kick: 0.0,
+            energy_weights: [3.6875, 1.75, -0.5, -1.125, 0.25, 0.625, 0.4375, -0.25],
+            chorus: -0.175,
+            down: -1.01875,
+            kick: 1.5,
             before_chorus: 0.5,
+            rise: 0.0,
+            steady: 0.45,
             after_chorus: 1.03125,
-            intro: -0.9375,
+            intro: -0.3125,
+            lead_in: 0.5,
         }
     }
+}
+
+/// Each phrase's mean measurements (loudness, the five bands, onsets,
+/// kick; standardised over the track), for phrases starting at `starts`
+/// (beat indices) up to `end`, as the labelling sees them.
+pub fn phrase_measures(input: &PhraseInput, starts: &[usize], end: usize) -> Vec<[f64; 8]> {
+    (0..starts.len())
+        .map(|i| {
+            let (a, b) = (starts[i], starts.get(i + 1).copied().unwrap_or(end));
+            let rows: Vec<&Vec<f64>> = input
+                .bar_starts
+                .iter()
+                .zip(&input.standardised)
+                .filter(|(s, _)| **s >= a && **s < b.max(a + 1))
+                .map(|(_, row)| row)
+                .collect();
+            let mut out = [0.0; 8];
+            for row in &rows {
+                for (o, x) in out.iter_mut().zip(row.iter()) {
+                    *o += x / rows.len() as f64;
+                }
+            }
+            out
+        })
+        .collect()
 }
 
 /// Labels for phrases starting at `starts` (beat indices, ascending, the
@@ -434,7 +479,7 @@ pub fn label_phrases(
         })
         .collect();
     let is_chorus = |i: usize| measured.get(i).is_some_and(|m| m.0 >= settings.chorus);
-    (0..n)
+    let mut labels: Vec<Label> = (0..n)
         .map(|i| {
             if i == 0 {
                 return Label::Intro;
@@ -449,7 +494,13 @@ pub fn label_phrases(
             let chorus = energy - settings.chorus;
             let after = if i > 0 && is_chorus(i - 1) { settings.after_chorus } else { 0.0 };
             let down = settings.down - energy - settings.kick * kick + after;
-            let up = if is_chorus(i + 1) { settings.before_chorus } else { 0.0 };
+            let rises = measured.get(i + 1).is_some_and(|m| m.0 - energy >= settings.rise);
+            let steady = energy - settings.chorus >= settings.steady;
+            let up = if is_chorus(i + 1) && (rises || !steady) {
+                settings.before_chorus
+            } else {
+                0.0
+            };
             if chorus >= down.max(up) {
                 Label::Chorus
             } else if down > up {
@@ -458,7 +509,30 @@ pub fn label_phrases(
                 Label::Up
             }
         })
-        .collect()
+        .collect();
+    // A chorus, then a build-up, then a clearly bigger chorus: the first is
+    // part of the way up.
+    for i in (1..n.saturating_sub(2)).rev() {
+        if labels[i] == Label::Chorus
+            && labels[i + 1] == Label::Up
+            && labels[i + 2] == Label::Chorus
+            && measured[i + 2].0 - measured[i].0 >= settings.lead_in
+        {
+            labels[i] = Label::Up;
+        }
+    }
+    // Then a build-up between two choruses, as loud as a chorus: both at
+    // once.
+    for i in 1..n.saturating_sub(1) {
+        if labels[i] == Label::Up
+            && labels[i - 1] == Label::Chorus
+            && labels[i + 1] == Label::Chorus
+            && measured[i].0 >= settings.chorus
+        {
+            labels[i] = Label::UpChorus;
+        }
+    }
+    labels
 }
 
 /// Windows (bars) of the repetition measures: checkerboard sizes, then

@@ -416,7 +416,6 @@ pub fn mono_detail(samples: &[f32], rate: u32) -> Vec<u8> {
 mod tests {
     use super::*;
 
-
     #[test]
     fn silence_is_white_and_flat() {
         assert_eq!(zoom_colour(0.0, 0.0, 0.0), [255, 255, 255]);

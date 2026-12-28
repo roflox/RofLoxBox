@@ -1,5 +1,6 @@
 //! Noticing controllers being plugged in and out while the app runs.
 
+use crate::lang::{fill, tr};
 use std::time::{Duration, Instant};
 
 use rofloxbox_control::input_ports;
@@ -14,6 +15,18 @@ const CHECK_EVERY: Duration = Duration::from_secs(2);
 /// Ports that look like DJ controllers come first when several appear.
 fn looks_like_controller(port: &str) -> bool {
     ["GRV", "DDJ", "AlphaTheta", "Pioneer", "XDJ", "DJM", "CDJ"].iter().any(|k| port.contains(k))
+}
+
+/// The order new ports are connected in, lowest first: those, then other
+/// controllers with a built-in mapping, then the rest.
+fn port_rank(port: &str) -> u8 {
+    if looks_like_controller(port) {
+        0
+    } else if rofloxbox_control::numark::mapping_for(port).is_some() {
+        1
+    } else {
+        2
+    }
 }
 
 #[derive(Default)]
@@ -40,12 +53,10 @@ impl RofLoxBoxApp {
         self.config.midi_port = Some(port.to_owned());
         self.config.save();
         if known {
-            self.status = Some(format!("Controller connected: {port}"));
+            self.status = Some(fill(tr("Controller connected: {}"), &[&port]));
         } else {
             self.show_controller = true;
-            self.status = Some(format!(
-                "New controller: {port} — check its mapping in the Controller window"
-            ));
+            self.status = Some(fill(tr("New controller: {} — check its mapping in the Controller window"), &[&port]));
         }
     }
 
@@ -75,7 +86,7 @@ impl RofLoxBoxApp {
             && !ports.contains(&port)
         {
             self.controller.close();
-            self.status = Some(format!("Controller disconnected: {port}"));
+            self.status = Some(fill(tr("Controller disconnected: {}"), &[&port]));
         }
         if self.hotplug.declined.as_ref().is_some_and(|d| !ports.contains(d)) {
             self.hotplug.declined = None;
@@ -87,7 +98,7 @@ impl RofLoxBoxApp {
             })
             .cloned()
             .collect();
-        new.sort_by_key(|p| !looks_like_controller(p));
+        new.sort_by_key(|p| port_rank(p));
         self.hotplug.known = ports;
         if self.controller.port().is_none()
             && let Some(port) = new.first().cloned()
@@ -123,7 +134,7 @@ impl RofLoxBoxApp {
                 if let Some(view) = preset.view {
                     self.config.set_view(view);
                 }
-                self.status = Some(format!("{port}: view “{}”", preset.name));
+                self.status = Some(fill(tr("{}: view “{}”"), &[&port, &preset.name]));
             }
             None => {
                 let Some(saved) = self.config.view_before_controller.take() else { return };
@@ -139,5 +150,17 @@ impl RofLoxBoxApp {
     pub(super) fn note_ports(&mut self, ports: Vec<String>) {
         self.hotplug.known = ports;
         self.hotplug.checked = Some(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::port_rank;
+
+    #[test]
+    fn other_controllers_never_come_before_the_first_ones() {
+        let mut ports = ["IAC Driver", "Numark Party Mix", "DDJ-GRV6", "XDJ-RX3"];
+        ports.sort_by_key(|p| port_rank(p));
+        assert_eq!(ports, ["DDJ-GRV6", "XDJ-RX3", "Numark Party Mix", "IAC Driver"]);
     }
 }

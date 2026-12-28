@@ -95,6 +95,13 @@ impl Mps {
     /// One segment: `mix` [1, 2, L] and `spec` [1, 4, F, T], flat, give each
     /// stem's spectrogram [1, S, 4, F, T] and waveform [1, S, 2, L], flat.
     pub fn forward(&self, mix: &[f32], spec: &[f32]) -> Result<(Vec<f32>, Vec<f32>)> {
+        // Metal hands its per-run buffers back autoreleased; on a thread of
+        // ours nothing would free them, and every segment would keep its
+        // results (tens of MB) until the app runs out of memory.
+        objc2::rc::autoreleasepool(|_| self.forward_once(mix, spec))
+    }
+
+    fn forward_once(&self, mix: &[f32], spec: &[f32]) -> Result<(Vec<f32>, Vec<f32>)> {
         if mix.len() != self.mix_shape.iter().product::<usize>()
             || spec.len() != self.spec_shape.iter().product::<usize>()
         {

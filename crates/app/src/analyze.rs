@@ -1,6 +1,7 @@
 //! BPM, beat grid, key and section analysis of collection tracks, in the
 //! background.
 
+use crate::lang::{msg, tr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -8,6 +9,74 @@ use std::sync::{Arc, Mutex};
 
 use rofloxbox_analysis::beats::{DEFAULT_RANGE, Grid, beat_grid};
 use rofloxbox_analysis::key::{Key, detect_key};
+
+/// A deck is loading a track: analyses wait meanwhile.
+static DECKS_LOADING: AtomicBool = AtomicBool::new(false);
+
+/// The longest an analysis waits for a deck, should a load never end.
+const LONGEST_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Threads for the quiet pass over tracks without sections: it runs while
+/// the decks are used.
+const QUIET_THREADS: usize = 2;
+
+/// Whether a deck is loading a track: analyses wait meanwhile (a step
+/// already running finishes first), so loading takes as long as without.
+pub fn set_loading(loading: bool) {
+    DECKS_LOADING.store(loading, Ordering::Relaxed);
+}
+
+/// Waits while a deck is loading, unless cancelled.
+fn wait_for_decks(cancelled: &AtomicBool) {
+    let started = std::time::Instant::now();
+    while DECKS_LOADING.load(Ordering::Relaxed)
+        && !cancelled.load(Ordering::Relaxed)
+        && started.elapsed() < LONGEST_WAIT
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Which parts of a track an analysis works out. BPM and beat grid are one
+/// part: they come from one detection. Sections sit on the grid, so a new
+/// grid brings new sections too. Sections set by hand are never replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parts {
+    pub grid: bool,
+    pub key: bool,
+    pub sections: bool,
+}
+
+impl Parts {
+    pub const ALL: Self = Self { grid: true, key: true, sections: true };
+    pub const GRID: Self = Self { grid: true, key: false, sections: true };
+    pub const KEY: Self = Self { grid: false, key: true, sections: false };
+    pub const SECTIONS: Self = Self { grid: false, key: false, sections: true };
+
+    /// The parts that can be analysed again on their own, with their names
+    /// in menus: a new kind of analysis is added here.
+    pub const CHOICES: [(Self, &'static str); 4] = [
+        (Self::ALL, msg("Everything")),
+        (Self::GRID, msg("BPM and beat grid")),
+        (Self::KEY, msg("Key")),
+        (Self::SECTIONS, msg("Sections")),
+    ];
+
+    /// What is looked for, in words.
+    pub fn describe(self) -> String {
+        let mut parts = Vec::new();
+        if self.grid {
+            parts.push(tr("BPM and beat grid"));
+        }
+        if self.key {
+            parts.push(tr("key"));
+        }
+        if self.sections && !self.grid {
+            parts.push(tr("sections"));
+        }
+        parts.join(", ")
+    }
+}
 
 /// What the analysis found for one track.
 pub struct Analysed {
@@ -22,8 +91,8 @@ pub struct Analysed {
     pub sections: Option<Vec<crate::sections::Section>>,
     /// The audio could not be read.
     pub failed: bool,
-    /// BPM, grid and key were looked for (else only the sections).
-    pub detect: bool,
+    /// What was looked for.
+    pub parts: Parts,
 }
 
 /// A track to analyse.
@@ -32,9 +101,8 @@ pub struct Job {
     pub path: PathBuf,
     /// Its beat grid (empty: none).
     pub beats: Vec<(f64, u16)>,
-    /// BPM, beat grid and key are looked for too (else only its sections,
-    /// on its grid).
-    pub detect: bool,
+    /// What to look for (sections: on the grid it ends up with).
+    pub parts: Parts,
 }
 
 /// A running analysis of some tracks.
@@ -47,7 +115,8 @@ pub struct Analysis {
     working: Arc<Mutex<Vec<u32>>>,
     /// Results taken in so far (counted by whoever takes them).
     pub received: usize,
-    /// BPM, grid and key are looked for (else only sections, quietly).
+    /// Asked for, or BPM, grid or key looked for (else only the sections
+    /// of tracks that lack them, quietly).
     pub detect: bool,
 }
 
@@ -56,16 +125,18 @@ impl Analysis {
     /// held in memory while it is analysed.
     pub fn start(tracks: Vec<Job>, overwrite: bool) -> Self {
         let total = tracks.len();
-        let detect = tracks.iter().any(|j| j.detect);
+        let detect = overwrite || tracks.iter().any(|j| j.parts.grid || j.parts.key);
         let done = Arc::new(AtomicUsize::new(0));
         let cancelled = Arc::new(AtomicBool::new(false));
         let (tx, results) = channel();
         let queue = Arc::new(Mutex::new(tracks.into_iter()));
         let working = Arc::new(Mutex::new(Vec::new()));
         // All cores but one (for the audio and the screen), at most six:
-        // each holds a decoded track (some 150 MB for five minutes).
+        // each holds a decoded track (some 150 MB for five minutes). The
+        // quiet pass gets fewer.
+        let most = if detect { 6 } else { QUIET_THREADS };
         let threads = std::thread::available_parallelism()
-            .map_or(2, |n| n.get().saturating_sub(1).clamp(1, 6))
+            .map_or(2, |n| n.get().saturating_sub(1).clamp(1, most))
             .min(total.max(1));
         for _ in 0..threads {
             let (queue, done, cancelled, tx, working) =
@@ -108,20 +179,21 @@ fn work(
         }
     };
     while !cancelled.load(Ordering::Relaxed) {
+        wait_for_decks(cancelled);
         let Some(job) = queue.lock().ok().and_then(|mut q| q.next()) else { break };
         let id = job.id;
         set(id, true);
         let result = match rofloxbox_audio::decode_file(&job.path) {
             Ok(audio) => {
+                wait_for_decks(cancelled);
                 let samples = audio.to_f32();
-                let (grid, key) = if job.detect {
-                    (
-                        beat_grid(&samples, audio.sample_rate, DEFAULT_RANGE),
-                        detect_key(&samples, audio.sample_rate),
-                    )
-                } else {
-                    (None, None)
-                };
+                let parts = job.parts;
+                let grid = parts
+                    .grid
+                    .then(|| beat_grid(&samples, audio.sample_rate, DEFAULT_RANGE))
+                    .flatten();
+                let key = parts.key.then(|| detect_key(&samples, audio.sample_rate)).flatten();
+                wait_for_decks(cancelled);
                 // The sections on the grid the track ends up with.
                 let beats = match grid {
                     Some(g) if overwrite || job.beats.is_empty() => crate::deck::straight_beats(
@@ -132,10 +204,10 @@ fn work(
                     ),
                     _ => job.beats,
                 };
-                let sections = (!beats.is_empty())
+                let sections = (parts.sections && !beats.is_empty())
                     .then(|| crate::sections::analyse(&audio, &beats).0)
                     .filter(|s| !s.is_empty());
-                Analysed { id, overwrite, grid, key, sections, failed: false, detect: job.detect }
+                Analysed { id, overwrite, grid, key, sections, failed: false, parts }
             }
             Err(_) => Analysed {
                 id,
@@ -144,7 +216,7 @@ fn work(
                 key: None,
                 sections: None,
                 failed: true,
-                detect: job.detect,
+                parts: job.parts,
             },
         };
         set(id, false);
@@ -161,6 +233,10 @@ mod tests {
 
     /// A 16-bit stereo WAV of 40 s: kicks at 128 BPM from 0.2 s over an
     /// A minor chord.
+    pub(super) fn write_track_for(path: &std::path::Path) {
+        write_track(path);
+    }
+
     fn write_track(path: &std::path::Path) {
         let rate = 44_100u32;
         let frames = rate as usize * 40;
@@ -207,7 +283,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("track.wav");
         write_track(&file);
-        let job = |id, path| Job { id, path, beats: Vec::new(), detect: true };
+        let job = |id, path| Job { id, path, beats: Vec::new(), parts: Parts::ALL };
         let analysis = Analysis::start(vec![job(7, file), job(8, dir.join("missing.wav"))], true);
         let mut results: Vec<Analysed> = (0..2)
             .map(|_| analysis.results.recv_timeout(std::time::Duration::from_secs(60)).unwrap())
@@ -221,6 +297,7 @@ mod tests {
         assert_eq!(grid.bpm, 128.0);
         assert!((grid.first_beat - 0.2).abs() < 0.015, "{grid:?}");
         assert_eq!(found.key.map(Key::camelot).as_deref(), Some("8A"));
+        assert!(found.sections.is_some());
         assert!(results[1].failed);
         // A track counts as done just after its result is sent.
         let waited = std::time::Instant::now();
@@ -228,5 +305,30 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(analysis.is_finished());
+    }
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use super::*;
+
+    #[test]
+    fn one_part_is_looked_for_alone() {
+        let dir = std::env::temp_dir().join(format!("rofloxbox-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("track.wav");
+        tests::write_track_for(&file);
+        let beats = crate::deck::straight_beats(0.2, 1, 128.0, 40.0);
+        let job = |id, parts| Job { id, path: file.clone(), beats: beats.clone(), parts };
+        let analysis = Analysis::start(vec![job(1, Parts::KEY), job(2, Parts::SECTIONS)], true);
+        let mut results: Vec<Analysed> = (0..2)
+            .map(|_| analysis.results.recv_timeout(std::time::Duration::from_secs(60)).unwrap())
+            .collect();
+        results.sort_by_key(|r| r.id);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (key, sections) = (&results[0], &results[1]);
+        assert!(key.key.is_some() && key.grid.is_none() && key.sections.is_none());
+        assert!(sections.key.is_none() && sections.grid.is_none() && sections.sections.is_some());
+        assert!(analysis.detect, "asked for: shown, not the quiet pass");
     }
 }

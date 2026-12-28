@@ -45,11 +45,13 @@ use anyhow::{Context, Result, anyhow, bail};
 
 mod demucs;
 pub mod download;
+mod gpu;
 #[cfg(target_os = "macos")]
 mod mps;
 pub mod native;
 
 pub use demucs::{gpu_built_in, set_gpu};
+pub use native::set_limits;
 use serde::Deserialize;
 
 /// On Windows, runs a command-line tool without opening a console window
@@ -598,6 +600,13 @@ const PIECE_BLOCKS: usize = 10;
 const CONTEXT_SECS: f64 = 2.0;
 /// Pieces meet in a cross-fade this long.
 const JOIN_SECS: f64 = 0.25;
+/// Blocks ready ahead of every playhead (30 s) from which live separating
+/// goes easy: it rests between pieces, leaving the GPU (or processor)
+/// mostly free. Closer than that, or after a jump, it runs flat out.
+const EASY_LEAD_BLOCKS: usize = 15;
+/// Going easy, a piece is followed by a rest this many times as long: at
+/// most a quarter of the time separating.
+const EASY_REST: u32 = 3;
 
 /// Separates decks' tracks for live stems, a piece at a time, on a thread
 /// of its own: always the piece nearest to a deck's playhead that is still
@@ -609,6 +618,9 @@ const JOIN_SECS: f64 = 0.25;
 pub struct LiveSeparator {
     jobs: Sender<LiveMessage>,
     pub events: Receiver<Event>,
+    /// A deck is loading a track: no pieces are separated meanwhile, so
+    /// loading takes as long as without stems.
+    loading: Arc<AtomicBool>,
 }
 
 enum LiveMessage {
@@ -623,11 +635,17 @@ impl Default for LiveSeparator {
     fn default() -> Self {
         let (jobs, queue) = channel::<LiveMessage>();
         let (events_tx, events) = channel();
+        let loading = Arc::new(AtomicBool::new(false));
+        let paused = loading.clone();
         std::thread::Builder::new()
             .name("live stems".into())
-            .spawn(move || live_loop(&queue, &events_tx, &cache_dir()))
+            .spawn(move || {
+                // Its separating keeps to the share for decks' stems.
+                native::set_live();
+                live_loop(&queue, &events_tx, &cache_dir(), &paused)
+            })
             .expect("starting the live stems thread");
-        Self { jobs, events }
+        Self { jobs, events, loading }
     }
 }
 
@@ -645,6 +663,12 @@ impl LiveSeparator {
     /// Closes the model's helper (stems turned off).
     pub fn rest(&self) {
         let _ = self.jobs.send(LiveMessage::Rest);
+    }
+
+    /// Whether a deck is loading a track: separating waits meanwhile (a
+    /// piece already running finishes first).
+    pub fn set_loading(&self, loading: bool) {
+        self.loading.store(loading, Ordering::Relaxed);
     }
 }
 
@@ -1015,7 +1039,12 @@ fn live_part(stem: &str) -> Option<usize> {
     }
 }
 
-fn live_loop(queue: &Receiver<LiveMessage>, events: &Sender<Event>, cache: &Path) {
+fn live_loop(
+    queue: &Receiver<LiveMessage>,
+    events: &Sender<Event>,
+    cache: &Path,
+    loading: &AtomicBool,
+) {
     let running = Mutex::new(None);
     let mut active: Vec<Live> = Vec::new();
     let mut helper: Option<Helper> = None;
@@ -1024,6 +1053,8 @@ fn live_loop(queue: &Receiver<LiveMessage>, events: &Sender<Event>, cache: &Path
     let mut engine: Option<Arc<native::Engine>> = None;
     // Models whose helper would not start: they run as commands.
     let mut no_helper: Vec<StemModel> = Vec::new();
+    // Going easy: no piece before then unless one is needed soon.
+    let mut rest_until: Option<std::time::Instant> = None;
     let mut ensure_helper = |model: &StemModel,
                              helper: &mut Option<Helper>,
                              engine: &mut Option<Arc<native::Engine>>| {
@@ -1055,10 +1086,19 @@ fn live_loop(queue: &Receiver<LiveMessage>, events: &Sender<Event>, cache: &Path
     loop {
         // Wait for work when idle; take whatever else came meanwhile.
         let mut messages: Vec<LiveMessage> = Vec::new();
+        let paused = loading.load(Ordering::Relaxed);
+        let resting = rest_until.is_some_and(|until| until > std::time::Instant::now());
         if active.is_empty() {
             match queue.recv() {
                 Ok(message) => messages.push(message),
                 Err(_) => return,
+            }
+        } else if paused || resting {
+            // A deck is loading, or going easy: look again shortly.
+            match queue.recv_timeout(Duration::from_millis(50)) {
+                Ok(message) => messages.push(message),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
             }
         }
         messages.extend(queue.try_iter());
@@ -1076,6 +1116,9 @@ fn live_loop(queue: &Receiver<LiveMessage>, events: &Sender<Event>, cache: &Path
             live.drop_cancelled();
         }
         active.retain(|live| !live.cancelled());
+        if loading.load(Ordering::Relaxed) {
+            continue;
+        }
         let next = active
             .iter()
             .enumerate()
@@ -1083,10 +1126,17 @@ fn live_loop(queue: &Receiver<LiveMessage>, events: &Sender<Event>, cache: &Path
                 live.next_piece().map(|(urgency, first, end)| (urgency, i, first, end))
             })
             .min();
-        let Some((_, i, first, end)) = next else { continue };
+        let Some((urgency, i, first, end)) = next else { continue };
+        let easy = urgency >= EASY_LEAD_BLOCKS;
+        if easy && rest_until.is_some_and(|until| until > std::time::Instant::now()) {
+            continue;
+        }
         ensure_helper(&active[i].job.model, &mut helper, &mut engine);
         let live = &mut active[i];
-        if let Err(err) = live.separate((first, end), &mut helper, &running) {
+        let started = std::time::Instant::now();
+        let result = live.separate((first, end), &mut helper, &running);
+        rest_until = easy.then(|| std::time::Instant::now() + started.elapsed() * EASY_REST);
+        if let Err(err) = result {
             for &(deck, _) in &live.decks {
                 let _ = events.send(Event::Failed {
                     title: live.job.title.clone(),
@@ -1299,7 +1349,16 @@ fn run_built_in(
     let left: Vec<f32> = samples.iter().step_by(2).copied().collect();
     let right: Vec<f32> = samples.iter().skip(1).step_by(2).copied().collect();
     drop(samples);
+    let started = std::time::Instant::now();
     let stems = engine.separate(&left, &right, &|done| progress(Some((done * 100.0) as u32)), &native::stopped)?;
+    // For comparing machines: how long a track took, and where.
+    crate::deck::note(format!(
+        "Stems: {} separated {:.0} s of audio in {:.1} s on {}",
+        model.name,
+        left.len() as f64 / f64::from(rate),
+        started.elapsed().as_secs_f64(),
+        engine.device_name()
+    ));
     std::fs::create_dir_all(output).with_context(|| format!("creating {}", output.display()))?;
     for (name, [l, r]) in engine.sources().iter().zip(stems) {
         let interleaved: Vec<f32> = l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]).collect();
@@ -1746,7 +1805,7 @@ mkdir -p "$2/sub" && cp "$1" "$2/sub/Song_(Drums)_fake.wav"
         let (events_tx, events) = channel();
         let cache = root.join("cache");
         let thread_cache = cache.clone();
-        let worker = std::thread::spawn(move || live_loop(&queue, &events_tx, &thread_cache));
+        let worker = std::thread::spawn(move || live_loop(&queue, &events_tx, &thread_cache, &AtomicBool::new(false)));
         jobs.send(LiveMessage::Job(LiveJob {
             deck: 1,
             title: "Song".into(),
@@ -1956,7 +2015,7 @@ mkdir -p "$2/sub" && cp "$1" "$2/sub/Song_(Drums)_fake.wav"
         let (jobs, queue) = channel();
         let (events_tx, events) = channel();
         let cache = root.join("live");
-        let worker = std::thread::spawn(move || live_loop(&queue, &events_tx, &cache));
+        let worker = std::thread::spawn(move || live_loop(&queue, &events_tx, &cache, &AtomicBool::new(false)));
         // As the app does when it starts: the model loads ahead of the track.
         jobs.send(LiveMessage::Warm(model.clone())).unwrap();
         std::thread::sleep(Duration::from_secs(15));

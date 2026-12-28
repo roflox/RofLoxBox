@@ -7,6 +7,7 @@
 //! analysis). Drops within one library don't come here: they only change
 //! a playlist.
 
+use crate::lang::{fill, tr};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -53,7 +54,7 @@ impl RofLoxBoxApp {
     /// Starts moving `drag`'s tracks onto `target`.
     pub(super) fn transfer(&mut self, drag: &TrackDrag, target: Target) {
         if self.tree.transfer.is_some() {
-            self.status = Some("Tracks are being moved already; try again once that's done.".into());
+            self.status = Some(tr("Tracks are being moved already; try again once that's done.").into());
             return;
         }
         let fetch = match drag {
@@ -82,14 +83,14 @@ impl RofLoxBoxApp {
                 }))
             }
         };
-        self.status = Some(format!("Getting {} track(s)…", drag_len(drag)));
+        self.status = Some(fill(tr("Getting {} track(s)…"), &[&drag_len(drag)]));
         self.tree.transfer = Some(Transfer { target, stage: Stage::Fetching(fetch) });
     }
 
     /// Adds tracks the source handed over to the target.
     fn deliver(&mut self, tracks: Vec<XmlTrack>, target: Target) {
         if tracks.is_empty() {
-            self.status = Some("None of those tracks could be found".into());
+            self.status = Some(tr("None of those tracks could be found").into());
             return;
         }
         match target {
@@ -98,7 +99,7 @@ impl RofLoxBoxApp {
                 self.add_many(&ids, playlist);
                 if summary.added > 0 {
                     let added = self.status.take().unwrap_or_default();
-                    self.status = Some(format!("{added}; {} new in the collection", summary.added));
+                    self.status = Some(fill(tr("{}; {} new in the collection"), &[&added, &summary.added]));
                 }
             }
             Target::Usb(root, playlist) => {
@@ -107,7 +108,7 @@ impl RofLoxBoxApp {
                     .playlists
                     .iter()
                     .find(|r| r.id == playlist)
-                    .map_or_else(|| "the playlist".to_owned(), |r| r.name.clone());
+                    .map_or_else(|| tr("the playlist").to_owned(), |r| r.name.clone());
                 let request = ExportRequest {
                     root: root.clone(),
                     playlist: name.clone(),
@@ -117,7 +118,7 @@ impl RofLoxBoxApp {
                     analysis: self.config.prefs.analysis,
                     own_phrases: !self.config.prefs.file_sections,
                 };
-                self.status = Some(format!("Copying {} track(s) to {name}…", tracks.len()));
+                self.status = Some(fill(tr("Copying {} track(s) to {}…"), &[&tracks.len(), &name]));
                 self.tree.transfer = Some(Transfer {
                     target: Target::Usb(root, playlist),
                     stage: Stage::Adding(UsbExport::start(request)),
@@ -150,13 +151,13 @@ impl RofLoxBoxApp {
                             self.libraries.retain(|l| l.root != root);
                             self.open_usb(root, false);
                             let missing = if done.missing > 0 {
-                                format!(", {} missing on this computer", done.missing)
+                                crate::lang::fill(tr(", {} missing on this computer"), &[&done.missing])
                             } else {
                                 String::new()
                             };
-                            self.status = Some(format!("Added to the stick: {} track(s) copied{missing}", done.added));
+                            self.status = Some(fill(tr("Added to the stick: {} track(s) copied{}"), &[&done.added, &missing]));
                         }
-                        Err(err) => self.status = Some(format!("Copying to the stick stopped: {err:#}")),
+                        Err(err) => self.status = Some(fill(tr("Copying to the stick stopped: {}"), &[&format!("{:#}", err)])),
                     }
                     return;
                 }
@@ -170,7 +171,7 @@ impl RofLoxBoxApp {
         let Some(transfer) = self.tree.transfer.take() else { return };
         match fetched {
             Ok(tracks) => self.deliver(tracks, transfer.target),
-            Err(err) => self.status = Some(format!("Getting the tracks stopped: {err:#}")),
+            Err(err) => self.status = Some(fill(tr("Getting the tracks stopped: {}"), &[&format!("{:#}", err)])),
         }
     }
 

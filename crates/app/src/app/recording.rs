@@ -1,5 +1,6 @@
 //! Recording the master output: the REC button and where files go.
 
+use crate::lang::{fill, tr};
 use crate::tour::Tag as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -79,18 +80,18 @@ impl RofLoxBoxApp {
     pub(super) fn toggle_recording(&mut self) {
         let dir = self.recordings_dir();
         let Some(engine) = self.engine.as_mut() else {
-            self.status = Some("No audio output to record".into());
+            self.status = Some(tr("No audio output to record").into());
             return;
         };
         match self.recording.take() {
             Some(recording) => match engine.stop_recording(recording) {
                 Ok(path) => {
-                    self.status = Some(format!("Recording saved: {}", path.display()));
+                    self.status = Some(fill(tr("Recording saved: {}"), &[&path.display()]));
                     // Now it gets its name (or keeps the date and time).
                     let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                     self.naming = Some((path, name));
                 }
-                Err(err) => self.status = Some(format!("Recording failed: {err:#}")),
+                Err(err) => self.status = Some(fill(tr("Recording failed: {}"), &[&format!("{:#}", err)])),
             },
             None => {
                 // A folder each: the WAV, its session and the stems used;
@@ -104,12 +105,12 @@ impl RofLoxBoxApp {
                 let path = dir.join(&name).join(format!("{name}.wav"));
                 match engine.start_recording(&path) {
                     Ok(recording) => {
-                        self.status = Some(format!("Recording to {}", path.display()));
+                        self.status = Some(fill(tr("Recording to {}"), &[&path.display()]));
                         self.recording = Some(recording);
                         // The session starts with how sync stands.
                         (self.sync_sent, self.offsets_sent) = (None, [None; DECKS]);
                     }
-                    Err(err) => self.status = Some(format!("Could not start recording: {err:#}")),
+                    Err(err) => self.status = Some(fill(tr("Could not start recording: {}"), &[&format!("{:#}", err)])),
                 }
             }
         }
@@ -120,7 +121,7 @@ impl RofLoxBoxApp {
     fn naming_dialog(&mut self, ctx: &egui::Context) {
         let Some((_, name)) = self.naming.as_mut() else { return };
         let (mut save, mut keep) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
-        egui::Window::new("Name this recording")
+        egui::Window::new(tr("Name this recording"))
             .id(egui::Id::new("name recording"))
             .collapsible(false)
             .resizable(false)
@@ -132,11 +133,11 @@ impl RofLoxBoxApp {
                 }
                 save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.label(
-                    RichText::new("Its folder, WAV and session take the name.").small().weak(),
+                    RichText::new(tr("Its folder, WAV and session take the name.")).small().weak(),
                 );
                 ui.horizontal(|ui| {
-                    save |= ui.button(RichText::new("Save").strong()).clicked();
-                    keep |= ui.button("Keep the date and time").clicked();
+                    save |= ui.button(RichText::new(tr("Save")).strong()).clicked();
+                    keep |= ui.button(tr("Keep the date and time")).clicked();
                 });
             });
         if keep {
@@ -204,8 +205,8 @@ impl RofLoxBoxApp {
         ui.painter().circle_filled(dot, 4.5, color);
         let dropped = recording.map_or(0, |r| r.dropped_frames());
         if dropped > 0 {
-            ui.label(RichText::new(format!("{dropped} frames lost")).small().color(WARN))
-                .on_hover_text("Disk too slow; try another drive");
+            ui.label(RichText::new(fill(tr("{} frames lost"), &[&dropped])).small().color(WARN))
+                .on_hover_text(tr("Disk too slow; try another drive"));
         }
         response = response.on_hover_text(match recording {
             Some(r) => format!("Recording to {}", r.path().display()),
@@ -217,17 +218,17 @@ impl RofLoxBoxApp {
         }
         let marker = ui
             .add_enabled(self.recording.is_some(), egui::Button::new("🚩"))
-            .on_hover_text("Add marker (⇧↩)")
-            .on_disabled_hover_text("Add marker (while recording)")
+            .on_hover_text(tr("Add marker (⇧↩)"))
+            .on_disabled_hover_text(tr("Add marker (while recording)"))
             .tour(crate::tour::Target::Marker);
         if marker.clicked() {
             self.add_marker();
         }
         // The recording going on, else the last one, in the file manager.
-        let what = if self.recording.is_some() { "this recording" } else { "the last recording" };
+        let what = if self.recording.is_some() { tr("this recording") } else { tr("the last recording") };
         let folder = ui
             .button(super::collection_view::reveal_label())
-            .on_hover_text(format!("Show {what}"));
+            .on_hover_text(fill(tr("Show {}"), &[&what]));
         if folder.clicked() {
             let dir = self.recordings_dir();
             let shown = match self.recording.as_ref() {
@@ -236,7 +237,7 @@ impl RofLoxBoxApp {
             };
             match shown {
                 Some(path) => super::collection_view::reveal(&path),
-                None => self.status = Some(format!("Nothing recorded yet in {}", dir.display())),
+                None => self.status = Some(fill(tr("Nothing recorded yet in {}"), &[&dir.display()])),
             }
         }
         self.naming_dialog(ui.ctx());
@@ -249,36 +250,36 @@ impl RofLoxBoxApp {
     pub(super) fn recording_prefs(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Recording").strong().size(15.0));
-            crate::widgets::help(ui, "Each recording: a WAV, a .session to edit in EDIT, and the stems used.");
+            ui.label(RichText::new(tr("Recording")).strong().size(15.0));
+            crate::widgets::help(ui, tr("Each recording: a WAV, a .session to edit in EDIT, and the stems used."));
         });
         ui.horizontal(|ui| {
-            ui.label("Folder");
+            ui.label(tr("Folder"));
             ui.label(RichText::new(self.recordings_dir().display().to_string()).monospace());
         });
         ui.horizontal(|ui| {
-            if ui.button("Change…").clicked()
+            if ui.button(tr("Change…")).clicked()
                 && let Some(dir) =
                     rfd::FileDialog::new().set_title("Folder for recordings").pick_folder()
             {
                 self.config.recordings_dir = Some(dir);
                 self.config.save();
             }
-            if ui.button("Open folder").clicked() {
+            if ui.button(tr("Open folder")).clicked() {
                 let dir = self.recordings_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 crate::app::collection_view::open_folder(&dir);
             }
-            if self.config.recordings_dir.is_some() && ui.button("Default").clicked() {
+            if self.config.recordings_dir.is_some() && ui.button(tr("Default")).clicked() {
                 self.config.recordings_dir = None;
                 self.config.save();
             }
         });
         ui.horizontal(|ui| {
             let button = ui
-                .add_enabled(self.replay.is_none(), egui::Button::new("Replay a session…"))
+                .add_enabled(self.replay.is_none(), egui::Button::new(tr("Replay a session…")))
                 .on_hover_text(
-                    "Re-renders a session and compares it",
+                    tr("Re-renders a session and compares it"),
                 );
             if button.clicked()
                 && let Some(path) = rfd::FileDialog::new()

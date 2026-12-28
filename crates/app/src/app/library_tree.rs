@@ -1,6 +1,7 @@
 //! The library sidebar: one tree with the collection and every opened
 //! rekordbox export (USB sticks are found and dropped as they come and go).
 
+use crate::lang::{fill, tr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -163,10 +164,10 @@ impl RofLoxBoxApp {
             self.tree.ejecting = None;
             match result {
                 Ok(()) => {
-                    self.status = Some(format!("{} ejected: safe to remove", volume_name(&root)));
+                    self.status = Some(fill(tr("{} ejected: safe to remove"), &[&volume_name(&root)]));
                     self.close_usb(&root);
                 }
-                Err(err) => self.library_error = Some(format!("Could not eject: {err:#}")),
+                Err(err) => self.library_error = Some(crate::lang::fill(tr("Could not eject: {}"), &[&format!("{:#}", err)])),
             }
         }
         if self.tree.checked.elapsed() < USB_CHECK_EVERY {
@@ -202,7 +203,7 @@ impl RofLoxBoxApp {
     /// `playlist`) to the collection, in the background.
     fn start_import(&mut self, root: &Path, playlist: Option<usize>) {
         if self.tree.importing.is_some() {
-            self.status = Some("An import is running already.".into());
+            self.status = Some(tr("An import is running already.").into());
             return;
         }
         let Some(library) = self.libraries.iter().find(|l| l.root == root) else { return };
@@ -236,7 +237,7 @@ impl RofLoxBoxApp {
     /// new export), in the background.
     pub(super) fn start_export(&mut self, playlist: u32, root: PathBuf) {
         if self.tree.exporting.is_some() {
-            self.status = Some("An export is running already.".into());
+            self.status = Some(tr("An export is running already.").into());
             return;
         }
         let Some(node) = self.collection.node(playlist) else { return };
@@ -252,7 +253,7 @@ impl RofLoxBoxApp {
             own_phrases: !self.config.prefs.file_sections,
         };
         let name = node.name.clone();
-        self.status = Some(format!("Exporting {name} to {}…", volume_name(&root)));
+        self.status = Some(fill(tr("Exporting {} to {}…"), &[&name, &volume_name(&root)]));
         self.tree.exporting =
             Some(Exporting { root, playlist: name, job: UsbExport::start(request) });
     }
@@ -270,7 +271,7 @@ impl RofLoxBoxApp {
         let unused: Vec<&rofloxbox_formats::pdb::LibraryTrack> =
             library.library.tracks.iter().filter(|t| !used.contains(&t.track.id)).collect();
         if unused.is_empty() {
-            self.status = Some(format!("Every track on {} is in a playlist.", library.name()));
+            self.status = Some(fill(tr("Every track on {} is in a playlist."), &[&library.name()]));
             return;
         }
         let bytes = unused.iter().map(|t| u64::from(t.track.file_size)).sum();
@@ -283,24 +284,20 @@ impl RofLoxBoxApp {
         let Some(cleanup) = &self.tree.cleanup else { return };
         let name = volume_name(&cleanup.root);
         let (mut confirm, mut cancel) = (false, false);
-        egui::Window::new(format!("Remove unused tracks from {name}?"))
+        egui::Window::new(fill(tr("Remove unused tracks from {}?"), &[&name]))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!(
-                    "{} track(s) ({:.1} GB) are not in any playlist on this stick.",
-                    cleanup.ids.len(),
-                    cleanup.bytes as f64 / 1e9
-                ));
+                ui.label(fill(tr("{} track(s) ({} GB) are not in any playlist on this stick."), &[&cleanup.ids.len(), &format!("{:.1}", cleanup.bytes as f64 / 1e9)]));
                 ui.label(
-                    "Their music and analysis files are deleted from the stick. This cannot be undone; the stick's database is backed up first.",
+                    tr("Their music and analysis files are deleted from the stick. This cannot be undone; the stick's database is backed up first."),
                 );
                 ui.horizontal(|ui| {
-                    let delete = egui::Button::new(RichText::new("Delete").color(egui::Color32::WHITE))
+                    let delete = egui::Button::new(RichText::new(tr("Delete")).color(egui::Color32::WHITE))
                         .fill(egui::Color32::from_rgb(170, 40, 40));
                     confirm = ui.add(delete).clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui.button(tr("Cancel")).clicked();
                 });
             });
         if cancel {
@@ -312,7 +309,7 @@ impl RofLoxBoxApp {
             std::thread::spawn(move || {
                 let _ = tx.send(remove_unused(&root, &cleanup.ids));
             });
-            self.status = Some(format!("Removing unused tracks from {name}…"));
+            self.status = Some(fill(tr("Removing unused tracks from {}…"), &[&name]));
             self.tree.cleaning = Some(Cleaning { root: cleanup.root, done });
         }
     }
@@ -335,12 +332,8 @@ impl RofLoxBoxApp {
             library.open = open;
         }
         self.status = Some(match result {
-            Ok((tracks, bytes)) => format!(
-                "Removed {tracks} unused track(s) from {}, {:.1} GB freed.",
-                volume_name(&root),
-                bytes as f64 / 1e9
-            ),
-            Err(err) => format!("Removing unused tracks: {err:#}"),
+            Ok((tracks, bytes)) => crate::lang::fill(tr("Removed {} unused track(s) from {}, {} GB freed."), &[&tracks, &volume_name(&root), &format!("{:.1}", bytes as f64 / 1e9)]),
+            Err(err) => crate::lang::fill(tr("Removing unused tracks: {}"), &[&format!("{:#}", err)]),
         });
     }
 
@@ -359,22 +352,16 @@ impl RofLoxBoxApp {
                 self.open_usb(root.clone(), false);
                 let one_library =
                     self.libraries.iter().any(|l| l.root == root && l.has_one_library());
-                let mut text = format!(
-                    "Exported {} to {}: {} track(s) copied{}.",
-                    exporting.playlist,
-                    volume_name(&root),
-                    done.added,
-                    if done.replaced { ", playlist replaced" } else { "" },
-                );
+                let mut text = crate::lang::fill(tr("Exported {} to {}: {} track(s) copied{}."), &[&exporting.playlist, &volume_name(&root), &done.added, &(if done.replaced { tr(", playlist replaced") } else { "" })]);
                 if done.missing > 0 {
-                    text += &format!(" {} track(s) were missing on this computer.", done.missing);
+                    text += &crate::lang::fill(tr(" {} track(s) were missing on this computer."), &[&done.missing]);
                 }
                 if one_library {
-                    text += " Its OneLibrary still has the old playlists: in rekordbox, right-click the stick and choose Convert to OneLibrary.";
+                    text += tr(" Its OneLibrary still has the old playlists: in rekordbox, right-click the stick and choose Convert to OneLibrary.");
                 }
                 self.status = Some(text);
             }
-            Err(err) => self.status = Some(format!("Export stopped: {err:#}")),
+            Err(err) => self.status = Some(fill(tr("Export stopped: {}"), &[&format!("{:#}", err)])),
         }
     }
 
@@ -394,21 +381,14 @@ impl RofLoxBoxApp {
                     importing.replace,
                 );
                 let missing = if imported.missing > 0 {
-                    format!(" {} track(s) were not on the stick.", imported.missing)
+                    crate::lang::fill(tr(" {} track(s) were not on the stick."), &[&imported.missing])
                 } else {
                     String::new()
                 };
-                self.status = Some(format!(
-                    "Imported {} new and {} known track(s) and {} playlist(s) into the collection folder {}; the music is in {}.{missing}",
-                    summary.added,
-                    summary.updated,
-                    summary.playlists,
-                    importing.folder,
-                    default_destination().display(),
-                ));
+                self.status = Some(fill(tr("Imported {} new and {} known track(s) and {} playlist(s) into the collection folder {}; the music is in {}.{}"), &[&summary.added, &summary.updated, &summary.playlists, &importing.folder, &default_destination().display(), &missing]));
                 self.tree.collection_open = true;
             }
-            Err(err) => self.status = Some(format!("Import stopped: {err:#}")),
+            Err(err) => self.status = Some(fill(tr("Import stopped: {}"), &[&format!("{:#}", err)])),
         }
     }
 
@@ -427,7 +407,7 @@ impl RofLoxBoxApp {
             .collect();
         let result = rofloxbox_formats::pdb::edit_playlists(&pdb, |t| match edit {
             UsbEdit::Create { parent, folder } => {
-                let name = if folder { "New folder" } else { "New playlist" };
+                let name = if folder { tr("New folder") } else { tr("New playlist") };
                 Some((t.create(name, folder, parent), name))
             }
             UsbEdit::Rename(id, name) => {
@@ -450,7 +430,7 @@ impl RofLoxBoxApp {
         let created = match result {
             Ok(created) => created,
             Err(err) => {
-                self.library_error = Some(format!("Changing the stick's playlists: {err:#}"));
+                self.library_error = Some(crate::lang::fill(tr("Changing the stick's playlists: {}"), &[&format!("{:#}", err)]));
                 return;
             }
         };
@@ -474,8 +454,8 @@ impl RofLoxBoxApp {
         }
         if one_library {
             self.status = Some(
-                "Changed the stick's device library. Its OneLibrary still has the old playlists: \
-                 in rekordbox, right-click the stick and choose Convert to OneLibrary."
+                tr("Changed the stick's device library. Its OneLibrary still has the old playlists: \
+                 in rekordbox, right-click the stick and choose Convert to OneLibrary.")
                     .into(),
             );
         }
@@ -485,11 +465,11 @@ impl RofLoxBoxApp {
         if self.tree.importing.as_ref().is_some_and(|i| i.root == root)
             || self.tree.exporting.as_ref().is_some_and(|e| e.root == root)
         {
-            self.status = Some("Wait for the import or export to finish, then eject.".into());
+            self.status = Some(tr("Wait for the import or export to finish, then eject.").into());
             return;
         }
-        if self.decks.iter().any(|d| d.loading_title().is_some()) {
-            self.status = Some("Wait for the track to finish loading, then eject.".into());
+        if self.decks.iter().any(|d| d.is_settling()) {
+            self.status = Some(tr("Wait for the track to finish loading, then eject.").into());
             return;
         }
         let (tx, done) = mpsc::channel();
@@ -497,7 +477,7 @@ impl RofLoxBoxApp {
         std::thread::spawn(move || {
             let _ = tx.send(eject(&path));
         });
-        self.status = Some(format!("Ejecting {}…", volume_name(&root)));
+        self.status = Some(fill(tr("Ejecting {}…"), &[&volume_name(&root)]));
         self.tree.ejecting = Some(Ejecting { root, done });
     }
 
@@ -563,9 +543,9 @@ impl RofLoxBoxApp {
         // The library in a window of its own, or back in the main one.
         let detached = self.config.library_detached;
         let (label, hover) = if detached {
-            ("Back to the main window", "Put the library back under the decks")
+            (tr("Back to the main window"), tr("Put the library back under the decks"))
         } else {
-            ("Open in its own window", "The library in a window of its own (for another screen)")
+            (tr("Open in its own window"), tr("The library in a window of its own (for another screen)"))
         };
         if ui.small_button(label).on_hover_text(hover).clicked() {
             self.config.library_detached = !detached;
@@ -584,11 +564,11 @@ impl RofLoxBoxApp {
             self.explorer_section(ui);
             ui.add_space(6.0);
             if ui
-                .small_button("Open export folder…")
-                .on_hover_text("A folder with a PIONEER folder")
+                .small_button(tr("Open export folder…"))
+                .on_hover_text(tr("A folder with a PIONEER folder"))
                 .clicked()
                 && let Some(root) = rfd::FileDialog::new()
-                    .set_title("Choose the root of a rekordbox USB export")
+                    .set_title(tr("Choose the root of a rekordbox USB export"))
                     .pick_folder()
             {
                 self.open_usb(root, true);
@@ -601,16 +581,16 @@ impl RofLoxBoxApp {
             if disclosure(ui, self.tree.collection_open).clicked() {
                 self.tree.collection_open = !self.tree.collection_open;
             }
-            ui.label(RichText::new("COLLECTION").strong());
+            ui.label(RichText::new(tr("COLLECTION")).strong());
             ui.menu_button("…", |ui| self.collection_tools(ui))
                 .response
-                .on_hover_text("Add music, import, new playlist");
+                .on_hover_text(tr("Add music, import, new playlist"));
             // How the playlists show; their own order stays as arranged.
             let by_name = self.config.playlists_by_name;
             let (label, hint) = if by_name {
-                ("A–Z", "Playlists by name (folders first). Click: in their own order again")
+                ("A–Z", tr("Playlists by name (folders first). Click: in their own order again"))
             } else {
-                ("Own", "Playlists in their own order (drag them to rearrange). Click: by name")
+                (tr("Own"), tr("Playlists in their own order (drag them to rearrange). Click: by name"))
             };
             if ui.small_button(label).on_hover_text(hint).clicked() {
                 self.config.playlists_by_name = !by_name;
@@ -622,12 +602,12 @@ impl RofLoxBoxApp {
             return;
         }
         let selected = self.source == Source::Collection && self.collection_view.node.is_none();
-        let all = format!("All tracks ({})", self.collection.tracks.len());
+        let all = crate::lang::fill(tr("All tracks ({})"), &[&self.collection.tracks.len()]);
         let row = ui.horizontal(|ui| {
             ui.add_space(14.0);
             let response = ui
                 .selectable_label(selected, all)
-                .on_hover_text("Playlists and folders dropped here go to the top level");
+                .on_hover_text(tr("Playlists and folders dropped here go to the top level"));
             if selected && self.reveal_playlist {
                 response.scroll_to_me(Some(egui::Align::Center));
             }
@@ -659,28 +639,28 @@ impl RofLoxBoxApp {
             ui.label(RichText::new(format!("{kind}  {name}")).strong())
                 .on_hover_text(root.display().to_string());
             ui.menu_button("…", |ui| {
-                if ui.button("New playlist").clicked() {
+                if ui.button(tr("New playlist")).clicked() {
                     header_edit = Some(UsbEdit::Create { parent: None, folder: false });
                     ui.close();
                 }
-                if ui.button("New folder").clicked() {
+                if ui.button(tr("New folder")).clicked() {
                     header_edit = Some(UsbEdit::Create { parent: None, folder: true });
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Remove tracks not in any playlist…").clicked() {
+                if ui.button(tr("Remove tracks not in any playlist…")).clicked() {
                     cleanup = true;
                     ui.close();
                 }
             })
             .response
-            .on_hover_text("New playlist or folder on the stick");
+            .on_hover_text(tr("New playlist or folder on the stick"));
             let importing = self.tree.importing.as_ref().is_some_and(|i| i.root == root);
             if !importing
                 && ui
-                    .small_button("Import")
+                    .small_button(tr("Import"))
                     .on_hover_text(
-                        "Copy tracks, cues and playlists to this computer",
+                        tr("Copy tracks, cues and playlists to this computer"),
                     )
                     .clicked()
             {
@@ -690,13 +670,13 @@ impl RofLoxBoxApp {
                 ui.spinner();
             } else if removable {
                 if ui
-                    .small_button("Eject")
-                    .on_hover_text("Eject; loaded decks keep playing")
+                    .small_button(tr("Eject"))
+                    .on_hover_text(tr("Eject; loaded decks keep playing"))
                     .clicked()
                 {
                     action = Some(true);
                 }
-            } else if ui.small_button("×").on_hover_text("Close this export").clicked() {
+            } else if ui.small_button("×").on_hover_text(tr("Close this export")).clicked() {
                 action = Some(false);
             }
         });
@@ -707,9 +687,9 @@ impl RofLoxBoxApp {
                 ui.spinner();
                 let done = exporting.job.done.load(std::sync::atomic::Ordering::Relaxed);
                 ui.label(
-                    RichText::new(format!("Exporting {done}/{}", exporting.job.total)).small(),
+                    RichText::new(fill(tr("Exporting {}/{}"), &[&done, &exporting.job.total])).small(),
                 );
-                cancel = ui.small_button("Cancel").clicked();
+                cancel = ui.small_button(tr("Cancel")).clicked();
             });
             if cancel {
                 exporting.job.cancel();
@@ -722,9 +702,9 @@ impl RofLoxBoxApp {
                 ui.spinner();
                 let done = importing.job.done.load(std::sync::atomic::Ordering::Relaxed);
                 ui.label(
-                    RichText::new(format!("Importing {done}/{}", importing.job.total)).small(),
+                    RichText::new(fill(tr("Importing {}/{}"), &[&done, &importing.job.total])).small(),
                 );
-                cancel = ui.small_button("Cancel").clicked();
+                cancel = ui.small_button(tr("Cancel")).clicked();
             });
             if cancel {
                 importing.job.cancel();
@@ -764,7 +744,7 @@ impl RofLoxBoxApp {
             let selected = shown && current.is_none();
             let response = ui.selectable_label(
                 selected,
-                format!("All tracks ({})", library.library.tracks.len()),
+                fill(tr("All tracks ({})"), &[&library.library.tracks.len()]),
             );
             if selected && self.reveal_playlist {
                 response.scroll_to_me(Some(egui::Align::Center));
@@ -818,29 +798,29 @@ impl RofLoxBoxApp {
                     .add(egui::Button::selectable(selected, label).truncate())
                     .on_hover_text(&row.name);
                 response.context_menu(|ui| {
-                    let what = if folder { "folder" } else { "playlist" };
+                    let what = if folder { tr("folder") } else { tr("playlist") };
                     if folder {
-                        if ui.button("New playlist here").clicked() {
+                        if ui.button(tr("New playlist here")).clicked() {
                             edit = Some(UsbEdit::Create { parent: Some(row.id), folder: false });
                             ui.close();
                         }
-                        if ui.button("New folder here").clicked() {
+                        if ui.button(tr("New folder here")).clicked() {
                             edit = Some(UsbEdit::Create { parent: Some(row.id), folder: true });
                             ui.close();
                         }
                     }
-                    if ui.button("Rename").clicked() {
+                    if ui.button(tr("Rename")).clicked() {
                         self.tree.renaming = Some((root.to_path_buf(), row.id, row.name.clone()));
                         ui.close();
                     }
                     let delete =
-                        if folder { "Delete folder and its playlists" } else { "Delete playlist" };
+                        if folder { tr("Delete folder and its playlists") } else { tr("Delete playlist") };
                     if ui.button(delete).clicked() {
                         edit = Some(UsbEdit::Delete(row.id));
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button(format!("Import this {what} into the collection")).clicked() {
+                    if ui.button(fill(tr("Import this {} into the collection"), &[&what])).clicked() {
                         import_row = Some(i);
                         ui.close();
                     }

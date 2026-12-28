@@ -4,6 +4,7 @@
 //! keyboard; in 4-deck mode they follow the side's active deck. Preferences
 //! can move them; only the changes are saved, so defaults stay here.
 
+use crate::lang::{fill, tr};
 use std::collections::{BTreeMap, HashMap};
 
 use rofloxbox_audio::Command;
@@ -537,12 +538,12 @@ impl KeyboardMixer {
     pub(super) fn prefs_ui(&mut self, ui: &mut egui::Ui, prefs: &mut Preferences) -> bool {
         let mut changed = ui
             .horizontal(|ui| {
-                let changed = ui.checkbox(&mut prefs.keyboard_mixing, "Mix with the keyboard").changed();
-                crate::widgets::help(ui, "Click, then press a key. Esc cancels, Delete clears.");
+                let changed = ui.checkbox(&mut prefs.keyboard_mixing, tr("Mix with the keyboard")).changed();
+                crate::widgets::help(ui, tr("Click, then press a key. Esc cancels, Delete clears."));
                 changed
             })
             .inner;
-        let reset = egui::Button::new("Reset to rekordbox's Performance 1");
+        let reset = egui::Button::new(tr("Reset to rekordbox's Performance 1"));
         if ui.add_enabled(!prefs.key_bindings.is_empty(), reset).clicked() {
             prefs.key_bindings.clear();
             self.bindings = bindings();
@@ -557,9 +558,9 @@ impl KeyboardMixer {
                 .striped(true)
                 .spacing([24.0, 3.0])
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Function").strong());
-                    ui.label(RichText::new("Left deck").strong());
-                    ui.label(RichText::new("Right deck").strong());
+                    ui.label(RichText::new(tr("Function")).strong());
+                    ui.label(RichText::new(tr("Left deck")).strong());
+                    ui.label(RichText::new(tr("Right deck")).strong());
                     ui.end_row();
                     let mut section = "";
                     for (binding, right) in rows(&self.bindings) {
@@ -578,7 +579,7 @@ impl KeyboardMixer {
                     }
                 });
             ui.add_space(10.0);
-            ui.label(RichText::new("EDIT mode").strong());
+            ui.label(RichText::new(tr("EDIT mode")).strong());
             egui::Grid::new("edit keys").num_columns(2).striped(true).spacing([24.0, 3.0]).show(
                 ui,
                 |ui| {
@@ -679,7 +680,7 @@ impl RofLoxBoxApp {
                 Step::Assign(id, combo) => {
                     let changes = &mut self.config.prefs.key_bindings;
                     if let Some(taken) = assign(changes, &id, combo) {
-                        self.status = Some(format!("{taken} no longer has a key"));
+                        self.status = Some(fill(tr("{} no longer has a key"), &[&taken]));
                     }
                     self.keyboard.bindings = effective(changes);
                     self.keyboard.edit = effective_edit(changes);

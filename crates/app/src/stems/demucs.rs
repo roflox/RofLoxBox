@@ -123,10 +123,11 @@ pub fn gpu_wanted() -> bool {
         && std::env::var_os("ROFLOXBOX_STEMS_CPU").is_none()
 }
 
-/// Whether this build can run the networks on a GPU: a Mac's (Metal), or
-/// an NVIDIA one when built with the `cuda` feature.
+/// Whether this build can run the networks on a GPU: every build can, a
+/// Mac's through Metal, others through Vulkan or DirectX 12 (or CUDA in a
+/// `cuda` build); without one they run on the processor.
 pub fn gpu_built_in() -> bool {
-    cfg!(target_os = "macos") || cfg!(feature = "cuda")
+    true
 }
 
 /// The device candle runs the networks on: an NVIDIA GPU in a CUDA build
