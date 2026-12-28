@@ -50,6 +50,9 @@ pub struct TrackExtras {
     /// replaced it (until the next save moves rekordbox's entry).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekordbox_path: Option<PathBuf>,
+    /// Memory cues and loops beyond the ones rekordbox keeps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_memory: Vec<crate::Cue>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "serde passes a reference")]
@@ -94,6 +97,7 @@ impl TrackExtras {
                 })
             }),
             rekordbox_path: track.rekordbox_path.clone(),
+            more_memory: crate::collection::cues_beyond_rekordbox(&track.cues),
         }
     }
 
@@ -112,6 +116,7 @@ impl TrackExtras {
             })
         });
         track.rekordbox_path = self.rekordbox_path.clone();
+        crate::collection::add_memory(&mut track.cues, &self.more_memory);
     }
 }
 

@@ -331,8 +331,8 @@ pub fn deck_prefs(ui: &mut Ui, p: &mut Preferences, decks: usize) -> bool {
             ui,
             tr("Memory points"),
             tr("The most memory cues and loops a track may have; storing more is refused. rekordbox \
-             keeps 10 per track. More can lead to unexpected behaviour: rekordbox, its exports \
-             and CDJs or other players may drop the extra ones, or not show them all."),
+             and CDJs keep 10 per track. With more, they and USB exports get the first 10 of \
+             the track (and the active loop); the others are only in RofLoxBox."),
             |ui| {
                 ui.add(
                     egui::Slider::new(&mut p.memory_points_limit, 0..=100)

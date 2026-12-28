@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use eframe::egui::{self, Color32, Id, Rect, RichText};
 use serde::Deserialize;
 
+use crate::lang::tr;
 use crate::prefs_view::PrefsTab;
 
 /// The tours that ship with the app.
@@ -191,6 +192,28 @@ pub struct Action {
     pub label: String,
     #[serde(default)]
     pub open_prefs: Option<PrefsTab>,
+}
+
+impl Step {
+    fn paragraphs(&self) -> impl Iterator<Item = &str> {
+        self.text.split("\n\n").map(str::trim).filter(|p| !p.is_empty())
+    }
+}
+
+/// Every text of the built-in tours, as looked up in a language file.
+#[cfg(test)]
+pub fn texts() -> Vec<String> {
+    let mut texts = Vec::new();
+    for tour in BUILT_IN.iter().map(|(name, text)| parse(text).unwrap_or_else(|e| panic!("{name}: {e}"))) {
+        for step in &tour.steps {
+            texts.push(step.title.clone());
+            texts.extend(step.paragraphs().map(str::to_owned));
+            texts.extend(step.warn.iter().map(|w| w.trim().to_owned()));
+            texts.extend(step.action.iter().map(|a| a.label.clone()));
+        }
+        texts.push(tour.name);
+    }
+    texts
 }
 
 /// Parses one tour file.
@@ -426,33 +449,33 @@ fn spotlight(
         egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.5_f32, accent)).show(ui, |ui| {
             ui.set_width(width);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&step.title).strong().color(accent));
+                ui.label(RichText::new(tr(&step.title)).strong().color(accent));
                 if let Some(counter) = counter {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(counter).small().weak());
                     });
                 }
             });
-            for paragraph in step.text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
-                ui.label(paragraph);
+            for paragraph in step.paragraphs() {
+                ui.label(tr(paragraph));
             }
             for command in &step.commands {
                 crate::widgets::command(ui, command);
             }
             if let Some(line) = &step.warn {
-                ui.label(RichText::new(format!("⚠ {}", line.trim())).color(warn));
+                ui.label(RichText::new(format!("⚠ {}", tr(line.trim()))).color(warn));
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if let Some(action) = &step.action
-                    && ui.button(&action.label).clicked()
+                    && ui.button(tr(&action.label)).clicked()
                 {
                     done = Some(Choice::Action);
                 }
-                if ui.button(if last { "Got it" } else { "Next" }).clicked() {
+                if ui.button(if last { tr("Got it") } else { tr("Next") }).clicked() {
                     done = Some(Choice::Next);
                 }
-                if !last && ui.button("Skip tour").clicked() {
+                if !last && ui.button(tr("Skip tour")).clicked() {
                     done = Some(Choice::Skip);
                 }
             });

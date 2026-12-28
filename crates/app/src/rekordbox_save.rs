@@ -477,13 +477,15 @@ impl<'a> Library<'a> {
                 }
                 plan.saved.tracks += 1;
             }
+            // No more memory cues than rekordbox keeps; the rest stays here.
+            let cues = rofloxbox_library::rekordbox_cues(&track.cues);
             let mut differs = true;
             for row in &rows {
-                differs &= self.save_cues(&row.id, &row.uuid, &track.cues, false)?;
+                differs &= self.save_cues(&row.id, &row.uuid, &cues, false)?;
             }
             if differs {
                 for row in &rows {
-                    self.save_cues(&row.id, &row.uuid, &track.cues, true)?;
+                    self.save_cues(&row.id, &row.uuid, &cues, true)?;
                 }
                 plan.saved.cues += 1;
             }

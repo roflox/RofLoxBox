@@ -300,7 +300,7 @@ impl RofLoxBoxApp {
             let undo = self.cue_undo_count();
             let templates = &self.config.prefs.cue_templates;
             let request = ui
-                .menu_button(tr("Hot cues by template"), |ui| {
+                .menu_button(tr("Cues by template"), |ui| {
                     super::cue_templates::cue_menu(ui, templates, &[id], undo)
                 })
                 .inner

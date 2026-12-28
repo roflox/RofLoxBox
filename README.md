@@ -78,12 +78,14 @@ the first start, sections and queuing, stems, EDIT and controllers.
   **Preferences → Analysis → Sections** chooses between RofLoxBox's
   sections and the ones already in the analysis files; sections you set by
   hand always win.
-- **Hot cues by template**: a template says where hot cues go by a track's
+- **Cues by template**: a template says where hot cues go by a track's
   sections, like C at the start of the first drop, B 32 beats before it and
-  A 64. Right-click tracks → **Hot cues by template** to set them (it can be
+  A 64. Right-click tracks → **Cues by template** to set them (it can be
   undone), or to learn a template from tracks that have their cues. **Edit
   templates…** opens the window to make them: click a section to put a cue
-  there, drag the cue to move it.
+  there, drag the cue to move it. Memory cues too, also one at every section
+  or before every drop (**Add memory cue**, *every*, *Any section*). A
+  Build/Drop leading into a drop can count as part of it.
 
 ### Mixer and effects
 
@@ -141,6 +143,13 @@ the first start, sections and queuing, stems, EDIT and controllers.
   moved and sorted.
 - BPM, beat grid, key and sections are worked out when tracks are added,
   and on load for tracks that have none.
+- Tracks whose files are gone (moved, deleted, or on a drive that isn't
+  connected) get a ⚠ in the lists, and **Missing files** under *All tracks*
+  shows them together. **Find or remove missing files…** there (or **Find
+  the missing file…** in a track's menu) searches a folder or drive for
+  them by name and size, or takes a file chosen by hand and finds the
+  others that moved with it. Relocated tracks keep their cues, grid and
+  playlists; the ones not wanted can be removed from the collection.
 
 ### Layout editing
 

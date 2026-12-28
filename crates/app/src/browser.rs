@@ -1,7 +1,7 @@
 //! The track list shared by the collection and USB browsers: columns the
 //! user can choose, sorting by clicking a header, ratings.
 
-use crate::lang::tr;
+use crate::lang::{fill, tr};
 use std::cmp::Ordering;
 
 use eframe::egui::{self, Color32, RichText, Sense, Ui, vec2};
@@ -227,6 +227,8 @@ pub struct Row {
     pub color: Option<u8>,
     /// The audio file.
     pub path: std::path::PathBuf,
+    /// The file isn't there.
+    pub missing: bool,
     /// Bytes; 0 when not known.
     pub size: u64,
     /// Hz.
@@ -592,6 +594,17 @@ pub fn track_table(
                                 .map(|d| format!("[{}] ", d + 1))
                                 .collect();
                             text = marker + &text;
+                            if row.missing {
+                                ui.add(
+                                    egui::Label::new(RichText::new(format!("⚠ {text}")).weak())
+                                        .truncate(),
+                                )
+                                .on_hover_text(fill(
+                                    tr("The file is missing: {}"),
+                                    &[&row.path.display()],
+                                ));
+                                return;
+                            }
                         }
                         let compatible = column == TrackColumn::Key
                             && options.compatible_with.is_some_and(|with| {

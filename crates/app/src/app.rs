@@ -9,6 +9,7 @@ mod history;
 mod hotplug;
 mod keyboard;
 mod library_tree;
+mod missing_files;
 mod mix_editor;
 mod recording;
 mod selection;
@@ -143,6 +144,7 @@ pub struct RofLoxBoxApp {
     collection: Collection,
     collection_view: CollectionView,
     cue_templates: cue_templates::CueTemplates,
+    missing_files: missing_files::MissingFiles,
     /// Files dragged in from the file manager.
     os_drag: crate::os_drop::OsDrag,
     /// A drag played by itself (`ROFLOXBOX_DRAG`, a test aid).
@@ -328,6 +330,7 @@ impl RofLoxBoxApp {
             collection: Collection::default(),
             collection_view: CollectionView::default(),
             cue_templates: cue_templates::CueTemplates::new(),
+            missing_files: missing_files::MissingFiles::new(),
             os_drag: crate::os_drop::OsDrag::new(),
             scripted_drag: crate::os_drop::ScriptedDrag::from_env(),
             explorer: Default::default(),
@@ -2076,6 +2079,7 @@ impl eframe::App for RofLoxBoxApp {
         self.cleanup_dialog(ctx);
         self.edit_dialog(ctx);
         self.cue_templates_window(ctx);
+        self.missing_files_window(ctx);
         if self.show_prefs {
             self.prefs_window(ctx);
         }
@@ -2383,7 +2387,7 @@ impl RofLoxBoxApp {
                 view_button.tour(Target::ViewMenu);
                 ui.menu_button(tr("Tours"), |ui| {
                     for tour in &self.tours {
-                        if ui.button(&tour.name).clicked() {
+                        if ui.button(tr(&tour.name)).clicked() {
                             start = Some(tour.id.clone());
                         }
                     }
@@ -3643,6 +3647,7 @@ impl RofLoxBoxApp {
             .map(|(position, t)| Row {
                 id: t.track.id,
                 entry: None,
+                missing: false,
                 position,
                 title: t.track.title.clone(),
                 artist: t.artist.clone().unwrap_or_default(),
@@ -3758,8 +3763,8 @@ impl RofLoxBoxApp {
                         prefs_changed |= analysis_prefs(ui, &mut self.config.prefs);
                         ui.separator();
                         if ui
-                            .button(tr("Hot cue templates…"))
-                            .on_hover_text(tr("Set a track's hot cues by its sections and beat grid."))
+                            .button(tr("Cue templates…"))
+                            .on_hover_text(tr("Set a track's hot and memory cues by its sections and beat grid."))
                             .clicked()
                         {
                             self.open_cue_templates();

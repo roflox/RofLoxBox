@@ -127,6 +127,7 @@ impl RofLoxBoxApp {
                         .any(|field| field.to_lowercase().contains(&needle))
                 })
         };
+        let only_missing = self.only_missing_files();
         match self.collection_view.node.and_then(|n| c.node(n)) {
             // A folder: the tracks of every playlist in it (and in the
             // folders in it), each once, in the order the sidebar shows.
@@ -160,6 +161,7 @@ impl RofLoxBoxApp {
                 .tracks
                 .iter()
                 .enumerate()
+                .filter(|(_, t)| !only_missing || self.missing_files.ids.contains(&t.id))
                 .filter(|(_, t)| matches(&t.id))
                 .map(|(i, t)| (t.id, i, false))
                 .collect(),
@@ -1239,6 +1241,7 @@ impl RofLoxBoxApp {
     /// Merges a finished scan or import and saves. Call every frame.
     pub(super) fn poll_collection(&mut self, ctx: &egui::Context) {
         self.poll_analysis(ctx);
+        self.poll_missing_files(ctx);
         self.analyze_added();
         self.poll_library_made();
         self.watch_rekordbox(ctx);
@@ -1294,7 +1297,10 @@ impl RofLoxBoxApp {
                     self.collection.rekordbox_count = self.collection_view.rekordbox_count.take();
                     if self.collection.rekordbox_count.is_some() {
                         // The collection is rekordbox's again.
-                        self.collection.set_rekordbox_unsaved(false);
+                        // … but for files moved here, still to be moved there.
+                        let moved =
+                            self.collection.tracks.iter().any(|t| t.rekordbox_path.is_some());
+                        self.collection.set_rekordbox_unsaved(moved);
                         self.collection_view.rekordbox_paused = false;
                         self.collection_view.rekordbox_print = None;
                         if keeps {
@@ -1376,6 +1382,7 @@ impl RofLoxBoxApp {
         let Some(track) = self.collection.track(id) else { return };
         if !track.path.is_file() {
             self.status = Some(fill(tr("{} is missing: {}"), &[&track.title, &track.path.display()]));
+            self.look_for_files_now();
             return;
         }
         self.decks[deck].start_load_file(track, ctx);
@@ -1679,6 +1686,11 @@ impl RofLoxBoxApp {
             (self.selected, self.selected_position) = (None, None);
             self.status = Some(fill(tr("Removed {} track(s) from the collection"), &[&ids.len()]));
         }
+    }
+
+    /// Asks whether to remove tracks from the collection.
+    pub(super) fn ask_to_forget(&mut self, ids: Vec<u32>) {
+        self.collection_view.confirm_forget = Some(ids);
     }
 
     /// The playlists and folders a click, a key or a menu of `on` acts on:
@@ -2482,6 +2494,7 @@ impl RofLoxBoxApp {
                 track_number: t.track_number,
                 color: t.color,
                 path: t.path.clone(),
+                missing: self.missing_files.ids.contains(&t.id),
                 size: t.file_size,
                 sample_rate: t.sample_rate,
                 hot_cues: Some(
@@ -2544,7 +2557,19 @@ impl RofLoxBoxApp {
             ui.label(tr("Your collection is empty. Add a folder of music, add files, or drop them on this window."));
             return load;
         }
+        if self.only_missing_files() {
+            ui.horizontal(|ui| {
+                if ui.button(tr("Find or remove missing files…")).clicked() {
+                    self.open_missing_files(&[]);
+                }
+            });
+        }
         let rows = self.collection_rows();
+        if rows.is_empty() && self.only_missing_files() && self.search.trim().is_empty() {
+            ui.add_space(20.0);
+            ui.label(tr("No files are missing."));
+            return load;
+        }
         let in_playlist = self
             .collection_view
             .node
@@ -2685,6 +2710,10 @@ impl RofLoxBoxApp {
                         }
                         ui.separator();
                         // The track itself.
+                        if row.missing && ui.button(tr("Find the missing file…")).clicked() {
+                            actions.push(TrackAction::FindFiles(ids.clone()));
+                            ui.close();
+                        }
                         if ui.button(tr("Edit track info…")).clicked() {
                             actions.push(TrackAction::Edit(id));
                             ui.close();
@@ -2722,7 +2751,7 @@ impl RofLoxBoxApp {
                                 ui.close();
                             }
                         });
-                        ui.menu_button(fill(tr("Hot cues by template{}"), &[&many]), |ui| {
+                        ui.menu_button(fill(tr("Cues by template{}"), &[&many]), |ui| {
                             if let Some(request) =
                                 super::cue_templates::cue_menu(ui, cue_templates, &ids, cue_undo)
                             {
@@ -2889,6 +2918,7 @@ impl RofLoxBoxApp {
                 }
                 TrackAction::Analyze(ids, parts) => self.analyze(ids, parts, true),
                 TrackAction::Cues(request) => self.cue_request(request),
+                TrackAction::FindFiles(ids) => self.open_missing_files(&ids),
                 TrackAction::Convert(ids) => {
                     let replace = self.config.prefs.convert_replace.unwrap_or(false);
                     self.collection_view.converting = Some((ids, replace, false));
@@ -2933,6 +2963,7 @@ enum TrackAction {
     Edit(u32),
     Analyze(Vec<u32>, crate::analyze::Parts),
     Cues(super::cue_templates::CueRequest),
+    FindFiles(Vec<u32>),
     Convert(Vec<u32>),
     Make(Vec<u32>, crate::stems::Recipe),
     PrepareStems(Vec<u32>),

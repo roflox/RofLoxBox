@@ -524,6 +524,7 @@ impl RofLoxBoxApp {
             TreeEntry::Collection(node) => {
                 self.set_source(Source::Collection);
                 self.collection_view.node = node;
+                self.missing_files.only = false;
             }
             TreeEntry::Usb(root, playlist) => {
                 if let Some(library) = self.usb_mut(&root) {
@@ -601,7 +602,8 @@ impl RofLoxBoxApp {
         if !self.tree.collection_open {
             return;
         }
-        let selected = self.source == Source::Collection && self.collection_view.node.is_none();
+        let everything = self.source == Source::Collection && self.collection_view.node.is_none();
+        let selected = everything && !self.missing_files.only;
         let all = crate::lang::fill(tr("All tracks ({})"), &[&self.collection.tracks.len()]);
         let row = ui.horizontal(|ui| {
             ui.add_space(14.0);
@@ -619,6 +621,7 @@ impl RofLoxBoxApp {
         });
         let rect = row.response.rect.with_max_x(ui.max_rect().right());
         self.top_level_drop_target(ui, rect);
+        self.missing_files_row(ui, everything && self.missing_files.only);
         self.collection_tree_rows(ui);
     }
 

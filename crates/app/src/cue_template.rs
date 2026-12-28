@@ -1,17 +1,20 @@
-//! Hot cue templates: where a track's hot cues go, told by its sections
-//! ("C at the start of the first drop, B 32 beats before it"), and learning
-//! one from tracks that have their cues.
+//! Cue templates: where a track's hot and memory cues go, told by its
+//! sections ("C at the start of the first drop, B 32 beats before it"), and
+//! learning one from tracks that have their cues.
 
 use crate::deck::HOT_CUES;
 use crate::lang::{msg, tr};
 use crate::sections::{Section, SectionKind};
 use std::collections::HashMap;
 
-/// Where one hot cue goes.
+/// A rule's `slot` when it sets memory cues.
+pub const MEMORY: u8 = u8::MAX;
+
+/// Where one hot cue goes, or a memory cue (or several).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Rule {
-    /// The hot cue: A = 0.
+    /// The hot cue: A = 0; or [`MEMORY`].
     pub slot: u8,
     /// Beats after the place below; before it when negative.
     pub beats: i32,
@@ -67,10 +70,15 @@ pub enum Pick {
     Third,
     SecondLast,
     Last,
+    /// Each of them: for memory cues.
+    Every,
 }
 
 impl Pick {
-    pub const ALL: [Self; 5] = [Self::First, Self::Second, Self::Third, Self::SecondLast, Self::Last];
+    /// The ones that are a single place.
+    pub const ONE: [Self; 5] = [Self::First, Self::Second, Self::Third, Self::SecondLast, Self::Last];
+    pub const ALL: [Self; 6] =
+        [Self::First, Self::Second, Self::Third, Self::SecondLast, Self::Last, Self::Every];
 
     pub fn label(self) -> &'static str {
         tr(match self {
@@ -79,12 +87,14 @@ impl Pick {
             Self::Third => msg("third"),
             Self::SecondLast => msg("second last"),
             Self::Last => msg("last"),
+            Self::Every => msg("every"),
         })
     }
 
+    /// The one meant (the first for `Every`).
     fn of<T: Copy>(self, all: &[T]) -> Option<T> {
         match self {
-            Self::First => all.first(),
+            Self::First | Self::Every => all.first(),
             Self::Second => all.get(1),
             Self::Third => all.get(2),
             Self::SecondLast => all.len().checked_sub(2).and_then(|i| all.get(i)),
@@ -108,10 +118,12 @@ pub enum Part {
     Outro,
     Verse,
     Bridge,
+    /// A section, whatever its kind.
+    Any,
 }
 
 impl Part {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Drop,
         Self::BuildUp,
         Self::Break,
@@ -119,6 +131,7 @@ impl Part {
         Self::Outro,
         Self::Verse,
         Self::Bridge,
+        Self::Any,
         Self::Track,
     ];
 
@@ -132,12 +145,13 @@ impl Part {
             Self::Outro => msg("Outro"),
             Self::Verse => msg("Verse"),
             Self::Bridge => msg("Bridge"),
+            Self::Any => msg("Any section"),
         })
     }
 
     fn is(self, kind: SectionKind) -> bool {
         match self {
-            Self::Track => true,
+            Self::Track | Self::Any => true,
             Self::Intro => kind == SectionKind::Intro,
             Self::BuildUp => matches!(kind, SectionKind::BuildUp | SectionKind::BuildDrop),
             Self::Drop => matches!(kind, SectionKind::Drop | SectionKind::Chorus),
@@ -153,16 +167,20 @@ impl Part {
 #[serde(default)]
 pub struct Template {
     pub name: String,
-    /// Hot cues already on the template's pads are replaced; off, only
-    /// empty pads get one.
+    /// Hot cues already on the template's pads are replaced, and all memory
+    /// cues when it sets any (loops stay); off, only empty pads get one, and
+    /// memory cues are added to those there.
     pub replace: bool,
+    /// A Build/Drop right before a drop is part of that drop.
+    pub build_drop: bool,
     pub rules: Vec<Rule>,
 }
 
-/// A hot cue a template sets.
+/// A cue a template sets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
-    pub slot: usize,
+    /// The hot cue; `None`: a memory cue.
+    pub slot: Option<usize>,
     pub seconds: f64,
     pub color: [u8; 3],
 }
@@ -175,6 +193,7 @@ impl Template {
         vec![Self {
             name: "Drop".into(),
             replace: false,
+            build_drop: false,
             rules: vec![
                 rule(0, -64, Pick::First, Edge::Start),
                 rule(1, -32, Pick::First, Edge::Start),
@@ -185,25 +204,52 @@ impl Template {
         }]
     }
 
-    /// Where the hot cues go in a track. A rule whose section the track
+    /// The sections its rules go by.
+    pub fn sections(&self, sections: &[Section]) -> Vec<Section> {
+        if self.build_drop { join_build_drops(sections) } else { sections.to_vec() }
+    }
+
+    /// Where the cues go in a track. A rule whose section the track
     /// doesn't have, or whose place is outside of it, sets none; nor does
     /// one on the same beat as a rule before it (the last drop when there
-    /// is only one).
+    /// is only one). A memory cue can be where a hot cue is.
     pub fn place(&self, sections: &[Section], beats: &[(f64, u16)]) -> Vec<Placed> {
+        let sections = &self.sections(sections);
         let mut placed: Vec<(i64, Placed)> = Vec::new();
         for rule in &self.rules {
-            let slot = usize::from(rule.slot);
-            let Some(anchor) = rule.anchor().beat(sections, beats) else { continue };
-            let beat = anchor + i64::from(rule.beats);
-            let Some(&(seconds, _)) = usize::try_from(beat).ok().and_then(|b| beats.get(b)) else {
+            let slot = (!rule.is_memory()).then_some(usize::from(rule.slot));
+            if slot.is_some_and(|s| s >= HOT_CUES) {
                 continue;
-            };
-            if slot < HOT_CUES && !placed.iter().any(|(b, p)| *b == beat || p.slot == slot) {
-                placed.push((beat, Placed { slot, seconds, color: rule.color }));
+            }
+            for (_, meant) in rule.beats_in(sections, beats) {
+                let Some((beat, seconds)) = landing(beats, meant) else { continue };
+                let taken = placed.iter().any(|(b, p)| match slot {
+                    Some(_) => p.slot == slot || (p.slot.is_some() && *b == beat),
+                    None => p.slot.is_none() && *b == beat,
+                });
+                if !taken {
+                    placed.push((beat, Placed { slot, seconds, color: rule.color }));
+                }
             }
         }
         placed.into_iter().map(|(_, p)| p).collect()
     }
+}
+
+/// `sections` with each Build/Drop (or several) that leads into a drop
+/// joined to it.
+fn join_build_drops(sections: &[Section]) -> Vec<Section> {
+    let mut joined: Vec<Section> = Vec::with_capacity(sections.len());
+    for section in sections {
+        let mut section = section.clone();
+        if Part::Drop.is(section.kind) {
+            while let Some(before) = joined.pop_if(|s| s.kind == SectionKind::BuildDrop) {
+                section.start = before.start;
+            }
+        }
+        joined.push(section);
+    }
+    joined
 }
 
 /// The place in a track a rule counts its beats from.
@@ -216,11 +262,19 @@ struct Anchor {
 }
 
 impl Rule {
-    /// The beat it counts from, and the one its hot cue goes on (which can
-    /// be outside of the track).
-    pub fn beats_in(&self, sections: &[Section], beats: &[(f64, u16)]) -> Option<(i64, i64)> {
-        let from = self.anchor().beat(sections, beats)?;
-        Some((from, from + i64::from(self.beats)))
+    pub fn is_memory(&self) -> bool {
+        self.slot == MEMORY
+    }
+
+    /// The beat it counts from, and the one its cue goes on (which can be
+    /// outside of the track); several for `Pick::Every`.
+    pub fn beats_in(&self, sections: &[Section], beats: &[(f64, u16)]) -> Vec<(i64, i64)> {
+        let mut anchor = self.anchor();
+        if !self.is_memory() && anchor.pick == Pick::Every {
+            anchor.pick = Pick::First;
+        }
+        let from = anchor.beats(sections, beats);
+        from.into_iter().map(|from| (from, from + i64::from(self.beats))).collect()
     }
 
     /// At the start of section `index` of a track: told as the last of its
@@ -240,11 +294,23 @@ impl Rule {
     }
 
     fn anchor(&self) -> Anchor {
-        Anchor { part: self.part, pick: self.pick, edge: self.edge, together: self.together }
+        // Sections of any kind in a row are the whole track: never as one.
+        let together = self.together && self.part != Part::Any;
+        Anchor { part: self.part, pick: self.pick, edge: self.edge, together }
     }
 }
 
 impl Anchor {
+    /// The beats it is on: one, or with `Pick::Every` any number.
+    fn beats(self, sections: &[Section], beats: &[(f64, u16)]) -> Vec<i64> {
+        if self.pick != Pick::Every || self.part == Part::Track {
+            return self.beat(sections, beats).into_iter().collect();
+        }
+        let edge = |b: (f64, f64)| if self.edge == Edge::Start { b.0 } else { b.1 };
+        let blocks = blocks(sections, self.part, self.together);
+        blocks.into_iter().filter_map(|b| beat_at(beats, edge(b))).collect()
+    }
+
     /// The beat it is on, counted from the first of `beats`.
     fn beat(self, sections: &[Section], beats: &[(f64, u16)]) -> Option<i64> {
         if self.part == Part::Track {
@@ -273,8 +339,32 @@ fn blocks(sections: &[Section], part: Part, together: bool) -> Vec<(f64, f64)> {
     blocks
 }
 
+/// How far (beats) before a track a cue may fall and still get a place.
+const BEFORE_START: i64 = 4;
+
+/// The beat a cue meant for `beat` goes on, and its time. A grid that starts
+/// late goes on backwards; up to a bar before the track is its first beat
+/// (a track missing a bit of its first bar), or its very start when that is
+/// off by next to nothing.
+pub fn landing(beats: &[(f64, u16)], beat: i64) -> Option<(i64, f64)> {
+    if let Ok(index) = usize::try_from(beat) {
+        return beats.get(index).map(|b| (beat, b.0));
+    }
+    let first = beats.first()?.0;
+    let step = first_step(beats)?;
+    // The first beat in the track, an eighth of one early at most.
+    let earliest = (-0.125 - first / step).ceil() as i64;
+    let on = beat.max(earliest);
+    (on - beat <= BEFORE_START).then(|| (on, (first + on as f64 * step).max(0.0)))
+}
+
+/// Seconds from the first beat to the second.
+fn first_step(beats: &[(f64, u16)]) -> Option<f64> {
+    Some(beats.get(1)?.0 - beats.first()?.0).filter(|step| *step > 0.0)
+}
+
 /// The beat nearest to `seconds`; past the last one, the one that would
-/// follow it.
+/// follow it; before the first one, counted back from it (below 0).
 pub fn beat_at(beats: &[(f64, u16)], seconds: f64) -> Option<i64> {
     let after = beats.partition_point(|b| b.0 < seconds);
     let index = match (after.checked_sub(1).and_then(|i| beats.get(i)), beats.get(after)) {
@@ -284,6 +374,10 @@ pub fn beat_at(beats: &[(f64, u16)], seconds: f64) -> Option<i64> {
             if seconds - last.0 < step / 2.0 { after - 1 } else { after }
         }
         (None, None) => return None,
+        (None, Some(first)) => {
+            let back = first_step(beats).map_or(0.0, |step| (first.0 - seconds) / step);
+            return Some(-(back.round() as i64));
+        }
         _ => after,
     };
     i64::try_from(index).ok()
@@ -295,6 +389,8 @@ pub struct Example {
     pub beats: Vec<(f64, u16)>,
     /// Its hot cues: where, and their colour.
     pub cues: [Option<(f64, Option<[u8; 3]>)>; HOT_CUES],
+    /// Its memory cues (not loops): where.
+    pub memory: Vec<f64>,
 }
 
 /// How well what was learned for a hot cue holds.
@@ -303,11 +399,20 @@ pub struct Fit {
     pub slot: u8,
     /// Tracks whose cue is on the very beat the rule says…
     pub hits: usize,
-    /// …of those that have the cue.
+    /// …of those that have the cue. For memory cues: how many of the cues
+    /// the rule sets are where one was.
     pub of: usize,
+    /// The place learned for a memory cue, of which there can be several.
+    place: Option<(Anchor, i32)>,
 }
 
 impl Fit {
+    /// Whether it tells about `rule`.
+    pub fn is_for(&self, rule: &Rule) -> bool {
+        self.slot == rule.slot
+            && self.place.is_none_or(|place| place == (rule.anchor(), rule.beats))
+    }
+
     pub fn percent(self) -> usize {
         self.hits * 100 / self.of.max(1)
     }
@@ -321,11 +426,39 @@ const FURTHEST: i64 = 512;
 
 /// The template that puts the most of the examples' hot cues where they
 /// are, and how well each cue's rule fits them, also those left out for
-/// fitting too few.
+/// fitting too few. With Build/Drops as part of the drop when that fits
+/// more cues.
 pub fn learn(name: String, examples: &[Example]) -> (Template, Vec<Fit>) {
+    let apart = learn_from(name.clone(), examples);
+    let has_any = |e: &Example| e.sections.iter().any(|s| s.kind == SectionKind::BuildDrop);
+    if !examples.iter().any(has_any) {
+        return apart;
+    }
+    let joined: Vec<Example> = examples
+        .iter()
+        .map(|e| Example {
+            sections: join_build_drops(&e.sections),
+            beats: e.beats.clone(),
+            cues: e.cues,
+            memory: e.memory.clone(),
+        })
+        .collect();
+    let (mut template, fits) = learn_from(name, &joined);
+    template.build_drop = true;
+    // Cues its rules get right, less the memory cues they set wrongly.
+    let score = |(template, fits): &(Template, Vec<Fit>)| -> i64 {
+        let used = fits.iter().filter(|f| template.rules.iter().any(|r| f.is_for(r)));
+        used.map(|f| f.hits as i64 - if f.place.is_some() { (f.of - f.hits) as i64 } else { 0 }).sum()
+    };
+    let joined = (template, fits);
+    if score(&joined) > score(&apart) { joined } else { apart }
+}
+
+fn learn_from(name: String, examples: &[Example]) -> (Template, Vec<Fit>) {
     let anchors: Vec<Anchor> = Part::ALL
         .into_iter()
-        .flat_map(|part| Pick::ALL.map(|pick| (part, pick)))
+        .filter(|part| *part != Part::Any)
+        .flat_map(|part| Pick::ONE.map(|pick| (part, pick)))
         .flat_map(|(part, pick)| Edge::ALL.map(|edge| (part, pick, edge)))
         .flat_map(|(part, pick, edge)| {
             [true, false].map(|together| Anchor { part, pick, edge, together })
@@ -340,6 +473,8 @@ pub fn learn(name: String, examples: &[Example]) -> (Template, Vec<Fit>) {
         .collect();
     let mut template = Template { name, ..Template::default() };
     let mut fits = Vec::new();
+    // Tracks with memory cues only tell nothing about the hot cues.
+    let with_hot = examples.iter().filter(|e| e.cues.iter().any(Option::is_some)).count();
     for slot in 0..HOT_CUES {
         let cues: Vec<Option<i64>> = examples
             .iter()
@@ -356,7 +491,17 @@ pub fn learn(name: String, examples: &[Example]) -> (Template, Vec<Fit>) {
                     *counts.entry(cue - place).or_default() += 1;
                 }
             }
+            // Cues a rule moves into the track from just before it fit too.
+            let moved_in = |beats: i64| {
+                let lands = |((cue, place), e): &((&Option<i64>, &Option<i64>), &Example)| {
+                    matches!((cue, place), (Some(cue), Some(place)) if place + beats < 0
+                        && place + beats != *cue
+                        && landing(&e.beats, place + beats).is_some_and(|l| l.0 == *cue))
+                };
+                cues.iter().zip(places).zip(examples).filter(lands).count()
+            };
             for (beats, hits) in counts {
+                let hits = hits + moved_in(beats);
                 // Of rules that fit (nearly) as well, the plainest.
                 let score = hits as f64 - oddness(*anchor, beats) * (of as f64 * 0.03).max(1.0);
                 // Same score: the shorter way, then the order above.
@@ -369,10 +514,10 @@ pub fn learn(name: String, examples: &[Example]) -> (Template, Vec<Fit>) {
             }
         }
         let Some((_, hits, anchor, beats)) = best else { continue };
-        let fit = Fit { slot: slot as u8, hits, of };
+        let fit = Fit { slot: slot as u8, hits, of, place: None };
         fits.push(fit);
         // A few tracks out of many are chance.
-        let least = examples.len().min(2).max(examples.len() / 20);
+        let least = with_hot.min(2).max(with_hot / 20);
         if fit.percent() < LEAST_FIT || hits < least {
             continue;
         }
@@ -386,13 +531,109 @@ pub fn learn(name: String, examples: &[Example]) -> (Template, Vec<Fit>) {
             color: common_color(examples, slot),
         });
     }
+    learn_memory(examples, &mut template, &mut fits);
     (template, fits)
+}
+
+/// The most rules learned for memory cues.
+const MEMORY_RULES: usize = 6;
+
+/// Adds the rules for memory cues: one after another the one that gets the
+/// most cues not covered yet, less those it would set where there is none.
+fn learn_memory(examples: &[Example], template: &mut Template, fits: &mut Vec<Fit>) {
+    let cues: Vec<Vec<i64>> = examples
+        .iter()
+        .map(|e| {
+            let mut on: Vec<i64> = e.memory.iter().filter_map(|&s| beat_at(&e.beats, s)).collect();
+            on.sort_unstable();
+            on.dedup();
+            on
+        })
+        .collect();
+    let tracks = cues.iter().filter(|c| !c.is_empty()).count();
+    let least = tracks.min(2).max(tracks / 10);
+    let mut anchors = Vec::new();
+    for part in Part::ALL {
+        for pick in Pick::ALL {
+            for edge in Edge::ALL {
+                for together in [true, false] {
+                    let plain = match part {
+                        Part::Track => pick == Pick::First && together,
+                        Part::Any => !together,
+                        _ => true,
+                    };
+                    if plain {
+                        anchors.push(Anchor { part, pick, edge, together });
+                    }
+                }
+            }
+        }
+    }
+    // For every anchor: how many places it has in the tracks that have
+    // memory cues, and by distance the cues (track, cue) that far from one.
+    type Hits = HashMap<i64, Vec<(usize, usize)>>;
+    let places: Vec<(usize, Hits)> = anchors
+        .iter()
+        .map(|anchor| {
+            let (mut count, mut hits) = (0, Hits::new());
+            for (t, (example, cues)) in examples.iter().zip(&cues).enumerate() {
+                if cues.is_empty() {
+                    continue;
+                }
+                for place in anchor.beats(&example.sections, &example.beats) {
+                    count += 1;
+                    for (c, cue) in cues.iter().enumerate() {
+                        if (cue - place).abs() <= FURTHEST {
+                            hits.entry(cue - place).or_default().push((t, c));
+                        }
+                    }
+                }
+            }
+            (count, hits)
+        })
+        .collect();
+    let mut covered = std::collections::HashSet::new();
+    for _ in 0..MEMORY_RULES {
+        let mut best: Option<(f64, Anchor, i64, usize, usize)> = None;
+        for (anchor, (count, hits)) in anchors.iter().zip(&places) {
+            for (&beats, hits) in hits {
+                let new = hits.iter().filter(|h| !covered.contains(*h)).count();
+                // Two thirds of what it sets have to be right.
+                if new < least || hits.len() * 3 < *count * 2 {
+                    continue;
+                }
+                let wrong = count.saturating_sub(hits.len());
+                let odd = oddness(*anchor, beats) * (tracks as f64 * 0.1).max(1.0);
+                let score = new as f64 - wrong as f64 - odd;
+                let better = score > 0.0
+                    && best.is_none_or(|(s, _, b, ..)| {
+                        score > s + 1e-9 || ((score - s).abs() <= 1e-9 && beats.abs() < b.abs())
+                    });
+                if better {
+                    best = Some((score, *anchor, beats, hits.len(), *count));
+                }
+            }
+        }
+        let Some((_, anchor, beats, hits, of)) = best else { break };
+        let at = anchors.iter().position(|a| *a == anchor).unwrap_or_default();
+        covered.extend(places[at].1[&beats].iter().copied());
+        fits.push(Fit { slot: MEMORY, hits, of, place: Some((anchor, beats as i32)) });
+        template.rules.push(Rule {
+            slot: MEMORY,
+            beats: beats as i32,
+            edge: anchor.edge,
+            pick: anchor.pick,
+            part: anchor.part,
+            together: anchor.together,
+            color: DEFAULT_COLOR,
+        });
+    }
 }
 
 /// How far a rule is from a plain one like "at the first drop", 0 to 1.
 fn oddness(anchor: Anchor, beats: i64) -> f64 {
     let pick = match anchor.pick {
-        Pick::First | Pick::Last => 0.0,
+        Pick::First | Pick::Last | Pick::Every => 0.0,
         Pick::Second | Pick::SecondLast => 0.1,
         Pick::Third => 0.15,
     };
@@ -441,9 +682,43 @@ mod tests {
     fn placed(template: &Template, (sections, beats): &(Vec<Section>, Vec<(f64, u16)>)) -> String {
         let cues = template.place(sections, beats);
         let text = |p: &Placed| {
-            format!("{}{}", (b'A' + p.slot as u8) as char, beat_at(beats, p.seconds).unwrap())
+            {
+                let name = p.slot.map_or('m', |s| (b'A' + s as u8) as char);
+                format!("{name}{}", beat_at(beats, p.seconds).unwrap())
+            }
         };
         cues.iter().map(text).collect::<Vec<_>>().join(" ")
+    }
+
+    /// A grid that doesn't start with the track still gives every cue its
+    /// place; one that falls a little before the track goes to its start.
+    #[test]
+    fn cues_near_the_start_get_a_place() {
+        // The drop 128 beats after the track's start, less `short` beats; the
+        // grid's first beat `late` beats into the track.
+        let first_cue = |short: f64, late: usize| {
+            let drop = (128.0 - short) * 0.5;
+            let beats: Vec<(f64, u16)> = (0..400)
+                .map(|b| (drop + f64::from(b - 128) * 0.5, 1))
+                .filter(|b| b.0 >= 0.0)
+                .skip(late)
+                .collect();
+            let sections = [
+                Section { start: 0.0, end: drop, kind: K::Intro },
+                Section { start: drop, end: drop + 32.0, kind: K::Drop },
+            ];
+            let rule = Rule { slot: 0, beats: -128, ..Rule::default() };
+            let template = Template { rules: vec![rule], ..Template::default() };
+            let cues = template.place(&sections, &beats);
+            cues.first().map(|c| (c.seconds * 1000.0).round() / 1000.0)
+        };
+        assert_eq!(first_cue(0.0, 0), Some(0.0));
+        assert_eq!(first_cue(0.0, 8), Some(0.0), "the grid starts two bars late");
+        assert_eq!(first_cue(-0.5, 1), Some(0.25), "before the grid, in the track");
+        assert_eq!(first_cue(0.02, 0), Some(0.0), "off by a hair: the start");
+        assert_eq!(first_cue(0.4, 0), Some(0.3), "the first beat in the track");
+        assert_eq!(first_cue(3.0, 0), Some(0.0), "three beats missing");
+        assert_eq!(first_cue(16.0, 0), None, "no room for it");
     }
 
     #[test]
@@ -487,7 +762,7 @@ mod tests {
         let rule = |i| {
             let rule = Rule::at_section(&sections, i, 0).unwrap();
             // It leads back to that section.
-            assert_eq!(rule.beats_in(&sections, &beats).unwrap().1, beat_at(&beats, sections[i].start).unwrap());
+            assert_eq!(rule.beats_in(&sections, &beats)[0].1, beat_at(&beats, sections[i].start).unwrap());
             (rule.part, rule.pick, rule.together)
         };
         assert_eq!(rule(0), (Part::Intro, Pick::First, true));
@@ -521,7 +796,7 @@ mod tests {
                 cues[3] = at(last + 64 + i * 8 - 32);
                 // Anywhere: nothing to learn.
                 cues[5] = at([11, 201, 33, 470, 599, 142][i]);
-                Example { sections, beats, cues }
+                Example { sections, beats, cues, memory: Vec::new() }
             })
             .collect();
         let (template, fits) = learn("mine".into(), &examples);
@@ -535,16 +810,116 @@ mod tests {
                 rule(3, -32, Pick::Last, Edge::End),
             ]
         );
-        assert_eq!(fits[0], Fit { slot: 0, hits: 6, of: 6 });
-        assert_eq!(fits[1], Fit { slot: 1, hits: 5, of: 6 });
+        assert_eq!(fits[0], Fit { slot: 0, hits: 6, of: 6, place: None });
+        assert_eq!(fits[1], Fit { slot: 1, hits: 5, of: 6, place: None });
         assert_eq!(fits.last().unwrap().slot, 5);
         assert!(!template.replace);
         // It gives the tracks back their cues.
         for (e, i) in examples.iter().zip(0..) {
             let cues = template.place(&e.sections, &e.beats);
-            assert!(cues.iter().any(|p| p.slot == 2 && Some(p.seconds) == e.cues[2].map(|c| c.0)), "{i}");
+            assert!(cues.iter().any(|p| p.slot == Some(2) && Some(p.seconds) == e.cues[2].map(|c| c.0)), "{i}");
         }
         assert_eq!(learn(String::new(), &[]), (Template::default(), Vec::new()));
+    }
+
+    fn memory(beats: i32, pick: Pick, part: Part, together: bool) -> Rule {
+        Rule { slot: MEMORY, beats, pick, part, together, ..Rule::default() }
+    }
+
+    #[test]
+    fn memory_cues_go_by_the_sections_too() {
+        let song = track(
+            512,
+            &[(0, K::Intro), (64, K::BuildUp), (96, K::Drop), (160, K::Drop), (224, K::Break),
+              (320, K::Drop), (384, K::Outro)],
+        );
+        let with = |rules: Vec<Rule>| placed(&Template { rules, ..Template::default() }, &song);
+        assert_eq!(with(vec![memory(0, Pick::Every, Part::Any, true)]), "m0 m64 m96 m160 m224 m320 m384");
+        assert_eq!(with(vec![memory(-32, Pick::Every, Part::Drop, true)]), "m64 m288");
+        // On a hot cue: both; twice on a beat: once.
+        let hot = Rule::default();
+        let first = memory(0, Pick::First, Part::Drop, true);
+        let every = memory(0, Pick::Every, Part::Drop, false);
+        assert_eq!(with(vec![hot.clone(), first, every]), "A96 m96 m160 m320");
+        // "Every" is nothing for a hot cue: the first.
+        assert_eq!(with(vec![Rule { pick: Pick::Every, ..hot }]), "A96");
+    }
+
+    /// Build/Drop and the drop after it: one drop, when the template says so.
+    #[test]
+    fn a_build_drop_can_be_part_of_the_drop() {
+        let parts = |first: usize| {
+            track(
+                512,
+                &[(0, K::Intro), (first - 32, K::BuildDrop), (first, K::Drop), (first + 64, K::Break),
+                  (320, K::BuildDrop), (352, K::Break)],
+            )
+        };
+        let every = Rule { edge: Edge::End, ..memory(0, Pick::Every, Part::BuildUp, true) };
+        let mut template = Template { rules: vec![Rule::default(), every], ..Template::default() };
+        assert_eq!(placed(&template, &parts(96)), "A96 m96 m352");
+        template.build_drop = true;
+        // One that leads to no drop stays a build-up.
+        assert_eq!(placed(&template, &parts(96)), "A64 m352");
+        // Also when drops in a row are told apart.
+        template.rules[0].together = false;
+        assert_eq!(placed(&template, &parts(96)), "A64 m352");
+
+        // Learned from the cues: A is where the drop starts, Build/Drop
+        // included, which only some of the tracks have.
+        let examples: Vec<Example> = (0..8usize)
+            .map(|i| {
+                let first = 96 + i * 8;
+                // What is before it differs, so only the drop tells the place.
+                let before = if i % 4 < 2 { K::Break } else { K::Verse(1) };
+                let long = 16 + i % 4 * 8;
+                let start = if i % 2 == 0 { K::Drop } else { K::BuildDrop };
+                let (sections, beats) = track(
+                    512,
+                    &[(0, K::Intro), (20 + i * i, before), (first - long, start), (first, K::Drop),
+                      (first + 64 + i * 4, K::Break)],
+                );
+                let mut cues = [None; HOT_CUES];
+                cues[0] = Some((beats[first - long].0, None));
+                Example { sections, beats, cues, memory: Vec::new() }
+            })
+            .collect();
+        let (template, fits) = learn(String::new(), &examples);
+        assert!(template.build_drop, "{template:?} {fits:?}");
+        assert_eq!((template.rules[0].part, template.rules[0].beats, fits[0].hits), (Part::Drop, 0, 8));
+    }
+
+    #[test]
+    fn memory_cues_are_learned() {
+        let example = |i: usize, marks: &dyn Fn(&[usize]) -> Vec<usize>| {
+            let starts = [0, 64 + i * 4, 128 + i * 12, 256 + i * 20, 400 + i * 4];
+            let (sections, beats) = track(
+                640,
+                &[(starts[0], K::Intro), (starts[1], K::Drop), (starts[2], K::Break),
+                  (starts[3], K::Drop), (starts[4], K::Outro)],
+            );
+            let memory = marks(&starts).into_iter().map(|b| beats[b].0).collect();
+            Example { sections, beats, cues: [None; HOT_CUES], memory }
+        };
+        let learned = |marks: &dyn Fn(&[usize]) -> Vec<usize>| {
+            let examples: Vec<Example> = (0..6).map(|i| example(i, marks)).collect();
+            learn(String::new(), &examples)
+        };
+        let (template, fits) = learned(&|s| s.to_vec());
+        assert_eq!(template.rules, [memory(0, Pick::Every, Part::Any, false)]);
+        assert_eq!((fits[0].hits, fits[0].of), (30, 30));
+        assert!(fits[0].is_for(&template.rules[0]));
+        assert!(!fits[0].is_for(&memory(-32, Pick::First, Part::Drop, true)));
+        // Before each drop, and at the end part.
+        let (template, _) = learned(&|s| vec![s[1] - 32, s[3] - 32, s[4]]);
+        assert_eq!(template.rules.len(), 2, "{:?}", template.rules);
+        assert_eq!(template.rules[0], memory(-32, Pick::Every, Part::Drop, true));
+        // The outro's start is the last drop's end.
+        let end = Rule { edge: Edge::End, ..memory(0, Pick::Last, Part::Drop, true) };
+        assert_eq!(template.rules[1], end);
+        // Anywhere: nothing.
+        let (template, _) = learned(&|s| vec![s[1] * 7 % 97 + s[2] % 13 * s[3] % 211]);
+        assert_eq!(template.rules, []);
     }
 
     #[test]

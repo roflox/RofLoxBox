@@ -367,6 +367,7 @@ mod tests {
         }
         let mut found = BTreeSet::new();
         walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        found.extend(crate::tour::texts());
         found
     }
 

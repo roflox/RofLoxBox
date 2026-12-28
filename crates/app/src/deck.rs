@@ -179,9 +179,8 @@ pub enum Queued {
     HotCue(usize),
 }
 
-/// Memory cues and loops per track as rekordbox keeps them (10, as its
-/// manual and CDJs' give).
-pub const REKORDBOX_MEMORY_POINTS: u32 = 10;
+/// Memory cues and loops per track as rekordbox keeps them.
+pub const REKORDBOX_MEMORY_POINTS: u32 = rofloxbox_library::REKORDBOX_MEMORY_POINTS as u32;
 
 /// Everything known about the track on a deck.
 pub struct LoadedTrack {

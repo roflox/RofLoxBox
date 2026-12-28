@@ -285,6 +285,52 @@ impl Cue {
     }
 }
 
+/// Memory cues and loops per track as rekordbox keeps them (10, as its
+/// manual and CDJs' give).
+pub const REKORDBOX_MEMORY_POINTS: usize = 10;
+
+/// `cues` as rekordbox and players get them, and the memory points beyond
+/// what those keep, which stay in RofLoxBox: the active loop and the first
+/// ones in the track go.
+fn split_cues(cues: &[Cue]) -> (Vec<Cue>, Vec<Cue>) {
+    let mut memory: Vec<usize> =
+        (0..cues.len()).filter(|&i| cues[i].kind == CueKind::Memory).collect();
+    memory.sort_by(|&a, &b| {
+        let (a, b) = (&cues[a], &cues[b]);
+        b.active.cmp(&a.active).then(a.start.total_cmp(&b.start))
+    });
+    let beyond = memory.split_off(memory.len().min(REKORDBOX_MEMORY_POINTS));
+    let (mut kept, mut more) = (Vec::new(), Vec::new());
+    for (i, cue) in cues.iter().enumerate() {
+        if beyond.contains(&i) { more.push(cue.clone()) } else { kept.push(cue.clone()) }
+    }
+    (kept, more)
+}
+
+/// `cues` with no more memory cues and loops than rekordbox keeps.
+pub fn rekordbox_cues(cues: &[Cue]) -> Vec<Cue> {
+    split_cues(cues).0
+}
+
+/// The memory cues and loops beyond those.
+pub(crate) fn cues_beyond_rekordbox(cues: &[Cue]) -> Vec<Cue> {
+    split_cues(cues).1
+}
+
+/// Adds those of `more` that aren't there.
+pub(crate) fn add_memory(cues: &mut Vec<Cue>, more: &[Cue]) {
+    for cue in more {
+        let same = |c: &Cue| {
+            c.kind == cue.kind
+                && c.end.is_some() == cue.end.is_some()
+                && (c.start - cue.start).abs() < 0.002
+        };
+        if !cues.iter().any(same) {
+            cues.push(cue.clone());
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum NodeKind {
     Folder,
@@ -633,8 +679,11 @@ impl Collection {
             self.tracks.iter().map(|t| (t.path.clone(), t.id)).collect();
         let side = std::mem::take(&mut self.side);
         for track in &mut self.tracks {
+            let none = |track: &Track| {
+                TrackExtras { more_memory: Vec::new(), ..TrackExtras::of(track, |_| None) }.is_empty()
+            };
             if let Some(extras) = side.tracks.get(&track.path)
-                && TrackExtras::of(track, |_| None) == TrackExtras::default()
+                && none(track)
             {
                 extras.apply(track, |p| ids.get(p).copied());
                 self.dirty = true;
@@ -880,16 +929,59 @@ impl Collection {
         self.import_into(library, REKORDBOX_FOLDER, true)
     }
 
+    /// Tracks whose file was replaced or relocated here, which rekordbox's
+    /// library still has at the old place until the next save: `library` gets
+    /// the new place, so they aren't read in as second tracks. Returns them as
+    /// they are here, which counts until that save (a converted file's cues
+    /// may be shifted).
+    fn follow_moved(&self, library: &mut XmlLibrary) -> Vec<Track> {
+        let there: std::collections::HashSet<PathBuf> =
+            library.tracks.iter().map(|t| t.file.path.clone()).collect();
+        let moved: HashMap<&PathBuf, &Track> = self
+            .tracks
+            .iter()
+            .filter(|t| !there.contains(&t.path))
+            .filter_map(|t| Some((t.rekordbox_path.as_ref()?, t)))
+            .collect();
+        let mut ours = Vec::new();
+        for track in &mut library.tracks {
+            if let Some(&here) = moved.get(&track.file.path) {
+                track.file.path = here.path.clone();
+                ours.push(here.clone());
+            }
+        }
+        ours
+    }
+
+    /// Points a track at its file's new place (of this size and time);
+    /// everything else about it stays. rekordbox's entry follows on the next
+    /// save into its library.
+    pub fn relocate_track(&mut self, id: u32, path: PathBuf, (size, modified): (u64, u64)) {
+        let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) else { return };
+        if let Some(waiting) = self.added_to_rekordbox.iter_mut().find(|p| **p == track.path) {
+            // Not in rekordbox's library yet: it goes in at the new place.
+            *waiting = path.clone();
+        } else {
+            // Moved twice before a save: still the first place.
+            let known = track.rekordbox_path.take().unwrap_or_else(|| track.path.clone());
+            track.rekordbox_path = Some(known).filter(|known| *known != path);
+        }
+        track.path = path;
+        (track.file_size, track.modified) = (size, modified);
+        self.dirty = true;
+    }
+
     /// Makes the collection rekordbox's library, exactly: reads it like
     /// [`Collection::import_rekordbox`], then removes every track rekordbox
     /// doesn't have (by file; the files stay) and every playlist outside the
     /// `rekordbox` folder and the play history. What RofLoxBox keeps on the
     /// tracks that stay (sections, gain, edits) stays. A library without any
     /// tracks changes nothing: that is one read wrong, not one emptied.
-    pub fn mirror_rekordbox(&mut self, library: XmlLibrary) -> ImportSummary {
+    pub fn mirror_rekordbox(&mut self, mut library: XmlLibrary) -> ImportSummary {
         if library.tracks.is_empty() {
             return ImportSummary::default();
         }
+        let moved = self.follow_moved(&mut library);
         // RofLoxBox's own data as it is now (history lists deleted or
         // changed since the last save included), to give back afterwards.
         self.keep_fixed_folders_on_top();
@@ -899,6 +991,11 @@ impl Collection {
         self.reading_rekordbox = true;
         let mut summary = self.import_rekordbox(library);
         self.reading_rekordbox = false;
+        for ours in moved {
+            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == ours.id) {
+                *track = ours;
+            }
+        }
         // Read again: rekordbox's library is what counts now (tracks added
         // here and not saved into it go with the rest it doesn't have).
         self.removed_from_rekordbox.clear();
@@ -1138,7 +1235,14 @@ impl Collection {
                     track.tempo = xml.tempo;
                 }
                 if !xml.cues.is_empty() {
+                    // The ones rekordbox never got stay.
+                    let more = if self.reading_rekordbox {
+                        cues_beyond_rekordbox(&track.cues)
+                    } else {
+                        Vec::new()
+                    };
                     track.cues = xml.cues;
+                    add_memory(&mut track.cues, &more);
                 }
                 if xml.analysis.is_some() {
                     track.analysis = xml.analysis;
@@ -2018,5 +2122,108 @@ mod tests {
         let (tracks, nodes) = (c.tracks.len(), c.nodes.len());
         assert_eq!(c.mirror_rekordbox(XmlLibrary::default()).removed, 0);
         assert_eq!((c.tracks.len(), c.nodes.len()), (tracks, nodes));
+    }
+
+    /// A relocated track stays one track, in its playlists and with its
+    /// data, when rekordbox's library is read again before the save that
+    /// moves its entry; one not in that library yet goes in at the new place.
+    #[test]
+    fn a_relocated_track_stays_one_track() {
+        let xml = br#"<DJ_PLAYLISTS><COLLECTION>
+            <TRACK TrackID="7" Name="A" Location="file://localhost/old/a.mp3"/>
+            <TRACK TrackID="8" Name="B" Location="file://localhost/b.mp3"/>
+          </COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT">
+            <NODE Name="Set" Type="1" KeyType="0"><TRACK Key="7"/></NODE>
+          </NODE></PLAYLISTS></DJ_PLAYLISTS>"#;
+        let read = || XmlLibrary::parse(xml).unwrap();
+        let place = |c: &Collection, id| {
+            let t = c.track(id).unwrap();
+            (t.path.to_str().unwrap().to_owned(), t.rekordbox_path.clone())
+        };
+        for merge in [false, true] {
+            let mut c = Collection::default();
+            c.mirror_rekordbox(read());
+            c.rekordbox_count = Some(1);
+            let a = c.tracks.iter().find(|t| t.title == "A").unwrap().id;
+            c.update_track(a, |t| t.gain_db = Some(-3.0));
+            c.relocate_track(a, "/new/a.mp3".into(), (5, 6));
+            c.relocate_track(a, "/newer/a.mp3".into(), (5, 6));
+            let moved = ("/newer/a.mp3".to_owned(), Some(PathBuf::from("/old/a.mp3")));
+            assert_eq!(place(&c, a), moved);
+            for _ in 0..2 {
+                let read = read();
+                if merge { c.merge_rekordbox(read) } else { c.mirror_rekordbox(read) };
+                assert_eq!((c.tracks.len(), place(&c, a)), (2, moved.clone()), "merge: {merge}");
+                assert_eq!(c.track(a).unwrap().gain_db, Some(-3.0));
+                let set = c.nodes.iter().find(|n| n.name == "Set").unwrap();
+                assert_eq!(set.tracks, [a]);
+            }
+            // Back where it was: nothing to move.
+            c.relocate_track(a, "/old/a.mp3".into(), (5, 6));
+            assert_eq!(place(&c, a), ("/old/a.mp3".to_owned(), None));
+
+            c.rekordbox_count = Some(1);
+            c.merge(vec![scanned("/new.mp3", "New")]);
+            let new = c.tracks.iter().find(|t| t.title == "New").unwrap().id;
+            c.relocate_track(new, "/there/new.mp3".into(), (5, 6));
+            assert_eq!(place(&c, new), ("/there/new.mp3".to_owned(), None));
+            assert_eq!(c.added_to_rekordbox, [PathBuf::from("/there/new.mp3")]);
+        }
+    }
+
+    /// Rekordbox and players get ten memory points; more stay here, also
+    /// when rekordbox's library is read again or this one is rebuilt.
+    #[test]
+    fn memory_cues_beyond_rekordboxs_stay_here() {
+        let memory = |start: f64| Cue {
+            kind: CueKind::Memory,
+            start,
+            end: None,
+            color: None,
+            name: String::new(),
+            active: false,
+            loop_beats: None,
+        };
+        let hot = Cue { kind: CueKind::Hot(0), ..memory(50.0) };
+        let active = Cue { end: Some(99.0), active: true, ..memory(90.0) };
+        let mut all: Vec<Cue> = (0..12).rev().map(|i| memory(f64::from(i))).collect();
+        all.extend([hot.clone(), active.clone()]);
+        let kept = rekordbox_cues(&all);
+        assert_eq!(kept.len(), 11);
+        assert!(kept.contains(&hot) && kept.contains(&active) && kept.contains(&memory(8.0)));
+        assert_eq!(cues_beyond_rekordbox(&all), [memory(11.0), memory(10.0), memory(9.0)]);
+
+        let xml = |cues: &[Cue]| {
+            let marks: String = cues
+                .iter()
+                .map(|c| format!("<POSITION_MARK Name=\"\" Type=\"0\" Start=\"{}\" Num=\"-1\"/>", c.start))
+                .collect();
+            let text = format!(
+                "<DJ_PLAYLISTS><COLLECTION><TRACK TrackID=\"7\" Name=\"A\" \
+                 Location=\"file://localhost/a.mp3\">{marks}</TRACK></COLLECTION></DJ_PLAYLISTS>"
+            );
+            XmlLibrary::parse(text.as_bytes()).unwrap()
+        };
+        let all: Vec<Cue> = (0..12).map(|i| memory(f64::from(i))).collect();
+        let mut c = Collection::default();
+        c.mirror_rekordbox(xml(&all[..10]));
+        let id = c.tracks[0].id;
+        c.update_track(id, |t| t.cues = all.clone());
+        let starts = |c: &Collection| {
+            let mut starts: Vec<f64> = c.tracks[0].cues.iter().map(|q| q.start).collect();
+            starts.sort_by(f64::total_cmp);
+            starts
+        };
+        c.mirror_rekordbox(xml(&all[..10]));
+        assert_eq!(starts(&c), (0..12).map(f64::from).collect::<Vec<_>>());
+        // One taken out in rekordbox is gone here, the others stay.
+        c.mirror_rekordbox(xml(&all[1..10]));
+        assert_eq!(starts(&c), (1..12).map(f64::from).collect::<Vec<_>>());
+        // The library read anew, with only the side store left.
+        let mut rebuilt = Collection { side: c.side_snapshot(), ..Collection::default() };
+        rebuilt.update_track(id, |_| {});
+        rebuilt.add_tracks(xml(&all[1..11]).tracks);
+        rebuilt.resolve_side();
+        assert_eq!(starts(&rebuilt), (1..12).map(f64::from).collect::<Vec<_>>());
     }
 }

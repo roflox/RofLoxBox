@@ -658,7 +658,7 @@ pub(crate) fn collection_grid(track: &CollectionTrack) -> BeatGrid {
 fn collection_cues(track: &CollectionTrack, original: &[AnlzCue]) -> (CueList, CueList) {
     let mut hot = Vec::new();
     let mut memory = Vec::new();
-    for cue in &track.cues {
+    for cue in &rofloxbox_library::rekordbox_cues(&track.cues) {
         let time_ms = (cue.start * 1000.0).round().max(0.0) as u32;
         let loop_end_ms = cue.end.map(|end| (end * 1000.0).round().max(0.0) as u32);
         let hot_cue = match cue.kind {
@@ -747,7 +747,7 @@ fn basic_hot(cues: &[rofloxbox_library::Cue], original: &[AnlzCue], in_dat: bool
 /// active loop flagged there (where players and RofLoxBox read it from);
 /// entries already in the list keep their details.
 fn basic_memory(cues: &[rofloxbox_library::Cue], original: &[AnlzCue]) -> Vec<AnlzCue> {
-    let mut cues: Vec<AnlzCue> = cues
+    let mut cues: Vec<AnlzCue> = rofloxbox_library::rekordbox_cues(cues)
         .iter()
         .filter(|c| c.kind == CueKind::Memory)
         .map(|cue| {

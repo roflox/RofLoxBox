@@ -12,7 +12,7 @@ pub mod side;
 
 pub use collection::{
     Collection, Cue, CueKind, Derived, EditedField, ImportSummary, Node, NodeKind, Place,
-    SectionMark, TempoMarker, Track, TrackEdit,
+    REKORDBOX_MEMORY_POINTS, SectionMark, TempoMarker, Track, TrackEdit, rekordbox_cues,
 };
 pub use rekordbox_xml::{XmlLibrary, XmlNode, XmlTrack, path_from_location};
 pub use scan::{
