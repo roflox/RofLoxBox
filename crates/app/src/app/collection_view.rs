@@ -2607,6 +2607,7 @@ impl RofLoxBoxApp {
             reorder,
             compatible_with: self.compatible_key(),
         };
+        let (cue_templates, cue_undo) = (&self.config.prefs.cue_templates, self.cue_undo_count());
         let mut actions: Vec<TrackAction> = Vec::new();
         let shown = egui::Frame::new()
             .stroke(stroke)
@@ -2719,6 +2720,13 @@ impl RofLoxBoxApp {
                             if stems.clicked() {
                                 actions.push(TrackAction::PrepareStems(ids.clone()));
                                 ui.close();
+                            }
+                        });
+                        ui.menu_button(fill(tr("Hot cues by template{}"), &[&many]), |ui| {
+                            if let Some(request) =
+                                super::cue_templates::cue_menu(ui, cue_templates, &ids, cue_undo)
+                            {
+                                actions.push(TrackAction::Cues(request));
                             }
                         });
                         if ui
@@ -2880,6 +2888,7 @@ impl RofLoxBoxApp {
                     self.duplicate_entries(playlist, entries);
                 }
                 TrackAction::Analyze(ids, parts) => self.analyze(ids, parts, true),
+                TrackAction::Cues(request) => self.cue_request(request),
                 TrackAction::Convert(ids) => {
                     let replace = self.config.prefs.convert_replace.unwrap_or(false);
                     self.collection_view.converting = Some((ids, replace, false));
@@ -2923,6 +2932,7 @@ enum TrackAction {
     Forget(Vec<u32>),
     Edit(u32),
     Analyze(Vec<u32>, crate::analyze::Parts),
+    Cues(super::cue_templates::CueRequest),
     Convert(Vec<u32>),
     Make(Vec<u32>, crate::stems::Recipe),
     PrepareStems(Vec<u32>),

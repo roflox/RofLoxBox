@@ -78,6 +78,12 @@ the first start, sections and queuing, stems, EDIT and controllers.
   **Preferences → Analysis → Sections** chooses between RofLoxBox's
   sections and the ones already in the analysis files; sections you set by
   hand always win.
+- **Hot cues by template**: a template says where hot cues go by a track's
+  sections, like C at the start of the first drop, B 32 beats before it and
+  A 64. Right-click tracks → **Hot cues by template** to set them (it can be
+  undone), or to learn a template from tracks that have their cues. **Edit
+  templates…** opens the window to make them: click a section to put a cue
+  there, drag the cue to move it.
 
 ### Mixer and effects
 

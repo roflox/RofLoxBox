@@ -365,6 +365,8 @@ pub struct Preferences {
     pub track_end_warning: u32,
     /// What the Pad FX pads do, A to P.
     pub pad_fx: Vec<crate::effects::PadFxSlot>,
+    /// Where hot cues go by a track's sections.
+    pub cue_templates: Vec<crate::cue_template::Template>,
     /// No jumping by clicking the small waveform (overview) of a playing
     /// deck. Its own key: the old `needle_lock` was on by default and also
     /// locked the big waveform.
@@ -445,6 +447,7 @@ impl Default for Preferences {
             auto_gain: true,
             track_end_warning: 30,
             pad_fx: crate::effects::PadFxSlot::defaults(),
+            cue_templates: crate::cue_template::Template::defaults(),
             needle_lock: false,
             memory_call_lock: true,
             key_notation: Default::default(),

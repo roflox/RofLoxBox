@@ -276,6 +276,7 @@ impl RofLoxBoxApp {
         let Some(track) = &self.decks[index].track else { return };
         let Some(current) = track.sections.get(i).map(|s| s.kind) else { return };
         let edited = track.sections_edited;
+        let id = track.from_collection.then_some(track.id);
         ui.strong(fill(tr("Section: {}"), &[&current.label()]));
         let mut change = None;
         for kind in CHOICES {
@@ -293,6 +294,23 @@ impl RofLoxBoxApp {
         }
         if ui.add_enabled(edited, Button::new(tr("Back to the analysis"))).clicked() {
             change = Some(Change::Revert);
+        }
+        if let Some(id) = id {
+            ui.separator();
+            let undo = self.cue_undo_count();
+            let templates = &self.config.prefs.cue_templates;
+            let request = ui
+                .menu_button(tr("Hot cues by template"), |ui| {
+                    super::cue_templates::cue_menu(ui, templates, &[id], undo)
+                })
+                .inner
+                .flatten();
+            if let Some(request) = request {
+                self.cue_request(request);
+                self.waveform_handles.menu = None;
+                ui.close();
+                return;
+            }
         }
         let Some(change) = change else { return };
         let deck = &mut self.decks[index];

@@ -15,6 +15,7 @@ mod browser;
 mod config;
 mod convert;
 mod controller;
+mod cue_template;
 mod deck;
 mod effects;
 mod lang;

@@ -2,6 +2,7 @@
 
 mod collection_view;
 mod convert_view;
+mod cue_templates;
 mod deck_view;
 mod explorer_view;
 mod history;
@@ -141,6 +142,7 @@ pub struct RofLoxBoxApp {
     source: Source,
     collection: Collection,
     collection_view: CollectionView,
+    cue_templates: cue_templates::CueTemplates,
     /// Files dragged in from the file manager.
     os_drag: crate::os_drop::OsDrag,
     /// A drag played by itself (`ROFLOXBOX_DRAG`, a test aid).
@@ -325,6 +327,7 @@ impl RofLoxBoxApp {
             source: Source::Collection,
             collection: Collection::default(),
             collection_view: CollectionView::default(),
+            cue_templates: cue_templates::CueTemplates::new(),
             os_drag: crate::os_drop::OsDrag::new(),
             scripted_drag: crate::os_drop::ScriptedDrag::from_env(),
             explorer: Default::default(),
@@ -2072,6 +2075,7 @@ impl eframe::App for RofLoxBoxApp {
         self.convert_dialog(ctx);
         self.cleanup_dialog(ctx);
         self.edit_dialog(ctx);
+        self.cue_templates_window(ctx);
         if self.show_prefs {
             self.prefs_window(ctx);
         }
@@ -3752,6 +3756,14 @@ impl RofLoxBoxApp {
                     }
                     PrefsTab::Analysis => {
                         prefs_changed |= analysis_prefs(ui, &mut self.config.prefs);
+                        ui.separator();
+                        if ui
+                            .button(tr("Hot cue templates…"))
+                            .on_hover_text(tr("Set a track's hot cues by its sections and beat grid."))
+                            .clicked()
+                        {
+                            self.open_cue_templates();
+                        }
                         return;
                     }
                     PrefsTab::Edit => {
