@@ -4,6 +4,7 @@
 //! run at quite the same rate, so the mirror keeps a little audio queued
 //! and plays a touch faster or slower to keep it there.
 
+use rofloxbox_lang::{data, fill, tr};
 use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
@@ -51,7 +52,7 @@ impl Mirror {
         let name =
             device.description().map(|d| d.name().to_owned()).unwrap_or_else(|_| "unknown".into());
         let default =
-            device.default_output_config().context("reading the device's output format")?;
+            device.default_output_config().context(tr("reading the device's output format"))?;
         let usable = |f: SampleFormat| matches!(f, SampleFormat::F32 | SampleFormat::I16 | SampleFormat::I32);
         // At the mixer's rate when the device can; else resampled.
         let config = device
@@ -76,7 +77,7 @@ impl Mirror {
             SampleFormat::F32 => build::<f32>(&device, config, output)?,
             SampleFormat::I16 => build::<i16>(&device, config, output)?,
             SampleFormat::I32 => build::<i32>(&device, config, output)?,
-            other => bail!("unsupported sample format {other}"),
+            other => bail!(fill(tr("unsupported sample format {}"), &[&data(other.to_string())])),
         };
         stream.play()?;
         Ok((Self { _stream: stream, device: name }, MirrorTap { queue: producer }))

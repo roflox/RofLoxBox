@@ -3,7 +3,7 @@ use std::io;
 /// Errors produced while reading Pioneer DJ file formats.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("I/O error: {0}")]
+    #[error("I/O error")]
     Io(#[from] io::Error),
 
     #[error("read of {len} bytes at offset {offset:#x} is out of bounds")]

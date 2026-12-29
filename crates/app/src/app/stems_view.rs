@@ -1,12 +1,13 @@
 //! Making tracks from stems (Make → acapella, instrumental, …) and the Stems
 //! page of Preferences.
 
-use crate::lang::{fill, tr};
+use crate::gui::{Show as _};
+use crate::lang::{data, fill, keep, tr};
 use crate::tour::Tag as _;
 use std::path::PathBuf;
 
 use rofloxbox_library::Derived;
-use eframe::egui::{self, RichText, Ui};
+use crate::gui::{self as egui, RichText, Ui};
 
 use super::{RofLoxBoxApp, WARN};
 use crate::deck::Stems;
@@ -49,7 +50,7 @@ impl RofLoxBoxApp {
                 makes: vec![(recipe.clone(), path)],
             });
         }
-        self.status = Some(fill(tr("{} queued with {} ({} waiting)"), &[&recipe.label, &model.name, &self.stems.pending()]));
+        self.status = Some(fill(tr("{} queued with {} ({} waiting)"), &[&data(&recipe.label), &data(&model.name), &self.stems.pending()]));
     }
 
     /// Separates tracks ahead of time, so they load with their stems.
@@ -65,7 +66,7 @@ impl RofLoxBoxApp {
                 makes: Vec::new(),
             });
         }
-        self.status = Some(fill(tr("Getting stems ready with {} ({} waiting)"), &[&model.name, &self.stems.pending()]));
+        self.status = Some(fill(tr("Getting stems ready with {} ({} waiting)"), &[&data(&model.name), &self.stems.pending()]));
     }
 
     /// Starts separating a deck's track for live stems (from the cache when
@@ -180,9 +181,9 @@ impl RofLoxBoxApp {
                     let more = if waiting > 0 {
                         crate::lang::fill(tr(" ({} more waiting)"), &[&waiting])
                     } else {
-                        String::new()
+                        data(String::new())
                     };
-                    self.status = Some(fill(tr("Separating {}{}{}"), &[&title, &done, &more]));
+                    self.status = Some(fill(tr("Separating {}{}{}"), &[&data(title), &data(done), &more]));
                 }
                 Event::Live { deck, input, stems } => {
                     // A track loaded since then keeps its own.
@@ -198,16 +199,16 @@ impl RofLoxBoxApp {
                             Derived { original: track, stems: recipe.keep.clone(), model };
                         self.collection
                             .add_derived(track, file, &recipe.suffix, derived)
-                            .ok_or_else(|| anyhow::anyhow!("the original track is gone"))
+                            .ok_or_else(|| anyhow::anyhow!(tr("the original track is gone")))
                     });
                     match made {
                         Ok(id) => {
                             let title = self.collection.track(id).map(|t| t.title.clone());
-                            self.status = Some(fill(tr("Made {}"), &[&title.unwrap_or_default()]));
+                            self.status = Some(fill(tr("Made {}"), &[&data(title.unwrap_or_default())]));
                         }
                         Err(err) => {
                             self.collection_view.error =
-                                Some(crate::lang::fill(tr("Could not add {}: {}"), &[&path.display(), &format!("{:#}", err)]))
+                                Some(crate::lang::fill(tr("Could not add {}: {}"), &[&path.display(), &crate::lang::why(&err)]))
                         }
                     }
                 }
@@ -216,7 +217,7 @@ impl RofLoxBoxApp {
                         self.decks[d].stems = Stems::Failed;
                     }
                     self.collection_view.error =
-                        Some(crate::lang::fill(tr("Could not separate {}: {}"), &[&title, &error]));
+                        Some(crate::lang::fill(tr("Could not separate {}: {}"), &[&data(title), &error]));
                 }
             }
         }
@@ -246,9 +247,9 @@ impl RofLoxBoxApp {
                     self.config.prefs.stem_model = id.to_owned();
                 }
                 let name = self.stem_models.0.iter().find(|m| m.id == id).map(|m| m.name.clone());
-                self.status = Some(fill(tr("{} is ready"), &[&name.unwrap_or_else(|| id.to_owned())]));
+                self.status = Some(fill(tr("{} is ready"), &[&data(name.unwrap_or_else(|| id.to_owned()))]));
             }
-            Err(err) if err == "stopped" => {}
+            Err(err) if err == keep!("stopped") => {}
             Err(err) => self.collection_view.error = Some(crate::lang::fill(tr("Downloading the model: {}"), &[&err])),
         }
     }
@@ -279,14 +280,14 @@ impl RofLoxBoxApp {
     /// A model there is: chosen with its radio button.
     fn model_row(&mut self, ui: &mut Ui, model: &StemModel, chosen: Option<&str>) {
         ui.horizontal(|ui| {
-            if ui.radio(chosen == Some(model.id.as_str()), &model.name).clicked() {
+            if ui.radio(chosen == Some(model.id.as_str()), data(&model.name)).clicked() {
                 self.config.prefs.stem_model = model.id.clone();
             }
-            ui.label(RichText::new(model.stems.join(", ")).small().weak());
+            ui.label(RichText::new(data(model.stems.join(", "))).small().weak());
             let tag = match stems::tool(model) {
-                _ if model.built_in() => tr("built in").to_owned(),
-                Some(tool) => crate::lang::fill(tr("uses {}"), &[&tool]),
-                None => String::new(),
+                _ if model.built_in() => tr("built in"),
+                Some(tool) => crate::lang::fill(tr("uses {}"), &[&data(tool)]),
+                None => data(String::new()),
             };
             ui.label(RichText::new(tag).small().italics().weak());
         });
@@ -302,7 +303,7 @@ impl RofLoxBoxApp {
                             .desired_width(90.0)
                             .show_percentage(),
                     );
-                    ui.label(offer.name);
+                    ui.label(keep!("{}", offer.name));
                     if ui.small_button(tr("Stop")).clicked() {
                         download.cancel();
                     }
@@ -318,11 +319,11 @@ impl RofLoxBoxApp {
                         self.stem_download =
                             Some(stems::download::Download::start(offer, stems::models_dir()));
                     }
-                    ui.label(RichText::new(offer.name).weak());
-                    ui.label(RichText::new(offer.stems.join(", ")).small().weak());
-                    let mut about = format!("{} MB", offer.megabytes());
-                    if !offer.about.is_empty() {
-                        about = format!("{}, {about}", offer.about);
+                    ui.label(RichText::new(keep!("{}", offer.name)).weak());
+                    ui.label(RichText::new(data(offer.stems.join(", "))).small().weak());
+                    let mut about = keep!("{} MB", offer.megabytes());
+                    if let Some(more) = offer.about {
+                        about = keep!("{}, {about}", more.tr());
                     }
                     ui.label(RichText::new(about).small().italics().weak());
                 }
@@ -341,12 +342,12 @@ impl RofLoxBoxApp {
                 (Some(python), _) if !python.is_file() => {
                     (crate::lang::fill(tr("{} (not there)"), &[&python.display()]), Some(WARN))
                 }
-                (Some(python), Some(_)) => (python.display().to_string(), None),
+                (Some(python), Some(_)) => (data(python.display()), None),
                 (Some(python), None) => (crate::lang::fill(tr("{} (found)"), &[&python.display()]), None),
                 (None, _) if model.as_ref().is_some_and(stems::uses_demucs) => {
-                    (tr("not found").to_owned(), Some(WARN))
+                    (tr("not found"), Some(WARN))
                 }
-                (None, _) => (tr("not used by this model").to_owned(), None),
+                (None, _) => (tr("not used by this model"), None),
             };
             let text = RichText::new(text).small();
             ui.label(match color {
@@ -394,7 +395,7 @@ impl RofLoxBoxApp {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.config.prefs.keep_stems, tr("Keep stems on disk"));
             crate::widgets::help(ui, tr("Keeps stems between runs (up to 2 GB)."));
-            ui.label(RichText::new(fill(tr("{} GB now"), &[&format!("{:.1}", bytes as f64 / 1e9)])).small().weak());
+            ui.label(RichText::new(fill(tr("{} GB now"), &[&keep!("{:.1}", bytes as f64 / 1e9)])).small().weak());
             if ui
                 .add_enabled(bytes > 0 && !separating, egui::Button::new(tr("Delete now")))
                 .on_disabled_hover_text(tr("Not while separating"))
@@ -412,7 +413,7 @@ impl RofLoxBoxApp {
         let p = &mut self.config.prefs;
         let before = (p.stems_live_share, p.stems_make_share, p.stems_threads);
         let percent = |v: f64, _| format!("{v:.0} %");
-        egui::Grid::new("stem limits").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+        egui::Grid::new("stem limits").num_columns(2).spacing([12.0, 4.0]).show_in(ui, |ui| {
             ui.label(tr("Stems on the decks")).on_hover_text(
                 tr("The most of the GPU or processor separating for the decks may use. \
                  Lower keeps drawing and the rest of the app smooth; still fast enough \
@@ -470,17 +471,17 @@ impl RofLoxBoxApp {
         let open = std::mem::take(&mut self.open_stem_presets).then_some(true);
         let presets = egui::CollapsingHeader::new(tr("Add a model that uses another tool"))
             .open(open)
-            .show(ui, |ui| {
+            .show_in(ui, |ui| {
                 for preset in &stems::PRESETS {
                     ui.horizontal(|ui| {
                         let there = self.stem_models.0.iter().any(|m| m.id == preset.id);
-                        if ui.add_enabled(!there, egui::Button::new(preset.name)).clicked() {
+                        if ui.add_enabled(!there, egui::Button::new(keep!("{}", preset.name))).clicked() {
                             match stems::add_preset(&dir, preset) {
                                 Ok(()) => {
                                     self.stem_models = stems::load_models(&dir);
-                                    self.status = Some(fill(tr("Added {}; it needs the tool installed: {}"), &[&preset.name, &preset.install]));
+                                    self.status = Some(fill(tr("Added {}; it needs the tool installed: {}"), &[&keep!("{}", preset.name), &keep!("{}", preset.install)]));
                                 }
-                                Err(err) => self.collection_view.error = Some(format!("{err:#}")),
+                                Err(err) => self.collection_view.error = Some(crate::lang::why(&err)),
                             }
                         }
                     });
@@ -491,7 +492,7 @@ impl RofLoxBoxApp {
             Some(body) => presets.header_response.union(body),
             None => presets.header_response,
         };
-        presets.tour(crate::tour::Target::StemPresets);
+        egui::Response::from(presets).tour(crate::tour::Target::StemPresets);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("Live stems")).strong().size(15.0));
@@ -531,7 +532,7 @@ impl RofLoxBoxApp {
             crate::widgets::help(ui, tr("24-bit WAV, cues and grid stay in place."));
         });
         let folder = self.stems_folder();
-        ui.label(folder.display().to_string());
+        ui.label(data(folder.display().to_string()));
         ui.horizontal(|ui| {
             if ui.button(tr("Choose folder…")).clicked()
                 && let Some(picked) = rfd::FileDialog::new()

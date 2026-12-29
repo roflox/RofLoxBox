@@ -4,13 +4,18 @@
 //! Explorer, shortcuts and the taskbar. Needs a resource compiler (Visual
 //! Studio's rc.exe, or llvm-rc); without one the .exe builds without it.
 
+#[path = "build/texts.rs"]
+mod texts;
+
 use std::path::Path;
 use std::process::Command;
 
 fn main() {
     version();
     check_tours();
+    texts::check();
     languages();
+    default_language();
     let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/icons/RofLoxBox.ico");
     println!("cargo:rerun-if-changed={}", ico.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -106,6 +111,18 @@ fn languages() {
     list.push_str("]\n");
     let out = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("languages.rs");
     std::fs::write(out, list).expect("writing languages.rs");
+}
+
+fn default_language() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    println!("cargo:rerun-if-env-changed=GITHUB_REPOSITORY");
+    println!("cargo:rerun-if-changed={}", root.join(".git/config").display());
+    let origin = std::env::var("GITHUB_REPOSITORY").ok().or_else(|| {
+        let git = Command::new("git").args(["remote", "get-url", "origin"]).current_dir(&root).output().ok()?;
+        git.status.success().then(|| String::from_utf8_lossy(&git.stdout).into_owned())
+    });
+    let home = origin.is_none_or(|o| o.trim().is_empty() || o.to_lowercase().contains("roflox/"));
+    println!("cargo:rustc-env=ROFLOXBOX_LANGUAGE={}", if home { "en" } else { "cs" });
 }
 
 /// Fails the build when a guided tour (`tours/*.toml`) would not work: a

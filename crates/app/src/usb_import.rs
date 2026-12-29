@@ -2,6 +2,7 @@
 //! rekordbox's analysis files are copied to this computer (the stick will be
 //! unplugged), and tracks, beat grids, cues and playlists come along.
 
+use crate::lang::{fill, tr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -74,7 +75,7 @@ fn run(request: &ImportRequest, done: &AtomicUsize, cancel: &AtomicBool) -> Resu
     let mut missing = 0;
     for track in &request.tracks {
         if cancel.load(Ordering::Relaxed) {
-            anyhow::bail!("cancelled");
+            anyhow::bail!(tr("cancelled"));
         }
         match import_track(request, track)? {
             Some(xml) => tracks.push(xml),
@@ -96,9 +97,9 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
     }
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
+            .with_context(|| fill(tr("creating {}"), &[&parent.display()]))?;
     }
-    std::fs::copy(from, to).with_context(|| format!("copying {}", from.display()))?;
+    std::fs::copy(from, to).with_context(|| fill(tr("copying {}"), &[&from.display()]))?;
     Ok(())
 }
 

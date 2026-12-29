@@ -1,7 +1,7 @@
 //! Parts of the mixer and the FX strip that can be hidden one by one or a
 //! group at a time (View menu). Saved in the config as the hidden ones.
 
-use crate::lang::{msg, tr};
+use crate::lang::{Msg, Text, keep, msg, tr};
 use serde::{Deserialize, Serialize};
 
 /// A piece of the on-screen mixer.
@@ -26,7 +26,7 @@ pub enum MixerPart {
 
 impl MixerPart {
     /// Groups for the View menu: (name, parts).
-    pub const GROUPS: [(&'static str, &'static [MixerPart]); 4] = [
+    pub const GROUPS: [(Msg, &'static [MixerPart]); 4] = [
         (
             msg("Channels"),
             &[
@@ -46,13 +46,13 @@ impl MixerPart {
         (msg("Crossfader"), &[Self::Crossfader, Self::ChannelOrder]),
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            Self::Trim => "TRIM",
-            Self::High => "HI",
-            Self::Mid => "MID",
-            Self::Low => "LOW",
-            Self::Filter => "FILTER",
+            Self::Trim => keep!("TRIM"),
+            Self::High => keep!("HI"),
+            Self::Mid => keep!("MID"),
+            Self::Low => keep!("LOW"),
+            Self::Filter => keep!("FILTER"),
             Self::ChannelCue => tr("CUE (headphones)"),
             Self::Fader => tr("Channel fader"),
             Self::ChannelMeter => tr("Channel level meter"),
@@ -77,14 +77,14 @@ pub enum FxPart {
 }
 
 impl FxPart {
-    pub const GROUPS: [(&'static str, &'static [FxPart]); 1] =
+    pub const GROUPS: [(Msg, &'static [FxPart]); 1] =
         [(msg("FX and sampler"), &[Self::BeatFx, Self::ColorFx, Self::MasterCue, Self::Sampler])];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
             Self::BeatFx => tr("Beat FX"),
             Self::ColorFx => tr("Color FX"),
-            Self::MasterCue => "MASTER CUE",
+            Self::MasterCue => keep!("MASTER CUE"),
             Self::Sampler => tr("Sampler"),
         }
     }
@@ -94,9 +94,9 @@ impl FxPart {
 /// (half-ticked when only some are shown), each part has its own below it.
 /// `hidden` lists what is not shown. Returns whether anything changed.
 pub fn grouped_checkboxes<T: Copy + PartialEq>(
-    ui: &mut eframe::egui::Ui,
-    groups: &[(&str, &[T])],
-    label: impl Fn(T) -> &'static str,
+    ui: &mut crate::gui::Ui,
+    groups: &[(Msg, &[T])],
+    label: impl Fn(T) -> Text,
     hidden: &mut Vec<T>,
 ) -> bool {
     let mut changed = false;
@@ -105,7 +105,7 @@ pub fn grouped_checkboxes<T: Copy + PartialEq>(
         let mut all = shown == parts.len();
         let some = shown > 0 && !all;
         let group =
-            eframe::egui::Checkbox::new(&mut all, eframe::egui::RichText::new(tr(name)).strong())
+            crate::gui::Checkbox::new(&mut all, crate::gui::RichText::new(name.tr()).strong())
                 .indeterminate(some);
         if ui.add(group).clicked() {
             hidden.retain(|h| !parts.contains(h));
@@ -114,7 +114,7 @@ pub fn grouped_checkboxes<T: Copy + PartialEq>(
             }
             changed = true;
         }
-        ui.indent(name, |ui| {
+        ui.indent(name.id(), |ui| {
             for &part in parts {
                 let mut on = !hidden.contains(&part);
                 if ui.checkbox(&mut on, label(part)).changed() {

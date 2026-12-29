@@ -12,6 +12,7 @@ rofloxbox-audio = { version = "0.1.0", path = "../audio" }
 rofloxbox-control = { version = "0.1.0", path = "../control" }
 rofloxbox-analysis = { version = "0.1.0", path = "../analysis" }
 rofloxbox-formats = { version = "0.1.0", path = "../formats" }
+rofloxbox-lang = { version = "0.1.0", path = "../lang" }
 rofloxbox-library = { version = "0.1.0", path = "../library" }
 # Drawn with OpenGL or wgpu (Metal, Vulkan, DirectX 12), as Preferences
 # choose.

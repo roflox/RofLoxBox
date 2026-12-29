@@ -1,5 +1,6 @@
 //! The collection model and its storage.
 
+use rofloxbox_lang::{fill, tr};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -463,7 +464,7 @@ fn nodes_print(nodes: &[Node]) -> u64 {
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     let temporary = path.with_extension("json.tmp");
     std::fs::write(&temporary, bytes)?;
-    std::fs::rename(&temporary, path).with_context(|| format!("saving {}", path.display()))
+    std::fs::rename(&temporary, path).with_context(|| fill(tr("saving {}"), &[&path.display()]))
 }
 
 /// Cues, grid, BPM and key: a made track has the original's timing, as the
@@ -496,9 +497,9 @@ impl Collection {
         let source = if splitting { legacy.as_path() } else { path };
         let mut collection: Collection = match std::fs::read(source) {
             Ok(bytes) => serde_json::from_slice(&bytes)
-                .with_context(|| format!("reading {}", source.display()))?,
+                .with_context(|| fill(tr("reading {}"), &[&source.display()]))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Collection::default(),
-            Err(e) => return Err(e).with_context(|| format!("opening {}", source.display())),
+            Err(e) => return Err(e).with_context(|| fill(tr("opening {}"), &[&source.display()])),
         };
         collection.path = path.to_path_buf();
         collection.next_track = collection
@@ -510,11 +511,11 @@ impl Collection {
         match std::fs::read(&side_path) {
             Ok(bytes) => {
                 let side: SideStore = serde_json::from_slice(&bytes)
-                    .with_context(|| format!("reading {}", side_path.display()))?;
+                    .with_context(|| fill(tr("reading {}"), &[&side_path.display()]))?;
                 collection.apply_side(side);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("opening {}", side_path.display())),
+            Err(e) => return Err(e).with_context(|| fill(tr("opening {}"), &[&side_path.display()])),
         }
         collection.keep_fixed_folders_on_top();
         if splitting {

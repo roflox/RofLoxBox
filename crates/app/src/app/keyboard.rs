@@ -4,12 +4,13 @@
 //! keyboard; in 4-deck mode they follow the side's active deck. Preferences
 //! can move them; only the changes are saved, so defaults stay here.
 
-use crate::lang::{fill, tr};
+use crate::gui::{Show as _};
+use crate::lang::{Msg, Text, data, fill, keep, msg, tr};
 use std::collections::{BTreeMap, HashMap};
 
 use rofloxbox_audio::Command;
 use rofloxbox_control::{DeckAction, GlobalAction, Value};
-use eframe::egui::{self, Event, Key, Modifiers, RichText};
+use crate::gui::{self as egui, Event, Key, Modifiers, RichText};
 
 use super::RofLoxBoxApp;
 use crate::config::Preferences;
@@ -64,12 +65,12 @@ struct Combo {
 
 impl Combo {
     /// As shown in Preferences.
-    fn label(self) -> String {
+    fn label(self) -> Text {
         let (command, alt) =
             if cfg!(target_os = "macos") { ("Cmd", "Option") } else { ("Ctrl", "Alt") };
         let mut parts = self.mods.names(["Shift", command, "Ctrl", alt]);
         parts.push(self.key.symbol_or_name());
-        parts.join(" + ")
+        data(parts.join(" + "))
     }
 
     /// As saved in the config.
@@ -134,27 +135,37 @@ struct Binding {
     /// Left or right deck; none for what is not a deck's.
     side: Option<usize>,
     action: KeyAction,
-    label: String,
+    /// What it does, in English (it is in its id); `{}` stands for `value`.
+    name: Msg,
+    value: String,
     /// The heading it is listed under.
-    section: &'static str,
+    section: Msg,
 }
 
 impl Binding {
     /// Names it in the config.
     fn id(&self) -> String {
+        let name = self.name.id().replace("{}", &self.value);
         match self.side {
-            Some(0) => format!("left {}", self.label),
-            Some(_) => format!("right {}", self.label),
-            None => self.label.clone(),
+            Some(0) => format!("left {name}"),
+            Some(_) => format!("right {name}"),
+            None if self.section == EDIT_MODE => format!("{EDIT}{name}"),
+            None => name,
         }
     }
 
+    /// What it does, as shown.
+    fn label(&self) -> Text {
+        fill(self.name.tr(), &[&data(&self.value)])
+    }
+
     /// Names it to the user.
-    fn title(&self) -> String {
+    fn title(&self) -> Text {
         match self.side {
-            Some(0) => format!("{} (left)", self.label),
-            Some(_) => format!("{} (right)", self.label),
-            None => self.label.clone(),
+            Some(0) => fill(tr("{} (left)"), &[&self.label()]),
+            Some(_) => fill(tr("{} (right)"), &[&self.label()]),
+            None if self.section == EDIT_MODE => keep!("{EDIT}{}", self.label()),
+            None => self.label(),
         }
     }
 }
@@ -237,7 +248,7 @@ const LOOP_EIGHTHS: [i32; 8] = [2, 4, 8, 16, 32, 64, 128, 256];
 fn eighths_label(eighths: i32) -> String {
     match eighths {
         4 => "½".to_owned(),
-        _ => crate::effects::beat_label(f64::from(eighths) / 8.0),
+        _ => crate::effects::beat_label(f64::from(eighths) / 8.0).into(),
     }
 }
 
@@ -248,134 +259,138 @@ fn hand_bindings(side: usize, hand: &Hand, out: &mut Vec<Binding>) {
     const SHIFT: Mods = Mods::SHIFT;
     const COMMAND: Mods = Mods::COMMAND;
     let key = |mods, key| Some(Combo { key, mods });
-    let mut section: &str;
-    let mut add = |section: &'static str, combo: Option<Combo>, action, label: String| {
-        out.push(Binding { combo, side: Some(side), action, label, section });
+    let mut section: Msg;
+    let mut add = |section, combo: Option<Combo>, action, name, value: String| {
+        out.push(Binding { combo, side: Some(side), action, name, value, section });
     };
     // Playback.
     for (combo, action, label) in [
-        (key(PLAIN, hand.play), Deck(D::PlayPause), "Play/Pause"),
-        (key(PLAIN, hand.cue), Deck(D::Cue), "Cue"),
-        (key(SHIFT, hand.cue), Deck(D::JumpToStart), "Back to the start"),
-        (key(PLAIN, hand.sync), Deck(D::Sync), "Beat Sync"),
-        (key(SHIFT, hand.sync), Deck(D::SyncMaster), "Beat Sync Master"),
-        (key(SHIFT, hand.master_tempo), Deck(D::KeyLock), "Master Tempo"),
-        (key(PLAIN, hand.bend_down), Bend(-1), "Pitch bend −"),
-        (key(PLAIN, hand.bend_up), Bend(1), "Pitch bend +"),
-        (key(SHIFT, hand.bend_down), Tempo(-1), "Tempo − 0.1%"),
-        (key(SHIFT, hand.bend_up), Tempo(1), "Tempo + 0.1%"),
-        (None, Deck(D::TempoRangeCycle), "Tempo range"),
-        (key(SHIFT, hand.load), Deck(D::Load), "Load selected track"),
-        (key(hand.vinyl.0, hand.vinyl.1), Deck(D::Vinyl), "Vinyl mode"),
-        (None, Deck(D::Slip), "Slip"),
-        (key(SHIFT, hand.queue_mode), Deck(D::QueueMode), "Queue mode"),
-        (None, Deck(D::Quantize), "Quantize"),
-        (None, Deck(D::TapBpm), "Tap BPM"),
+        (key(PLAIN, hand.play), Deck(D::PlayPause), msg("Play/Pause")),
+        (key(PLAIN, hand.cue), Deck(D::Cue), msg("Cue")),
+        (key(SHIFT, hand.cue), Deck(D::JumpToStart), msg("Back to the start")),
+        (key(PLAIN, hand.sync), Deck(D::Sync), msg("Beat Sync")),
+        (key(SHIFT, hand.sync), Deck(D::SyncMaster), msg("Beat Sync Master")),
+        (key(SHIFT, hand.master_tempo), Deck(D::KeyLock), msg("Master Tempo")),
+        (key(PLAIN, hand.bend_down), Bend(-1), msg("Pitch bend −")),
+        (key(PLAIN, hand.bend_up), Bend(1), msg("Pitch bend +")),
+        (key(SHIFT, hand.bend_down), Tempo(-1), msg("Tempo − 0.1%")),
+        (key(SHIFT, hand.bend_up), Tempo(1), msg("Tempo + 0.1%")),
+        (None, Deck(D::TempoRangeCycle), msg("Tempo range")),
+        (key(SHIFT, hand.load), Deck(D::Load), msg("Load selected track")),
+        (key(hand.vinyl.0, hand.vinyl.1), Deck(D::Vinyl), msg("Vinyl mode")),
+        (None, Deck(D::Slip), msg("Slip")),
+        (key(SHIFT, hand.queue_mode), Deck(D::QueueMode), msg("Queue mode")),
+        (None, Deck(D::Quantize), msg("Quantize")),
+        (None, Deck(D::TapBpm), msg("Tap BPM")),
     ] {
-        add("Playback", combo, action, label.to_owned());
+        add(msg("Playback"), combo, action, label, String::new());
     }
     // Hot cues A–H: the first four on keys.
-    section = "Hot cues";
+    section = msg("Hot cues");
     for n in 0..8u8 {
         let name = char::from(b'A' + n);
         let hand_key = hand.hot_cues.get(usize::from(n)).copied();
-        add(section, hand_key.and_then(|k| key(PLAIN, k)), Deck(D::HotCue(n)), format!("Hot cue {name}"));
+        add(section, hand_key.and_then(|k| key(PLAIN, k)), Deck(D::HotCue(n)), msg("Hot cue {}"), name.to_string());
     }
     for n in 0..8u8 {
         let name = char::from(b'A' + n);
         let hand_key = hand.hot_cues.get(usize::from(n)).copied();
         let combo = hand_key.and_then(|k| key(Mods::SHIFT_COMMAND, k));
-        add(section, combo, Deck(D::HotCueDelete(n)), format!("Clear hot cue {name}"));
+        add(section, combo, Deck(D::HotCueDelete(n)), msg("Clear hot cue {}"), name.to_string());
     }
     for n in 0..8u8 {
         let name = char::from(b'A' + n);
-        add(section, None, Deck(D::HotCueGate(n)), format!("Hot cue {name} (held)"));
+        add(section, None, Deck(D::HotCueGate(n)), msg("Hot cue {} (held)"), name.to_string());
     }
-    add(section, None, Deck(D::HotCueGateMode), "Hot cue gate on/off".to_owned());
+    add(section, None, Deck(D::HotCueGateMode), msg("Hot cue gate on/off"), String::new());
     // Memory cues.
     for (combo, action, label) in [
-        (key(PLAIN, hand.memory_prev), Deck(D::MemoryPrev), "Previous memory cue"),
-        (key(PLAIN, hand.memory_next), Deck(D::MemoryNext), "Next memory cue"),
-        (key(SHIFT, hand.memory_next), Deck(D::MemorySet), "Set memory cue"),
-        (key(SHIFT, hand.memory_prev), Deck(D::MemoryDelete), "Delete memory cue"),
+        (key(PLAIN, hand.memory_prev), Deck(D::MemoryPrev), msg("Previous memory cue")),
+        (key(PLAIN, hand.memory_next), Deck(D::MemoryNext), msg("Next memory cue")),
+        (key(SHIFT, hand.memory_next), Deck(D::MemorySet), msg("Set memory cue")),
+        (key(SHIFT, hand.memory_prev), Deck(D::MemoryDelete), msg("Delete memory cue")),
     ] {
-        add("Memory cues", combo, action, label.to_owned());
+        add(msg("Memory cues"), combo, action, label, String::new());
     }
     // Loops: each beat loop length, ½ … 8 on keys.
-    section = "Loops";
+    section = msg("Loops");
     for (combo, action, label) in [
-        (key(PLAIN, hand.loop_in), Deck(D::LoopIn), "Loop In"),
-        (key(PLAIN, hand.loop_out), Deck(D::LoopOut), "Loop Out"),
-        (key(PLAIN, hand.reloop), Deck(D::ReloopExit), "Reloop/Exit"),
-        (key(SHIFT, hand.loop_in), Deck(D::LoopResizeHalf), "Loop ½"),
-        (key(SHIFT, hand.reloop), Deck(D::LoopResizeDouble), "Loop ×2"),
-        (key(SHIFT, hand.loop_out), Deck(D::AutoLoop), "4-beat loop on/off"),
-        (None, Deck(D::ActiveLoop), "Active loop on/off"),
-        (None, Deck(D::LoopMoveBack), "Move loop back"),
-        (None, Deck(D::LoopMoveForward), "Move loop forward"),
+        (key(PLAIN, hand.loop_in), Deck(D::LoopIn), msg("Loop In")),
+        (key(PLAIN, hand.loop_out), Deck(D::LoopOut), msg("Loop Out")),
+        (key(PLAIN, hand.reloop), Deck(D::ReloopExit), msg("Reloop/Exit")),
+        (key(SHIFT, hand.loop_in), Deck(D::LoopResizeHalf), msg("Loop ½")),
+        (key(SHIFT, hand.reloop), Deck(D::LoopResizeDouble), msg("Loop ×2")),
+        (key(SHIFT, hand.loop_out), Deck(D::AutoLoop), msg("4-beat loop on/off")),
+        (None, Deck(D::ActiveLoop), msg("Active loop on/off")),
+        (None, Deck(D::LoopMoveBack), msg("Move loop back")),
+        (None, Deck(D::LoopMoveForward), msg("Move loop forward")),
     ] {
-        add(section, combo, action, label.to_owned());
+        add(section, combo, action, label, String::new());
     }
     for (i, eighths) in LOOP_EIGHTHS.into_iter().enumerate() {
         // ½ … 8 (the 2nd to 6th) are on the beat-loop keys.
         let combo = i.checked_sub(1).and_then(|k| hand.beat_loops.get(k)).and_then(|&k| key(COMMAND, k));
-        add(section, combo, KeyAction::BeatLoop(eighths), format!("{} beat loop", eighths_label(eighths)));
+        add(section, combo, KeyAction::BeatLoop(eighths), msg("{} beat loop"), eighths_label(eighths));
     }
     // Beat jump: by the jump size, the size itself, and every length.
-    section = "Beat jump";
+    section = msg("Beat jump");
     for (combo, action, label) in [
-        (key(COMMAND, hand.jump_back), Deck(D::BeatJumpBack), "Beat jump back"),
-        (key(COMMAND, hand.jump_forward), Deck(D::BeatJumpForward), "Beat jump forward"),
-        (None, KeyAction::JumpSize(false), "Jump size ½"),
-        (None, KeyAction::JumpSize(true), "Jump size ×2"),
+        (key(COMMAND, hand.jump_back), Deck(D::BeatJumpBack), msg("Beat jump back")),
+        (key(COMMAND, hand.jump_forward), Deck(D::BeatJumpForward), msg("Beat jump forward")),
+        (None, KeyAction::JumpSize(false), msg("Jump size ½")),
+        (None, KeyAction::JumpSize(true), msg("Jump size ×2")),
     ] {
-        add(section, combo, action, label.to_owned());
+        add(section, combo, action, label, String::new());
     }
     for eighths in JUMP_EIGHTHS {
         let beats = eighths_label(eighths);
-        let unit = if eighths == 8 { "beat" } else { "beats" };
-        add(section, None, KeyAction::Jump(-eighths), format!("Jump back {beats} {unit}"));
-        add(section, None, KeyAction::Jump(eighths), format!("Jump forward {beats} {unit}"));
+        let (back, forward) = if eighths == 8 {
+            (msg("Jump back {} beat"), msg("Jump forward {} beat"))
+        } else {
+            (msg("Jump back {} beats"), msg("Jump forward {} beats"))
+        };
+        add(section, None, KeyAction::Jump(-eighths), back, beats.clone());
+        add(section, None, KeyAction::Jump(eighths), forward, beats);
     }
     // Stems.
-    section = "Stems";
+    section = msg("Stems");
     for (part, name) in rofloxbox_control::STEM_PARTS.iter().enumerate() {
-        add(section, None, Deck(D::StemPart(part as u8)), format!("{name} on/off"));
+        add(section, None, Deck(D::StemPart(part as u8)), msg("{} on/off"), name.to_string());
     }
-    add(section, None, Deck(D::PartIsolator), "Part Isolator".to_owned());
+    add(section, None, Deck(D::PartIsolator), msg("Part Isolator"), String::new());
     // Pad FX, held.
-    section = "Pad FX";
+    section = msg("Pad FX");
     for n in 0..16u8 {
         let name = char::from(b'A' + n);
-        add(section, None, Deck(D::PadFx(n)), format!("Pad FX {name} (held)"));
+        add(section, None, Deck(D::PadFx(n)), msg("Pad FX {} (held)"), name.to_string());
     }
     // Sampler: pads 1–4 on keys.
-    section = "Sampler";
+    section = msg("Sampler");
     for n in 0..8u8 {
         let combo = hand.sampler.get(usize::from(n)).and_then(|&k| key(PLAIN, k));
-        add(section, combo, Deck(D::SamplerPlay(n)), format!("Sampler pad {}", n + 1));
+        add(section, combo, Deck(D::SamplerPlay(n)), msg("Sampler pad {}"), (n + 1).to_string());
     }
     for n in 0..8u8 {
         let combo = hand.sampler.get(usize::from(n)).and_then(|&k| key(SHIFT, k));
-        add(section, combo, SamplerStop(n), format!("Stop sampler pad {}", n + 1));
+        add(section, combo, SamplerStop(n), msg("Stop sampler pad {}"), (n + 1).to_string());
     }
     // Key.
     for (action, label) in [
-        (D::KeySync, "Key Sync"),
-        (D::KeyUp, "Key +1"),
-        (D::KeyDown, "Key −1"),
-        (D::KeyReset, "Key reset"),
+        (D::KeySync, msg("Key Sync")),
+        (D::KeyUp, msg("Key +1")),
+        (D::KeyDown, msg("Key −1")),
+        (D::KeyReset, msg("Key reset")),
     ] {
-        add("Key", None, Deck(action), label.to_owned());
+        add(msg("Key"), None, Deck(action), label, String::new());
     }
     // The deck's channel.
     for (action, label) in [
-        (D::HeadphoneCue, "Headphone cue"),
-        (D::CrossfaderAssignA, "Crossfader A"),
-        (D::CrossfaderAssignThru, "Crossfader THRU"),
-        (D::CrossfaderAssignB, "Crossfader B"),
+        (D::HeadphoneCue, msg("Headphone cue")),
+        (D::CrossfaderAssignA, msg("Crossfader A")),
+        (D::CrossfaderAssignThru, msg("Crossfader THRU")),
+        (D::CrossfaderAssignB, msg("Crossfader B")),
     ] {
-        add("Channel", None, Deck(action), label.to_owned());
+        add(msg("Channel"), None, Deck(action), label, String::new());
     }
 }
 
@@ -384,16 +399,16 @@ fn bindings() -> Vec<Binding> {
     hand_bindings(0, &LEFT, &mut all);
     hand_bindings(1, &RIGHT, &mut all);
     let global = [
-        (Mods::PLAIN, Key::Equals, KeyAction::Zoom(1), "Zoom in"),
-        (Mods::PLAIN, Key::Minus, KeyAction::Zoom(-1), "Zoom out"),
-        (Mods::SHIFT, Key::Equals, KeyAction::ZoomReset, "Reset zoom"),
-        (Mods::COMMAND, Key::Enter, KeyAction::Record, "Start/stop recording"),
-        (Mods::SHIFT, Key::Enter, KeyAction::Marker, "Add recording marker"),
+        (Mods::PLAIN, Key::Equals, KeyAction::Zoom(1), msg("Zoom in")),
+        (Mods::PLAIN, Key::Minus, KeyAction::Zoom(-1), msg("Zoom out")),
+        (Mods::SHIFT, Key::Equals, KeyAction::ZoomReset, msg("Reset zoom")),
+        (Mods::COMMAND, Key::Enter, KeyAction::Record, msg("Start/stop recording")),
+        (Mods::SHIFT, Key::Enter, KeyAction::Marker, msg("Add recording marker")),
     ];
     for (mods, key, action, label) in global {
         let combo = Some(Combo { key, mods });
-        let section = "View and recording";
-        all.push(Binding { combo, side: None, action, label: label.to_owned(), section });
+        let section = msg("View and recording");
+        all.push(Binding { combo, side: None, action, name: label, value: String::new(), section });
     }
     all
 }
@@ -401,22 +416,24 @@ fn bindings() -> Vec<Binding> {
 /// EDIT mode's keys: apart from the mixing keys (they never both apply),
 /// so the same keys can be used.
 const EDIT: &str = "EDIT: ";
+const EDIT_MODE: Msg = msg("EDIT mode");
 
 fn edit_bindings() -> Vec<Binding> {
     // Cmd + E on a Mac, Ctrl + E elsewhere.
     let ctrl = Mods::COMMAND;
     [
-        (Mods::PLAIN, Key::Num1, 0, "Normal tool"),
-        (Mods::PLAIN, Key::Num2, 1, "Select tool"),
-        (ctrl, Key::E, 2, "Split clips at the selection"),
+        (Mods::PLAIN, Key::Num1, 0, msg("Normal tool")),
+        (Mods::PLAIN, Key::Num2, 1, msg("Select tool")),
+        (ctrl, Key::E, 2, msg("Split clips at the selection")),
     ]
     .into_iter()
     .map(|(mods, key, edit, label)| Binding {
         combo: Some(Combo { key, mods }),
         side: None,
         action: KeyAction::Edit(edit),
-        label: format!("{EDIT}{label}"),
-        section: "EDIT mode",
+        name: label,
+        value: String::new(),
+        section: EDIT_MODE,
     })
     .collect()
 }
@@ -452,7 +469,7 @@ fn assign(
     changes: &mut BTreeMap<String, String>,
     id: &str,
     combo: Option<Combo>,
-) -> Option<String> {
+) -> Option<Text> {
     let taken = with_changes(defaults_for(id), changes)
         .into_iter()
         .find(|b| combo.is_some() && b.combo == combo && b.id() != id);
@@ -474,7 +491,7 @@ fn assign(
 fn rows(all: &[Binding]) -> Vec<(&Binding, Option<&Binding>)> {
     all.iter()
         .filter(|b| b.side != Some(1))
-        .map(|b| (b, all.iter().find(|r| r.side == Some(1) && r.label == b.label)))
+        .map(|b| (b, all.iter().find(|r| r.side == Some(1) && (r.name, &r.value) == (b.name, &b.value))))
         .collect()
 }
 
@@ -527,7 +544,7 @@ impl KeyboardMixer {
     }
 
     /// The EDIT mode tools' keys, as shown ("" for none).
-    pub(super) fn tool_labels(&self) -> [String; 2] {
+    pub(super) fn tool_labels(&self) -> [Text; 2] {
         std::array::from_fn(|i| {
             self.edit.get(i).and_then(|b| b.combo).map(Combo::label).unwrap_or_default()
         })
@@ -557,20 +574,20 @@ impl KeyboardMixer {
                 .num_columns(3)
                 .striped(true)
                 .spacing([24.0, 3.0])
-                .show(ui, |ui| {
+                .show_in(ui, |ui| {
                     ui.label(RichText::new(tr("Function")).strong());
                     ui.label(RichText::new(tr("Left deck")).strong());
                     ui.label(RichText::new(tr("Right deck")).strong());
                     ui.end_row();
-                    let mut section = "";
+                    let mut section = None;
                     for (binding, right) in rows(&self.bindings) {
-                        if binding.section != section {
-                            section = binding.section;
+                        if section != Some(binding.section) {
+                            section = Some(binding.section);
                             ui.end_row();
-                            ui.label(RichText::new(section).strong().size(14.0));
+                            ui.label(RichText::new(binding.section.tr()).strong().size(14.0));
                             ui.end_row();
                         }
-                        ui.label(&binding.label);
+                        ui.label(binding.label());
                         key_button(ui, binding, &mut self.capturing);
                         if let Some(right) = right {
                             key_button(ui, right, &mut self.capturing);
@@ -580,11 +597,11 @@ impl KeyboardMixer {
                 });
             ui.add_space(10.0);
             ui.label(RichText::new(tr("EDIT mode")).strong());
-            egui::Grid::new("edit keys").num_columns(2).striped(true).spacing([24.0, 3.0]).show(
+            egui::Grid::new("edit keys").num_columns(2).striped(true).spacing([24.0, 3.0]).show_in(
                 ui,
                 |ui| {
                     for binding in &self.edit {
-                        ui.label(binding.label.trim_start_matches(EDIT));
+                        ui.label(binding.label());
                         key_button(ui, binding, &mut self.capturing);
                         ui.end_row();
                     }
@@ -651,9 +668,9 @@ fn key_button(ui: &mut egui::Ui, binding: &Binding, capturing: &mut Option<Strin
     let id = binding.id();
     let waiting = capturing.as_ref() == Some(&id);
     let text = match binding.combo {
-        _ if waiting => "Press a key…".to_owned(),
+        _ if waiting => tr("Press a key…"),
         Some(combo) => combo.label(),
-        None => "—".to_owned(),
+        None => data("—".to_owned()),
     };
     if ui.selectable_label(waiting, text).clicked() {
         *capturing = (!waiting).then_some(id);
@@ -742,6 +759,29 @@ impl RofLoxBoxApp {
 mod tests {
     use super::*;
 
+    /// Changed keys are saved by these: the same in every version and
+    /// language.
+    #[test]
+    fn ids_stay() {
+        let ids: Vec<String> = bindings().iter().chain(&edit_bindings()).map(Binding::id).collect();
+        for id in [
+            "left Play/Pause",
+            "right Hot cue A",
+            "left Clear hot cue H",
+            "left ½ beat loop",
+            "left Jump back 1 beat",
+            "right Jump forward 1/8 beats",
+            "left VOCAL on/off",
+            "left Pad FX P (held)",
+            "right Stop sampler pad 8",
+            "left Key −1",
+            "Zoom in",
+            "EDIT: Split clips at the selection",
+        ] {
+            assert!(ids.iter().any(|i| i == id), "{id}");
+        }
+    }
+
     fn key(key: Key, physical: Key, pressed: bool, modifiers: Modifiers) -> Event {
         Event::Key { key, physical_key: Some(physical), pressed, repeat: false, modifiers }
     }
@@ -781,7 +821,7 @@ mod tests {
         let all = bindings();
         for (i, a) in all.iter().enumerate() {
             let same = all[..i].iter().find(|b| a.combo.is_some() && b.combo == a.combo);
-            assert!(same.is_none(), "{} and {:?}", a.label, same.map(|b| &b.label));
+            assert!(same.is_none(), "{} and {:?}", a.label(), same.map(|b| b.label()));
         }
     }
 
@@ -790,7 +830,7 @@ mod tests {
     #[test]
     fn everything_is_listed() {
         let all = bindings();
-        let left = |label: &str| all.iter().find(|b| b.side == Some(0) && b.label == label);
+        let left = |label: &str| all.iter().find(|b| b.side == Some(0) && b.label() == label);
         for label in ["Jump back 1/8 beats", "Jump forward 1 beat", "Jump forward 64 beats", "Jump size ×2", "VOCAL on/off", "Pad FX P (held)", "Hot cue H", "32 beat loop"] {
             assert_eq!(left(label).map(|b| b.combo), Some(None), "{label}");
         }
@@ -883,7 +923,7 @@ mod tests {
     fn combos_survive_the_config() {
         for binding in bindings() {
             let Some(combo) = binding.combo else { continue };
-            assert_eq!(Combo::parse(&combo.stored()), Some(combo), "{}", binding.label);
+            assert_eq!(Combo::parse(&combo.stored()), Some(combo), "{}", binding.label());
         }
         let all = Combo { key: Key::K, mods: Mods { alt: true, control: true, ..Mods::SHIFT } };
         assert_eq!(Combo::parse(&all.stored()), Some(all));
@@ -892,7 +932,7 @@ mod tests {
     }
 
     fn id_of(label: &str) -> String {
-        bindings().iter().find(|b| b.label == label).unwrap().id()
+        bindings().iter().find(|b| b.label() == label).unwrap().id()
     }
 
     #[test]
@@ -934,7 +974,7 @@ mod tests {
             Some("Play/Pause (left)")
         );
         let all = effective(&changes);
-        let of = |label| all.iter().find(|b| b.label == label && b.side == Some(0)).unwrap();
+        let of = |label| all.iter().find(|b| b.label() == label && b.side == Some(0)).unwrap();
         assert_eq!(of("Play/Pause").combo, None);
         assert_eq!(of("Cue").combo, Some(z));
         // Back where they started, nothing is left to save.

@@ -1,6 +1,7 @@
 //! Looking for a newer release on GitHub, in the background: versions are
 //! 0.<number of commits>.0 and releases are tagged v0.<n>.0.
 
+use crate::lang::{Text, data, fill, tr};
 use std::sync::mpsc::{Receiver, channel};
 
 /// Where releases are published.
@@ -20,12 +21,12 @@ pub struct Release {
 pub enum Outcome {
     Newer(Release),
     UpToDate(String),
-    Failed(String),
+    Failed(Text),
 }
 
 #[derive(Default)]
 pub struct UpdateCheck {
-    running: Option<Receiver<Result<Release, String>>>,
+    running: Option<Receiver<Result<Release, Text>>>,
     pub outcome: Option<Outcome>,
     /// The newer release the top bar offers (until the user dismisses it).
     pub offer: Option<Release>,
@@ -67,19 +68,19 @@ impl UpdateCheck {
 
 /// The latest release, asked of GitHub with curl (macOS, Windows 10 and
 /// later, and Linux have it). Only the app's name goes along.
-fn fetch_latest() -> Result<Release, String> {
+fn fetch_latest() -> Result<Release, Text> {
     let output = crate::stems::no_window(&mut std::process::Command::new("curl"))
         .args(["-fsSL", "--max-time", "10", "-A", crate::APP_NAME])
         .args(["-H", "Accept: application/vnd.github+json", LATEST])
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("needs curl: {e}"))?;
+        .map_err(|e| fill(tr("needs curl: {}"), &[&crate::lang::file_error(&e)]))?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        return Err(data(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
     }
     let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).map_err(|e| format!("unreadable answer: {e}"))?;
-    let tag = json["tag_name"].as_str().ok_or("no release found")?;
+        serde_json::from_slice(&output.stdout).map_err(|e| fill(tr("unreadable answer: {}"), &[&data(e.to_string())]))?;
+    let tag = json["tag_name"].as_str().ok_or(tr("no release found"))?;
     let url = json["html_url"].as_str().unwrap_or(RELEASES_PAGE);
     Ok(Release { version: tag.trim_start_matches('v').to_owned(), url: url.to_owned() })
 }

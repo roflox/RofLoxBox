@@ -9,6 +9,7 @@
 //! snapshot, then `block`, `command` and `jog` lines, and `end`. Tracks are
 //! named by their file, stems by where RofLoxBox's stem cache keeps them.
 
+use rofloxbox_lang::{Msg, Text, data, fill, keep, msg, tr};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
@@ -146,7 +147,7 @@ impl Sources for Files {
         if StemLayers::saved_in(&source.dir) {
             return Ok(Arc::new(StemLayers::load(&source.dir)?));
         }
-        bail!("stems from the stem cache can only be opened by the app")
+        bail!(keep!("stems from the stem cache can only be opened by the app"))
     }
 }
 
@@ -155,7 +156,7 @@ struct Opened {
     sources: Box<dyn Sources>,
     tracks: HashMap<PathBuf, Arc<TrackAudio>>,
     stems: HashMap<StemsSource, Arc<StemLayers>>,
-    warnings: Vec<String>,
+    warnings: Vec<Text>,
     /// The folder the session file is in: stems kept with a recording are
     /// found there after it was renamed or moved.
     folder: Option<PathBuf>,
@@ -235,8 +236,8 @@ impl Keeper {
         for (dir, saving) in self.saving {
             saving
                 .join()
-                .map_err(|_| anyhow!("keeping stems stopped unexpectedly"))?
-                .with_context(|| format!("keeping the stems in {}", dir.display()))?;
+                .map_err(|_| anyhow!(tr("keeping stems stopped unexpectedly")))?
+                .with_context(|| fill(tr("keeping the stems in {}"), &[&dir.display()]))?;
         }
         Ok(())
     }
@@ -244,7 +245,7 @@ impl Keeper {
 
 fn open_track(path: &Path) -> Result<Arc<TrackAudio>> {
     OPENED.with_borrow_mut(|opened| {
-        let opened = opened.as_mut().ok_or_else(|| anyhow!("no sources to open tracks with"))?;
+        let opened = opened.as_mut().ok_or_else(|| anyhow!(keep!("no sources to open tracks with")))?;
         if let Some(audio) = opened.tracks.get(path) {
             return Ok(audio.clone());
         }
@@ -255,7 +256,7 @@ fn open_track(path: &Path) -> Result<Arc<TrackAudio>> {
         let audio = opened
             .sources
             .track(exported.as_deref().unwrap_or(path))
-            .with_context(|| format!("opening {}", path.display()))?;
+            .with_context(|| fill(tr("opening {}"), &[&path.display()]))?;
         remember_track(&audio, path);
         opened.tracks.insert(path.to_path_buf(), audio.clone());
         Ok(audio)
@@ -335,7 +336,7 @@ pub struct Exported {
 /// earlier export there: tracks it has already are not copied again.
 pub fn export_files(dir: &Path, tracks: &[PathBuf], stems: Option<&Path>) -> Result<Exported> {
     let folder = dir.join(EXPORTED_TRACKS);
-    std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
+    std::fs::create_dir_all(&folder).with_context(|| fill(tr("creating {}"), &[&folder.display()]))?;
     let mut exported = Exported::default();
     let mut index: HashMap<PathBuf, String> = std::fs::read(folder.join(EXPORTED_INDEX))
         .ok()
@@ -361,7 +362,7 @@ pub fn export_files(dir: &Path, tracks: &[PathBuf], stems: Option<&Path>) -> Res
             .unwrap_or_default();
         let to = folder.join(&name);
         exported.bytes += std::fs::copy(track, &to)
-            .with_context(|| format!("copying {} to {}", track.display(), to.display()))?;
+            .with_context(|| fill(tr("copying {} to {}"), &[&track.display(), &to.display()]))?;
         exported.tracks += 1;
         index.insert(track.clone(), name);
     }
@@ -376,16 +377,16 @@ pub fn export_files(dir: &Path, tracks: &[PathBuf], stems: Option<&Path>) -> Res
 
 /// Copies the folder `from` (with what is in it) to `to`; returns the bytes.
 fn copy_dir(from: &Path, to: &Path) -> Result<u64> {
-    std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
+    std::fs::create_dir_all(to).with_context(|| fill(tr("creating {}"), &[&to.display()]))?;
     let mut bytes = 0;
-    for entry in std::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+    for entry in std::fs::read_dir(from).with_context(|| fill(tr("reading {}"), &[&from.display()]))? {
         let entry = entry?;
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
             bytes += copy_dir(&entry.path(), &target)?;
         } else {
             bytes += std::fs::copy(entry.path(), &target)
-                .with_context(|| format!("copying {}", entry.path().display()))?;
+                .with_context(|| fill(tr("copying {}"), &[&entry.path().display()]))?;
         }
     }
     Ok(bytes)
@@ -421,7 +422,7 @@ pub(crate) fn stems_on_disk(folder: Option<&Path>, source: &StemsSource) -> Opti
 fn open_stems(source: &StemsSource) -> Result<Option<Arc<StemLayers>>> {
     let track = open_track(&source.track)?;
     OPENED.with_borrow_mut(|opened| {
-        let opened = opened.as_mut().ok_or_else(|| anyhow!("no sources to open stems with"))?;
+        let opened = opened.as_mut().ok_or_else(|| anyhow!(keep!("no sources to open stems with")))?;
         if let Some(stems) = opened.stems.get(source) {
             return Ok(Some(stems.clone()));
         }
@@ -438,9 +439,9 @@ fn open_stems(source: &StemsSource) -> Result<Option<Arc<StemLayers>>> {
             }
             Err(err) => {
                 let name = source.track.file_name().unwrap_or_default().to_string_lossy();
-                let warning = format!("no stems for {name}: {err:#}");
+                let warning = fill(tr("no stems for {}: {}"), &[&data(name), &rofloxbox_lang::why(&err)]);
                 if !opened.warnings.contains(&warning) {
-                    opened.warnings.push(warning);
+                    opened.warnings.push(warning.into());
                 }
                 let frames = track.frames();
                 let stems = Arc::new(StemLayers::empty([false; 3], frames, frames));
@@ -472,9 +473,9 @@ pub(crate) mod track {
 
     pub(super) fn open<E: serde::de::Error>(path: PathBuf) -> Result<Arc<TrackAudio>, E> {
         if path.as_os_str().is_empty() {
-            return Err(E::custom("a track that did not come from a file"));
+            return Err(E::custom(keep!("a track that did not come from a file")));
         }
-        open_track(&path).map_err(|e| E::custom(format!("{e:#}")))
+        open_track(&path).map_err(|e| E::custom(rofloxbox_lang::why(&e)))
     }
 }
 
@@ -514,7 +515,7 @@ pub(crate) mod stems {
     ) -> Result<Option<Arc<StemLayers>>, D::Error> {
         match Option::<StemsSource>::deserialize(d)? {
             None => Ok(None),
-            Some(source) => open_stems(&source).map_err(|e| D::Error::custom(format!("{e:#}"))),
+            Some(source) => open_stems(&source).map_err(|e| D::Error::custom(rofloxbox_lang::why(&e))),
         }
     }
 }
@@ -693,7 +694,7 @@ enum Line {
 /// Starts writing a session to `path`; returns the audio thread's end and
 /// the writer.
 pub(crate) fn start(path: &Path, rate: u32) -> Result<(SessionTap, JoinHandle<Result<()>>)> {
-    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let file = File::create(path).with_context(|| fill(tr("creating {}"), &[&path.display()]))?;
     let (events, events_rx) = rtrb::RingBuffer::new(QUEUE);
     let (snapshot, snapshot_rx) = rtrb::RingBuffer::new(1);
     let lost = Arc::new(AtomicU64::new(0));
@@ -966,26 +967,26 @@ impl Setting {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Msg {
         match self {
-            Self::Volume(_) => "Volume",
-            Self::Trim(_) => "Trim",
-            Self::Eq(_, 2) => "EQ high",
-            Self::Eq(_, 1) => "EQ mid",
-            Self::Eq(_, _) => "EQ low",
-            Self::Filter(_) => "Color FX",
+            Self::Volume(_) => msg("Volume"),
+            Self::Trim(_) => msg("Trim"),
+            Self::Eq(_, 2) => msg("EQ high"),
+            Self::Eq(_, 1) => msg("EQ mid"),
+            Self::Eq(_, _) => msg("EQ low"),
+            Self::Filter(_) => msg("Color FX"),
             Self::ColorFx(_, kind) => match kind {
-                crate::fx::ColorFxKind::Filter => "Filter intensity",
-                crate::fx::ColorFxKind::Space => "Space intensity",
-                crate::fx::ColorFxKind::DubEcho => "Dub Echo intensity",
-                crate::fx::ColorFxKind::Crush => "Crush intensity",
-                crate::fx::ColorFxKind::Noise => "Noise intensity",
-                crate::fx::ColorFxKind::Pitch => "Pitch intensity",
+                crate::fx::ColorFxKind::Filter => msg("Filter intensity"),
+                crate::fx::ColorFxKind::Space => msg("Space intensity"),
+                crate::fx::ColorFxKind::DubEcho => msg("Dub Echo intensity"),
+                crate::fx::ColorFxKind::Crush => msg("Crush intensity"),
+                crate::fx::ColorFxKind::Noise => msg("Noise intensity"),
+                crate::fx::ColorFxKind::Pitch => msg("Pitch intensity"),
             },
-            Self::Tempo(_) => "Tempo",
-            Self::Crossfader => "Crossfader",
-            Self::Master => "Master",
-            Self::BeatFxDepth => "Beat FX depth",
+            Self::Tempo(_) => msg("Tempo"),
+            Self::Crossfader => msg("Crossfader"),
+            Self::Master => msg("Master"),
+            Self::BeatFxDepth => msg("Beat FX depth"),
         }
     }
 
@@ -1301,7 +1302,7 @@ pub struct Session {
     events: Vec<(u64, Logged)>,
     end: Option<u64>,
     lost: u64,
-    warnings: Vec<String>,
+    warnings: Vec<Text>,
     /// What it plays, as opened.
     tracks: HashMap<PathBuf, Arc<TrackAudio>>,
     stems: HashMap<StemsSource, Arc<StemLayers>>,
@@ -1323,7 +1324,7 @@ impl Session {
             session.edit = Some(Box::new(edit));
             return Ok(session);
         }
-        let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let file = File::open(path).with_context(|| fill(tr("opening {}"), &[&path.display()]))?;
         let opened = Opened {
             sources: Box::new(sources),
             tracks: HashMap::new(),
@@ -1334,7 +1335,7 @@ impl Session {
         OPENED.set(Some(opened));
         let read = Self::parse(BufReader::new(file));
         let opened = OPENED.take();
-        let mut session = read.with_context(|| format!("reading {}", path.display()))?;
+        let mut session = read.with_context(|| fill(tr("reading {}"), &[&path.display()]))?;
         if let Some(opened) = opened {
             (session.warnings, session.tracks, session.stems) =
                 (opened.warnings, opened.tracks, opened.stems);
@@ -1348,13 +1349,13 @@ impl Session {
             Some((_, line)) => match serde_json::from_str(&line?)? {
                 Line::Start { version, rate, snapshot } => {
                     if version > VERSION {
-                        bail!("made by a newer version of the app");
+                        bail!(tr("made by a newer version of the app"));
                     }
                     (rate, snapshot)
                 }
-                _ => bail!("not a session: it does not start with one"),
+                _ => bail!(tr("not a session: it does not start with one")),
             },
-            None => bail!("the session is empty"),
+            None => bail!(tr("the session is empty")),
         };
         let mut session = Self {
             rate,
@@ -1375,9 +1376,9 @@ impl Session {
                 continue;
             }
             let line: Line =
-                serde_json::from_str(&line).with_context(|| format!("line {}", index + 1))?;
+                serde_json::from_str(&line).with_context(|| fill(tr("line {}"), &[&(index + 1)]))?;
             let (at, event) = match line {
-                Line::Start { .. } => bail!("line {}: a second start", index + 1),
+                Line::Start { .. } => bail!(fill(tr("line {}: a second start"), &[&(index + 1)])),
                 Line::Block { at, frames } => (at, Logged::Block(frames)),
                 Line::Command { at, command } => (at, Logged::Command(command)),
                 Line::Jog { at, deck, steps } => (at, Logged::Jog(deck, steps)),
@@ -1532,7 +1533,7 @@ impl Session {
     }
 
     /// What could not be opened as it was (stems), so plays differently.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Text] {
         &self.warnings
     }
 
@@ -2396,13 +2397,13 @@ impl Session {
         let index = spans
             .iter()
             .position(|s| s.from == from)
-            .ok_or_else(|| anyhow!("no track on deck {} at that moment", deck + 1))?;
+            .ok_or_else(|| anyhow!(fill(tr("no track on deck {} at that moment"), &[&(deck + 1)])))?;
         let loaded_here = self.events.iter().any(|(at, event)| {
             *at == start + from
                 && matches!(event, Logged::Command(Command::Load { deck: d, .. }) if *d == deck)
         });
         if !loaded_here {
-            bail!("the track was on the deck before recording started, so it cannot move");
+            bail!(tr("the track was on the deck before recording started, so it cannot move"));
         }
         let end = spans[index].to;
         // Not onto the start of the clip heard before it (silent ones give
@@ -2472,7 +2473,7 @@ impl Session {
         let start = self.snapshot.clock;
         let Some(span) = self.tracks().into_iter().find(|t| t.deck == deck && t.from == from)
         else {
-            bail!("no track on deck {} there", deck + 1);
+            bail!(fill(tr("no track on deck {} there"), &[&(deck + 1)]));
         };
         if span.playing.len() < 2 {
             return Ok(false);
@@ -2481,7 +2482,7 @@ impl Session {
         let mut places = Places { deck, at: starts.clone(), seconds: Vec::new(), tempo: Vec::new() };
         self.find_places(&mut places)?;
         if places.seconds.len() != starts.len() {
-            bail!("the plays run past the end of the session");
+            bail!(tr("the plays run past the end of the session"));
         }
         let audio = self
             .events
@@ -2494,7 +2495,7 @@ impl Session {
                 _ => None,
             })
             .or_else(|| self.snapshot.deck(deck).0.cloned())
-            .ok_or_else(|| anyhow!("no track on deck {}", deck + 1))?;
+            .ok_or_else(|| anyhow!(fill(tr("no track on deck {}"), &[&(deck + 1)])))?;
         // What a new load forgets, as it was before `at`.
         let mut added = Vec::new();
         for (&at, &seconds) in starts.iter().zip(&places.seconds) {
@@ -2702,13 +2703,13 @@ impl Session {
         let at = self.snap(at);
         let Some(span) = self.tracks().into_iter().find(|t| t.deck == deck && t.from < at && at < t.to)
         else {
-            bail!("no clip on deck {} there", deck + 1);
+            bail!(fill(tr("no clip on deck {} there"), &[&(deck + 1)]));
         };
         let clock = start + at;
         let mut places = Places { deck, at: vec![clock], seconds: Vec::new(), tempo: Vec::new() };
         self.find_places(&mut places)?;
         let seconds =
-            places.seconds.first().copied().ok_or_else(|| anyhow!("past the end of the session"))?;
+            places.seconds.first().copied().ok_or_else(|| anyhow!(tr("past the end of the session")))?;
         let audio = self
             .events
             .iter()
@@ -2720,7 +2721,7 @@ impl Session {
                 _ => None,
             })
             .or_else(|| self.snapshot.deck(deck).0.cloned())
-            .ok_or_else(|| anyhow!("no track on deck {}", deck + 1))?;
+            .ok_or_else(|| anyhow!(fill(tr("no track on deck {}"), &[&(deck + 1)])))?;
         let playing = span.playing.iter().any(|p| p.0 < at && at < p.1);
         let (stems, levels, gate) = before_load(&self.events, deck, start + span.from, clock);
         let mut added = Vec::new();
@@ -2779,7 +2780,7 @@ impl Session {
         let mut places = Places { deck, at, seconds: Vec::new(), tempo: Vec::new() };
         self.find_places(&mut places)?;
         let (Some(&before), Some(&tempo)) = (places.seconds.first(), places.tempo.first()) else {
-            bail!("the play is past the end of the session");
+            bail!(tr("the play is past the end of the session"));
         };
         let there = places.seconds.get(1).copied().zip(places.tempo.get(1).copied());
         let mut seconds = before;
@@ -2937,13 +2938,13 @@ impl Session {
         }
         let edges = self
             .play_edges(deck, from, to)
-            .ok_or_else(|| anyhow!("deck {} didn't play there", deck + 1))?;
+            .ok_or_else(|| anyhow!(fill(tr("deck {} didn't play there"), &[&(deck + 1)])))?;
         let new_from = self.snap_within(new_from, edges.start.0, edges.start.1).unwrap_or(from);
         let own = self
             .tracks()
             .into_iter()
             .find(|t| t.deck == deck && t.playing.contains(&(from, to)))
-            .ok_or_else(|| anyhow!("deck {} didn't play there", deck + 1))?;
+            .ok_or_else(|| anyhow!(fill(tr("deck {} didn't play there"), &[&(deck + 1)])))?;
         // Where it is heard to (a cut may end it before it stops).
         let heard_end = self
             .heard(&own)
@@ -2996,7 +2997,7 @@ impl Session {
                         _ => None,
                     })
                     .or_else(|| self.snapshot.deck(deck).0.cloned())
-                    .ok_or_else(|| anyhow!("no track on deck {}", deck + 1))?;
+                    .ok_or_else(|| anyhow!(fill(tr("no track on deck {}"), &[&(deck + 1)])))?;
                 let (stems, levels, _) = before_load(&self.events, deck, 0, start + from + 1);
                 moved.push(Logged::Command(Command::Load { deck, audio }));
                 for c in stems.into_iter().chain(levels) {
@@ -3029,7 +3030,7 @@ impl Session {
                     .seconds
                     .first()
                     .copied()
-                    .ok_or_else(|| anyhow!("past the end of the session"))?;
+                    .ok_or_else(|| anyhow!(tr("past the end of the session")))?;
                 // The jog still held there: held from the start.
                 for (_, e) in self.events.iter().filter(|(t, e)| at <= *t && *t < upto && mine(e)) {
                     if let Logged::Command(Command::Hold { held: h, .. }) = e {
@@ -3093,7 +3094,7 @@ impl Session {
         let place = |s: &Self| -> Result<f64> {
             let mut places = Places { deck, at: vec![clock], seconds: Vec::new(), tempo: Vec::new() };
             s.find_places(&mut places)?;
-            places.seconds.first().copied().ok_or_else(|| anyhow!("past the end of the session"))
+            places.seconds.first().copied().ok_or_else(|| anyhow!(tr("past the end of the session")))
         };
         let stop = || Logged::Command(Command::SetPlaying { deck, playing: false });
         let mut fade = Vec::new();
@@ -3128,7 +3129,7 @@ impl Session {
                             }
                             _ => None,
                         })
-                        .ok_or_else(|| anyhow!("no track on deck {}", deck + 1))?;
+                        .ok_or_else(|| anyhow!(fill(tr("no track on deck {}"), &[&(deck + 1)])))?;
                     after.push(stop());
                     after.push(Logged::Command(Command::Load { deck, audio }));
                     for c in stems.into_iter().chain(levels) {
@@ -3227,7 +3228,7 @@ impl Session {
         if let Some(edit) = &self.edit {
             return edit.save(path);
         }
-        let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+        let file = File::create(path).with_context(|| fill(tr("creating {}"), &[&path.display()]))?;
         let mut out = BufWriter::with_capacity(1 << 16, file);
         let line = |out: &mut BufWriter<File>, line: Line| -> Result<()> {
             serde_json::to_writer(&mut *out, &line)?;
@@ -3346,7 +3347,7 @@ impl Session {
                 return Ok(clock - start);
             }
             if frames == 0 {
-                bail!("the session has no buffer size");
+                bail!(keep!("the session has no buffer size"));
             }
             run.before(clock, &mut mixer)?;
             buffer.resize(frames * 2, 0.0);
@@ -3370,7 +3371,7 @@ impl Session {
     /// ([`Session::resync`]) for the decks to follow it.
     pub fn set_master(&mut self, from: u64, to: u64, master: Option<usize>) -> Result<()> {
         if self.edit.is_none() {
-            bail!("only an edit's master can change");
+            bail!(keep!("only an edit's master can change"));
         }
         self.with_edit(|e| e.set_master(from, to, master));
         Ok(())
@@ -3582,7 +3583,7 @@ impl Session {
         mut progress: impl FnMut(u64),
     ) -> Result<u64> {
         let rate = self.rate;
-        let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+        let file = File::create(path).with_context(|| fill(tr("creating {}"), &[&path.display()]))?;
         let mut wav = BufWriter::with_capacity(1 << 16, file);
         crate::record::write_header(&mut wav, rate, 0)?;
         let (mut clock, mut written) = (0u64, 0u64);
@@ -3621,7 +3622,7 @@ impl Session {
         mut progress: impl FnMut(u64),
     ) -> Result<Rendered> {
         let rate = self.rate;
-        let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+        let file = File::create(path).with_context(|| fill(tr("creating {}"), &[&path.display()]))?;
         let mut wav = BufWriter::with_capacity(1 << 16, file);
         crate::record::write_header(&mut wav, rate, 0)?;
         let mut compare = recorded.map(Compare::open).transpose()?;
@@ -3787,7 +3788,7 @@ impl Run for Playing<'_> {
 
     fn after(&mut self, clock: u64, buffer: &[f32], mixer: &mut Offline) -> Result<()> {
         if self.cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
-            anyhow::bail!("no longer wanted");
+            anyhow::bail!(keep!("no longer wanted"));
         }
         let at = clock - self.start;
         let from = at - (buffer.len() / 2) as u64;
@@ -4125,10 +4126,10 @@ impl Compare {
     fn open(path: &Path) -> Result<Self> {
         let mut file = BufReader::with_capacity(
             1 << 16,
-            File::open(path).with_context(|| format!("opening {}", path.display()))?,
+            File::open(path).with_context(|| fill(tr("opening {}"), &[&path.display()]))?,
         );
         let mut header = [0u8; 44];
-        file.read_exact(&mut header).with_context(|| format!("reading {}", path.display()))?;
+        file.read_exact(&mut header).with_context(|| fill(tr("reading {}"), &[&path.display()]))?;
         let u16_at = |i: usize| u16::from_le_bytes([header[i], header[i + 1]]);
         if &header[..4] != b"RIFF"
             || &header[36..40] != b"data"
@@ -4136,7 +4137,7 @@ impl Compare {
             || u16_at(22) != 2
             || u16_at(34) != 24
         {
-            bail!("{} is not a recording of this app", path.display());
+            bail!(fill(tr("{} is not a recording of this app"), &[&path.display()]));
         }
         let bytes = u32::from_le_bytes([header[40], header[41], header[42], header[43]]);
         let samples = u64::from(bytes) / 3;

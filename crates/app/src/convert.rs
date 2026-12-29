@@ -5,6 +5,7 @@
 //! under a name of its own; what becomes of the original (kept, or
 //! replaced in the collection and moved away) is decided after.
 
+use crate::lang::{Text, data, fill, keep, tr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -56,7 +57,7 @@ impl Default for Settings {
 
 impl Settings {
     /// A short name for file names and messages: "MP3 320", "AIFF 16-bit 44.1 kHz".
-    pub fn label(&self) -> String {
+    pub fn label(&self) -> Text {
         let mut label = match self.format {
             Format::Mp3(kbps) | Format::Aac(kbps) => format!("MP3 {kbps}"),
             Format::Wav => format!("WAV {}-bit", self.bits),
@@ -66,7 +67,7 @@ impl Settings {
         if let Some(rate) = self.sample_rate {
             label.push_str(&format!(" {:.1} kHz", f64::from(rate) / 1000.0));
         }
-        label
+        data(label)
     }
 
     fn encoding(&self) -> Encoding {
@@ -97,7 +98,7 @@ pub fn free_path(dir: &Path, stem: &str, extension: &str) -> PathBuf {
 /// the music sits in it: an MP3's encoder delay, which cues and the beat
 /// grid have to move by to stay on the music.
 fn convert(input: &Path, settings: &Settings) -> Result<(PathBuf, f64)> {
-    let dir = input.parent().context("the file has no folder")?;
+    let dir = input.parent().context(keep!("the file has no folder"))?;
     let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let extension = settings.format.extension();
     let output = free_path(dir, &format!("{stem} ({})", settings.label()), extension);
@@ -118,7 +119,7 @@ fn convert(input: &Path, settings: &Settings) -> Result<(PathBuf, f64)> {
             return Err(err);
         }
     };
-    std::fs::rename(&partial, &output).context("naming the converted file")?;
+    std::fs::rename(&partial, &output).context(keep!("naming the converted file"))?;
     Ok((output, offset))
 }
 
@@ -140,7 +141,7 @@ fn copy_tags(from: &Path, to: &Path) {
 pub struct Converted {
     pub id: u32,
     /// The new file and how much later the music sits in it (seconds).
-    pub result: Result<(PathBuf, f64), String>,
+    pub result: Result<(PathBuf, f64), Text>,
 }
 
 /// Moves cues, loops and the beat grid `by` seconds, to stay on the music
@@ -199,7 +200,7 @@ impl Conversion {
                     if let Ok(mut w) = working.lock() {
                         w.push(id);
                     }
-                    let result = convert(&path, &settings).map_err(|e| format!("{e:#}"));
+                    let result = convert(&path, &settings).map_err(|e| crate::lang::why(&e));
                     if let Ok(mut w) = working.lock() {
                         w.retain(|&t| t != id);
                     }
@@ -236,7 +237,7 @@ impl Conversion {
 /// Moves `original` into `folder` (made, and kept out of scans, the first
 /// time) under a free name; returns where it went.
 pub fn move_original(original: &Path, folder: &Path) -> Result<PathBuf> {
-    std::fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
+    std::fs::create_dir_all(folder).with_context(|| fill(tr("creating {}"), &[&folder.display()]))?;
     let marker = folder.join(rofloxbox_library::SKIP_MARKER);
     if !marker.exists() {
         std::fs::write(&marker, "RofLoxBox doesn't add the music in this folder.\n")?;
@@ -254,8 +255,8 @@ pub fn move_file(from: &Path, to: &Path) -> Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    std::fs::copy(from, to).with_context(|| format!("copying {}", from.display()))?;
-    std::fs::remove_file(from).with_context(|| format!("removing {}", from.display()))?;
+    std::fs::copy(from, to).with_context(|| fill(tr("copying {}"), &[&from.display()]))?;
+    std::fs::remove_file(from).with_context(|| fill(tr("removing {}"), &[&from.display()]))?;
     Ok(())
 }
 

@@ -2,10 +2,11 @@
 //! drive that isn't connected): looked for in the background now and then,
 //! marked in the lists, and shown together from the tree.
 
+use crate::gui::{Rows as _, ShowOn as _};
 use super::RofLoxBoxApp;
 use super::library_tree::TreeEntry;
-use crate::lang::{fill, tr};
-use eframe::egui::{self, RichText, Ui};
+use crate::lang::{Text, data, fill, keep, tr};
+use crate::gui::{self as egui, RichText, Ui};
 use rofloxbox_library::AUDIO_EXTENSIONS;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -35,7 +36,7 @@ pub(super) struct MissingFiles {
     ticked: HashSet<u32>,
     found: HashMap<u32, Found>,
     search: Option<Search>,
-    note: Option<String>,
+    note: Option<Text>,
 }
 
 /// A file that looks like a missing track's.
@@ -294,7 +295,7 @@ impl RofLoxBoxApp {
         }
         let mut note = fill(tr("Found {} file(s)"), &[&(sure + unsure)]);
         if unsure > 0 {
-            note += &fill(tr(", {} to check: another size or name (not ticked)"), &[&unsure]);
+            note += fill(tr(", {} to check: another size or name (not ticked)"), &[&unsure]);
         }
         missing.note = Some(note);
     }
@@ -325,7 +326,7 @@ impl RofLoxBoxApp {
         }
         let mut note = fill(tr("Relocated {} track(s)"), &[&moved]);
         if already > 0 {
-            note += &fill(tr(", {} not: their file is in the collection as another track"), &[&already]);
+            note += fill(tr(", {} not: their file is in the collection as another track"), &[&already]);
         }
         missing.note = Some(note.clone());
         self.status = Some(note);
@@ -358,7 +359,7 @@ impl RofLoxBoxApp {
             .id(egui::Id::new("missing files"))
             .open(&mut open)
             .default_size([760.0, 420.0])
-            .show(ctx, |ui| {
+            .show_in(ctx, |ui| {
                 ui.label(tr("Relocating keeps a track's cues, beat grid and playlists. Files aren't moved or deleted."));
                 ui.horizontal(|ui| {
                     let searching = missing.search.is_some();
@@ -384,7 +385,7 @@ impl RofLoxBoxApp {
                     missing.ticked = if all { lost.iter().map(|l| l.0).collect() } else { HashSet::new() };
                 }
                 let row_height = 40.0;
-                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 70.0).show_rows(
+                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 70.0).rows_in(
                     ui,
                     row_height,
                     lost.len(),
@@ -395,7 +396,7 @@ impl RofLoxBoxApp {
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
                                     let mut ticked = missing.ticked.contains(id);
-                                    if ui.checkbox(&mut ticked, "").changed() {
+                                    if ui.checkbox(&mut ticked, keep!("")).changed() {
                                         if ticked {
                                             missing.ticked.insert(*id);
                                         } else {
@@ -407,14 +408,14 @@ impl RofLoxBoxApp {
                                     }
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 1.0;
-                                        ui.add(egui::Label::new(name).truncate());
+                                        ui.add(egui::Label::new(data(name)).truncate());
                                         let (text, color) = match missing.found.get(id) {
                                             Some(f) if f.sure => (format!("→ {}", f.path.display()), GOOD),
                                             Some(f) => (format!("→ ? {}", f.path.display()), super::WARN),
                                             None => (path.display().to_string(), ui.visuals().weak_text_color()),
                                         };
-                                        ui.add(egui::Label::new(RichText::new(text).small().color(color)).truncate())
-                                            .on_hover_text(path.display().to_string());
+                                        ui.add(egui::Label::new(RichText::new(data(text)).small().color(color)).truncate())
+                                            .on_hover_text(data(path.display().to_string()));
                                     });
                                 },
                             );
@@ -464,7 +465,7 @@ impl RofLoxBoxApp {
     fn choose_file(&mut self, ctx: &egui::Context, id: u32, old: PathBuf) {
         let name = old.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let Some(path) = rfd::FileDialog::new()
-            .set_title(fill(tr("Where is {}?"), &[&name]))
+            .set_title(fill(tr("Where is {}?"), &[&data(name)]))
             .add_filter(tr("Audio"), &AUDIO_EXTENSIONS)
             .pick_file()
         else {

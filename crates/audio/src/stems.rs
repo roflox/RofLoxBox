@@ -5,6 +5,7 @@
 //! remains of the track without them. So with every part up the deck plays exactly
 //! the original, whatever the model's stems add up to.
 
+use rofloxbox_lang::{fill, tr};
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI16, Ordering};
@@ -195,7 +196,7 @@ impl StemLayers {
     /// Keeps the stems exactly as they are in `dir`: a 16-bit WAV of each
     /// part (at the track's `rate`), and which blocks are separated.
     pub fn save(&self, dir: &Path, rate: u32) -> Result<()> {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::create_dir_all(dir).with_context(|| fill(tr("creating {}"), &[&dir.display()]))?;
         let mut parts = Vec::new();
         for (name, layer) in
             [("vocals", &self.vocals), ("bass", &self.bass), ("drums", &self.drums)]
@@ -203,7 +204,7 @@ impl StemLayers {
             let Some(layer) = layer else { continue };
             let path = dir.join(format!("{name}.wav"));
             let file = std::fs::File::create(&path)
-                .with_context(|| format!("creating {}", path.display()))?;
+                .with_context(|| fill(tr("creating {}"), &[&path.display()]))?;
             let mut out = BufWriter::with_capacity(1 << 16, file);
             write_pcm16_header(&mut out, rate, layer.samples.len() as u64 / 2)?;
             for sample in &layer.samples {
@@ -229,7 +230,7 @@ impl StemLayers {
     pub fn load(dir: &Path) -> Result<Self> {
         let saved: Saved = serde_json::from_slice(
             &std::fs::read(dir.join(SAVED))
-                .with_context(|| format!("reading {}", dir.display()))?,
+                .with_context(|| fill(tr("reading {}"), &[&dir.display()]))?,
         )?;
         let mut stems = Self::empty([false; 3], saved.frames, saved.block);
         for part in &saved.parts {
@@ -237,9 +238,9 @@ impl StemLayers {
             let mut bytes = Vec::new();
             std::fs::File::open(&path)
                 .and_then(|mut f| f.read_to_end(&mut bytes))
-                .with_context(|| format!("reading {}", path.display()))?;
+                .with_context(|| fill(tr("reading {}"), &[&path.display()]))?;
             if bytes.len() < 44 || &bytes[36..40] != b"data" {
-                bail!("{} is not a stem kept by this app", path.display());
+                bail!(fill(tr("{} is not a stem kept by this app"), &[&path.display()]));
             }
             let samples = bytes[44..]
                 .chunks_exact(2)

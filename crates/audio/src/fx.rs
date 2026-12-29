@@ -4,6 +4,7 @@
 //! Everything is allocated up front in `new`, so processing never allocates
 //! on the audio thread.
 
+use rofloxbox_lang::{Text, keep};
 use std::f32::consts::PI;
 
 use serde::{Deserialize, Serialize};
@@ -355,22 +356,22 @@ impl BeatFxKind {
         Self::MobiusTri,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            Self::Delay => "DELAY",
-            Self::Echo => "ECHO",
-            Self::LowCutEcho => "LOW CUT ECHO",
-            Self::Spiral => "SPIRAL",
-            Self::Helix => "HELIX",
-            Self::Reverb => "REVERB",
-            Self::Flanger => "FLANGER",
-            Self::Phaser => "PHASER",
-            Self::Filter => "FILTER",
-            Self::Trans => "TRANS",
-            Self::Pitch => "PITCH",
-            Self::Roll => "ROLL",
-            Self::MobiusSaw => "MOBIUS SAW",
-            Self::MobiusTri => "MOBIUS TRI",
+            Self::Delay => keep!("DELAY"),
+            Self::Echo => keep!("ECHO"),
+            Self::LowCutEcho => keep!("LOW CUT ECHO"),
+            Self::Spiral => keep!("SPIRAL"),
+            Self::Helix => keep!("HELIX"),
+            Self::Reverb => keep!("REVERB"),
+            Self::Flanger => keep!("FLANGER"),
+            Self::Phaser => keep!("PHASER"),
+            Self::Filter => keep!("FILTER"),
+            Self::Trans => keep!("TRANS"),
+            Self::Pitch => keep!("PITCH"),
+            Self::Roll => keep!("ROLL"),
+            Self::MobiusSaw => keep!("MOBIUS SAW"),
+            Self::MobiusTri => keep!("MOBIUS TRI"),
         }
     }
 
@@ -712,26 +713,26 @@ impl ColorFxKind {
     pub const ALL: [ColorFxKind; 6] =
         [Self::Filter, Self::Space, Self::DubEcho, Self::Crush, Self::Noise, Self::Pitch];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            Self::Filter => "FILTER",
-            Self::Space => "SPACE",
-            Self::DubEcho => "DUB ECHO",
-            Self::Crush => "CRUSH",
-            Self::Noise => "NOISE",
-            Self::Pitch => "PITCH",
+            Self::Filter => keep!("FILTER"),
+            Self::Space => keep!("SPACE"),
+            Self::DubEcho => keep!("DUB ECHO"),
+            Self::Crush => keep!("CRUSH"),
+            Self::Noise => keep!("NOISE"),
+            Self::Pitch => keep!("PITCH"),
         }
     }
 
     /// The name in ordinary case ("Dub Echo").
-    pub fn title(self) -> &'static str {
+    pub fn title(self) -> Text {
         match self {
-            Self::Filter => "Filter",
-            Self::Space => "Space",
-            Self::DubEcho => "Dub Echo",
-            Self::Crush => "Crush",
-            Self::Noise => "Noise",
-            Self::Pitch => "Pitch",
+            Self::Filter => keep!("Filter"),
+            Self::Space => keep!("Space"),
+            Self::DubEcho => keep!("Dub Echo"),
+            Self::Crush => keep!("Crush"),
+            Self::Noise => keep!("Noise"),
+            Self::Pitch => keep!("Pitch"),
         }
     }
 

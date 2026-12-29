@@ -1,10 +1,11 @@
 //! The track list shared by the collection and USB browsers: columns the
 //! user can choose, sorting by clicking a header, ratings.
 
-use crate::lang::{fill, tr};
+use crate::gui::{Cell as _};
+use crate::lang::{Msg, Text, data, fill, keep, msg, tr};
 use std::cmp::Ordering;
 
-use eframe::egui::{self, Color32, RichText, Sense, Ui, vec2};
+use crate::gui::{self as egui, Color32, RichText, Sense, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -105,15 +106,15 @@ impl TrackColumn {
         ]
     }
 
-    fn label(self) -> &'static str {
+    fn label(self) -> Text {
         match self {
-            Self::Number => "#",
+            Self::Number => keep!("#"),
             Self::Title => tr("Title"),
             Self::Artist => tr("Artist"),
             Self::Album => tr("Album"),
             Self::Genre => tr("Genre"),
             Self::Label => tr("Label"),
-            Self::Bpm => "BPM",
+            Self::Bpm => keep!("BPM"),
             Self::Key => tr("Key"),
             Self::Time => tr("Time"),
             Self::Year => tr("Year"),
@@ -242,8 +243,17 @@ pub struct Row {
 }
 
 /// rekordbox's colour labels, 1–8.
-pub const COLOR_NAMES: [&str; 8] =
-    ["Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple"];
+pub const COLOR_NAMES: [Msg; 8] =
+    [
+    msg("Pink"),
+    msg("Red"),
+    msg("Orange"),
+    msg("Yellow"),
+    msg("Green"),
+    msg("Aqua"),
+    msg("Blue"),
+    msg("Purple"),
+];
 
 impl Row {
     fn text(&self, column: TrackColumn) -> String {
@@ -255,9 +265,9 @@ impl Row {
             TrackColumn::Album => self.album.clone(),
             TrackColumn::Genre => self.genre.clone(),
             TrackColumn::Label => self.label.clone(),
-            TrackColumn::Bpm => self.bpm.map_or_else(String::new, crate::deck::format_bpm),
+            TrackColumn::Bpm => self.bpm.map_or_else(String::new, |bpm| crate::deck::format_bpm(bpm).into()),
             TrackColumn::Key => self.key.clone().unwrap_or_default(),
-            TrackColumn::Time => format_time(self.duration),
+            TrackColumn::Time => format_time(self.duration).into(),
             TrackColumn::Year => self.year.map_or_else(String::new, |y| y.to_string()),
             TrackColumn::Rating => String::new(),
             TrackColumn::Plays => self.plays.to_string(),
@@ -274,7 +284,7 @@ impl Row {
             TrackColumn::Color => self
                 .color
                 .and_then(|c| COLOR_NAMES.get(usize::from(c).checked_sub(1)?))
-                .map_or_else(String::new, |name| (*name).to_owned()),
+                .map_or_else(String::new, |name| name.tr().clone().into()),
             TrackColumn::FileType => self
                 .path
                 .extension()
@@ -445,6 +455,8 @@ pub fn track_table(
         .striped(true)
         .sense(if options.draggable { Sense::click_and_drag() } else { Sense::click() })
         .resizable(true)
+        // Scrolls in a low library too (egui's own minimum is 200).
+        .min_scrolled_height(40.0)
         // The covers, before the columns (not sorted, not moved).
         .column(Column::exact(20.0).resizable(false));
     for (i, column) in shown.iter().enumerate() {
@@ -467,9 +479,9 @@ pub fn track_table(
     }
     table
         .header(20.0, |mut header| {
-            header.col(|_| {});
+            header.cell(|_| {});
             for &column in &shown {
-                header.col(|ui| {
+                header.cell(|ui| {
                     let direction = sort.filter(|s| s.column == column).map(|s| s.descending);
                     let response = ui
                         .horizontal(|ui| {
@@ -484,9 +496,9 @@ pub fn track_table(
                         })
                         .inner
                         .on_hover_text(if column.sortable() {
-                            "Click: sort. Drag: move. Right-click: columns."
+                            tr("Click: sort. Drag: move. Right-click: columns.")
                         } else {
-                            "Drag: move. Right-click: columns."
+                            tr("Drag: move. Right-click: columns.")
                         });
                     // Dragging a header onto another moves it there (in front
                     // of it, or behind it on its right half).
@@ -539,7 +551,7 @@ pub fn track_table(
             }
         })
         .body(|mut body| {
-            crate::widgets::scroll_while_dragging(body.ui_mut());
+            crate::widgets::scroll_while_dragging(&body.ui_mut().into());
             body.rows(20.0, rows.len(), |mut table_row| {
                 let row = &rows[table_row.index()];
                 let highlighted = if options.marked.is_empty() {
@@ -548,7 +560,7 @@ pub fn track_table(
                     options.marked.contains(&row.position)
                 };
                 table_row.set_selected(highlighted);
-                table_row.col(|ui| {
+                table_row.cell(|ui| {
                     let texture = row
                         .artwork
                         .as_ref()
@@ -562,7 +574,7 @@ pub fn track_table(
                     }
                 });
                 for &column in &shown {
-                    table_row.col(|ui| {
+                    table_row.cell(|ui| {
                         if column == TrackColumn::Preview {
                             let rect = ui.max_rect().shrink2(vec2(1.0, 2.0));
                             let preview = row
@@ -596,7 +608,7 @@ pub fn track_table(
                             text = marker + &text;
                             if row.missing {
                                 ui.add(
-                                    egui::Label::new(RichText::new(format!("⚠ {text}")).weak())
+                                    egui::Label::new(RichText::new(keep!("⚠ {text}")).weak())
                                         .truncate(),
                                 )
                                 .on_hover_text(fill(
@@ -620,11 +632,11 @@ pub fn track_table(
                                 green.gamma_multiply(0.25),
                             );
                             ui.add(
-                                egui::Label::new(RichText::new(text).color(green).strong())
+                                egui::Label::new(RichText::new(data(text)).color(green).strong())
                                     .truncate(),
                             );
                         } else {
-                            ui.add(egui::Label::new(text).truncate());
+                            ui.add(egui::Label::new(data(text)).truncate());
                         }
                     });
                 }
@@ -644,7 +656,7 @@ pub fn track_table(
                             egui::Stroke::new(2.0_f32, color),
                         );
                     }
-                    if let Some(drag) = crate::widgets::dropped::<TrackDrag>(&response) {
+                    if let Some(drag) = crate::widgets::dropped::<TrackDrag>(&response.clone().into()) {
                         output.moved_before =
                             Some(if upper != reversed { entry } else { entry + 1 });
                         output.dropped = Some(drag);
@@ -660,7 +672,7 @@ pub fn track_table(
                 if response.double_clicked() {
                     output.double_clicked = Some(row.id);
                 }
-                response.context_menu(|ui| context(ui, row));
+                response.context_menu(|ui| context(&mut ui.into(), row));
             });
         });
     output
@@ -785,7 +797,8 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+                use crate::gui::ShowOn as _;
+                egui::CentralPanel::default().show_in(ctx, |ui| {
                     let options = TableOptions {
                         selected: None,
                         selected_position: None,

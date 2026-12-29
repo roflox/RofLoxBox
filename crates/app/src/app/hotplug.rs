@@ -1,10 +1,10 @@
 //! Noticing controllers being plugged in and out while the app runs.
 
-use crate::lang::{fill, tr};
+use crate::lang::{data, fill, tr};
 use std::time::{Duration, Instant};
 
 use rofloxbox_control::input_ports;
-use eframe::egui;
+use crate::gui as egui;
 
 use super::RofLoxBoxApp;
 use crate::config::mapping_path;
@@ -22,7 +22,7 @@ fn looks_like_controller(port: &str) -> bool {
 fn port_rank(port: &str) -> u8 {
     if looks_like_controller(port) {
         0
-    } else if rofloxbox_control::numark::mapping_for(port).is_some() {
+    } else if rofloxbox_control::built_in::mapping_for(port).is_some() {
         1
     } else {
         2
@@ -53,10 +53,10 @@ impl RofLoxBoxApp {
         self.config.midi_port = Some(port.to_owned());
         self.config.save();
         if known {
-            self.status = Some(fill(tr("Controller connected: {}"), &[&port]));
+            self.status = Some(fill(tr("Controller connected: {}"), &[&data(port.to_owned())]));
         } else {
             self.show_controller = true;
-            self.status = Some(fill(tr("New controller: {} — check its mapping in the Controller window"), &[&port]));
+            self.status = Some(fill(tr("New controller: {} — check its mapping in the Controller window"), &[&data(port.to_owned())]));
         }
     }
 
@@ -86,7 +86,7 @@ impl RofLoxBoxApp {
             && !ports.contains(&port)
         {
             self.controller.close();
-            self.status = Some(fill(tr("Controller disconnected: {}"), &[&port]));
+            self.status = Some(fill(tr("Controller disconnected: {}"), &[&data(port.clone())]));
         }
         if self.hotplug.declined.as_ref().is_some_and(|d| !ports.contains(d)) {
             self.hotplug.declined = None;
@@ -134,7 +134,7 @@ impl RofLoxBoxApp {
                 if let Some(view) = preset.view {
                     self.config.set_view(view);
                 }
-                self.status = Some(fill(tr("{}: view “{}”"), &[&port, &preset.name]));
+                self.status = Some(fill(tr("{}: view “{}”"), &[&data(port.clone()), &data(&preset.name)]));
             }
             None => {
                 let Some(saved) = self.config.view_before_controller.take() else { return };
@@ -159,8 +159,8 @@ mod tests {
 
     #[test]
     fn other_controllers_never_come_before_the_first_ones() {
-        let mut ports = ["IAC Driver", "Numark Party Mix", "DDJ-GRV6", "XDJ-RX3"];
+        let mut ports = ["IAC Driver", "DJControl Inpulse 500", "DDJ-GRV6", "XDJ-RX3"];
         ports.sort_by_key(|p| port_rank(p));
-        assert_eq!(ports, ["DDJ-GRV6", "XDJ-RX3", "Numark Party Mix", "IAC Driver"]);
+        assert_eq!(ports, ["DDJ-GRV6", "XDJ-RX3", "DJControl Inpulse 500", "IAC Driver"]);
     }
 }

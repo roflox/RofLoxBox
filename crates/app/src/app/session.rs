@@ -189,10 +189,10 @@ impl RofLoxBoxApp {
 
     /// Takes over what the restart before left: decks loaded again, the
     /// playlist or folder shown, Preferences open where they were.
-    pub(super) fn apply_restart_state(&mut self, ctx: &eframe::egui::Context) {
+    pub(super) fn apply_restart_state(&mut self, ctx: &crate::gui::Context) {
         let Some(state) = self.restart_state.take() else { return };
         // In front, as the app restarted from was.
-        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+        ctx.send_viewport_cmd(crate::gui::ViewportCommand::Focus);
         for (deck, path) in state.decks.into_iter().enumerate().take(self.decks.len()) {
             if let Some(path) = path.filter(|p| p.is_file()) {
                 self.load_file(path, deck, ctx);

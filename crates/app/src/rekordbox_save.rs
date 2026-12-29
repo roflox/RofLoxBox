@@ -11,6 +11,7 @@
 //! library as RofLoxBox last read it: when rekordbox changed it since, its
 //! changes would be lost, so nothing is written.
 
+use crate::lang::{data, fill, keep, tr};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,7 +59,7 @@ impl Progress {
         }
         self.done.fetch_add(1, Ordering::Relaxed);
         made.unwrap_or_else(|_| {
-            crate::deck::note(format!("Analysing {} crashed: left out", track.path.display()));
+            crate::deck::note(crate::lang::fill(tr("Analysing {} crashed: left out"), &[&track.path.display()]));
             None
         })
     }
@@ -203,7 +204,7 @@ pub struct LibraryChanged;
 
 impl std::fmt::Display for LibraryChanged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("rekordbox changed its library since RofLoxBox read it")
+        f.write_str(&tr("rekordbox changed its library since RofLoxBox read it"))
     }
 }
 
@@ -215,7 +216,7 @@ pub struct RekordboxRunning;
 
 impl std::fmt::Display for RekordboxRunning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("close rekordbox first: its library can't be changed while it runs")
+        f.write_str(&tr("close rekordbox first: its library can't be changed while it runs"))
     }
 }
 
@@ -261,12 +262,12 @@ pub fn save(
         // Side by side; the first that failed is told.
         let written = parallel(&plan.grids, |(dat, track)| {
             write_grid(dat, track, &share, backup)
-                .with_context(|| format!("writing the beat grid of {}", track.title))
+                .with_context(|| fill(tr("writing the beat grid of {}"), &[&data(&track.title)]))
         });
         written.into_iter().collect::<Result<Vec<()>>>()?;
         let written = parallel(&plan.phrases, |(ext, structure)| {
             write_phrases(ext, structure, &share, backup)
-                .with_context(|| format!("writing the phrases of {}", ext.display()))
+                .with_context(|| fill(tr("writing the phrases of {}"), &[&ext.display()]))
         });
         written.into_iter().collect::<Result<Vec<()>>>()?;
     }
@@ -693,7 +694,7 @@ impl<'a> Library<'a> {
     fn new_id(&self, table: &str, column: &str) -> Result<String> {
         loop {
             let mut bytes = [0u8; 4];
-            getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no random numbers: {e}"))?;
+            getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!(keep!("no random numbers: {e}")))?;
             let id = u32::from_le_bytes(bytes);
             if id < 100 {
                 continue;
@@ -744,7 +745,7 @@ impl<'a> Library<'a> {
         self.db.execute(
             "INSERT INTO djmdKey (ID, ScaleName, Seq, UUID, rb_local_usn, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-            params![id, format_key(key, self.notation), seq, uuid()?, self.usn.next(), self.now],
+            params![id, &*format_key(key, self.notation), seq, uuid()?, self.usn.next(), self.now],
         )?;
         self.keys.push((id.clone(), key));
         Ok(Some(id))
@@ -1686,7 +1687,7 @@ fn write_track_analysis(share: &Path, uuid: &str, track: &Track) -> Option<Strin
 
 fn uuid() -> Result<String> {
     let mut b = [0u8; 16];
-    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no random numbers: {e}"))?;
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!(keep!("no random numbers: {e}")))?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -1707,12 +1708,12 @@ fn list_id(id: &str) -> String {
 fn update_playlist_list(path: &Path, changes: &[ListChange], backup: &Backup) -> Result<()> {
     backup.keep(path, path.parent().unwrap_or(Path::new("")), "")?;
     let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        std::fs::read_to_string(path).with_context(|| fill(tr("reading {}"), &[&path.display()]))?;
     let updated = changed_playlist_list(&text, changes, chrono::Utc::now().timestamp_millis());
     let temporary = path.with_extension("xml.RofLoxBox");
     std::fs::write(&temporary, updated)
-        .with_context(|| format!("writing {}", temporary.display()))?;
-    std::fs::rename(&temporary, path).with_context(|| format!("replacing {}", path.display()))?;
+        .with_context(|| fill(tr("writing {}"), &[&temporary.display()]))?;
+    std::fs::rename(&temporary, path).with_context(|| fill(tr("replacing {}"), &[&path.display()]))?;
     Ok(())
 }
 
@@ -1844,7 +1845,7 @@ pub fn repair_analysis(dir: &Path, backup: &Path) -> Result<usize> {
                 if let Some(parent) = kept.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                std::fs::copy(path, &kept).with_context(|| format!("backing up {}", path.display()))?;
+                std::fs::copy(path, &kept).with_context(|| fill(tr("backing up {}"), &[&path.display()]))?;
                 replace_file(path, new)?;
             }
             repaired += 1;
@@ -1856,8 +1857,8 @@ pub fn repair_analysis(dir: &Path, backup: &Path) -> Result<usize> {
 fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let temporary = path.with_extension("RofLoxBox");
     std::fs::write(&temporary, bytes)
-        .with_context(|| format!("writing {}", temporary.display()))?;
-    std::fs::rename(&temporary, path).with_context(|| format!("replacing {}", path.display()))?;
+        .with_context(|| fill(tr("writing {}"), &[&temporary.display()]))?;
+    std::fs::rename(&temporary, path).with_context(|| fill(tr("replacing {}"), &[&path.display()]))?;
     Ok(())
 }
 

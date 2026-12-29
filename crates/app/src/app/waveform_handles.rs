@@ -5,8 +5,9 @@
 //! section under the pointer. Everywhere else the waveform scrubs and jumps
 //! as before.
 
-use crate::lang::{fill, msg, tr};
-use eframe::egui::{
+use crate::gui::{Write as _};
+use crate::lang::{Msg, Text, data, fill, keep, msg, tr};
+use crate::gui::{
     Align2, Button, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
     Ui, pos2, vec2,
 };
@@ -83,7 +84,7 @@ impl RofLoxBoxApp {
 
         // Every handle on screen with where it is and the area that grabs it.
         let flag = cue_marker_size(breadth, self.config.cue_size);
-        let mut handles: Vec<(Handle, f64, Rect, &'static str)> = Vec::new();
+        let mut handles: Vec<(Handle, f64, Rect, Msg)> = Vec::new();
         for (i, section) in track.sections.iter().enumerate().skip(1) {
             let a = along_of(section.start);
             if shown(a, GRAB) {
@@ -119,7 +120,7 @@ impl RofLoxBoxApp {
             let id = ui.id().with(("waveform handle", index, format!("{handle:?}")));
             let response = ui.interact(area, id, Sense::click_and_drag()).on_hover_ui(|ui| {
                 ui.label(fill(tr("Drag to move this {} (a beat at a time; hold Shift to place it freely), \
-                 click to jump to it"), &[&tr(what)]));
+                 click to jump to it"), &[&what.tr()]));
                 if matches!(handle, Handle::HotCue(_)) {
                     ui.label(tr("Right-click: its color"));
                 }
@@ -246,7 +247,7 @@ impl RofLoxBoxApp {
         let label = match dragged {
             Some(Handle::Section(i)) => {
                 track.sections.get(i - 1).zip(track.sections.get(i)).map(|(before, after)| {
-                    let text = format!(
+                    let text = keep!(
                         "{} {}  |  {} {}",
                         before.kind.label(),
                         sections::length_text(before, &track.beats),
@@ -261,12 +262,12 @@ impl RofLoxBoxApp {
                 (place_text(&name, c.seconds, &track.beats), c.seconds, 4.0, Align2::LEFT_TOP)
             }),
             Some(Handle::Memory(t)) => {
-                Some((place_text(tr("Memory cue"), t, &track.beats), t, 4.0, Align2::LEFT_TOP))
+                Some((place_text(&tr("Memory cue"), t, &track.beats), t, 4.0, Align2::LEFT_TOP))
             }
             None => None,
         };
         if let Some((text, time, across, align)) = label {
-            let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE);
+            let galley = painter.one_line(text, FontId::proportional(12.0), Color32::WHITE);
             let anchor = at(along_of(time) + 6.0, across);
             let size = galley.size();
             let mut back = align.anchor_size(anchor, size + vec2(8.0, 4.0));
@@ -349,14 +350,14 @@ impl RofLoxBoxApp {
 
 /// "Hot cue A · bar 33.2 · 1:23.4": where a cue is, on the grid if there
 /// is one.
-fn place_text(name: &str, seconds: f64, beats: &[(f64, u16)]) -> String {
+fn place_text(name: &Text, seconds: f64, beats: &[(f64, u16)]) -> Text {
     let time = format!("{}:{:04.1}", (seconds / 60.0) as u32, seconds % 60.0);
     let beat = beats.iter().rposition(|b| b.0 <= seconds + 0.01);
     match beat {
         Some(i) => {
             let bar = beats[..=i].iter().filter(|b| b.1 == 1).count().max(1);
-            format!("{name} · bar {bar}.{} · {time}", beats[i].1)
+            fill(tr("{} · bar {}.{} · {}"), &[name, &bar, &beats[i].1, &data(time)])
         }
-        None => format!("{name} · {time}"),
+        None => keep!("{name} · {time}"),
     }
 }

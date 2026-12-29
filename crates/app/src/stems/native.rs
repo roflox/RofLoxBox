@@ -9,6 +9,7 @@
 //! cutting a track into overlapping segments that are blended back
 //! together.
 
+use crate::lang::{Text, data, keep, tr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -35,7 +36,7 @@ pub struct NetworkFile {
 pub fn engine(dir: &Path, files: &[NetworkFile], sources: &[String]) -> Result<Arc<Engine>> {
     type Loaded = Option<(PathBuf, Vec<NetworkFile>, bool, Weak<Engine>)>;
     static LOADED: Mutex<Loaded> = Mutex::new(None);
-    let mut loaded = LOADED.lock().map_err(|_| anyhow!("engine lock"))?;
+    let mut loaded = LOADED.lock().map_err(|_| anyhow!(keep!("engine lock")))?;
     // A switch to or from the GPU loads it again.
     let gpu = super::demucs::gpu_wanted();
     if let Some((d, f, g, engine)) = loaded.as_ref()
@@ -90,11 +91,12 @@ fn open(
         match super::gpu::Gpu::load(path, sources, segment, bins, frames) {
             Ok(gpu) => {
                 let name = super::gpu::adapter_name().unwrap_or_default();
-                crate::deck::note(format!("Stems: on the GPU, {name}"));
+                crate::deck::note(crate::lang::fill(tr("Stems: on the GPU, {}"), &[&data(name)]));
                 return Ok(Model::Gpu(gpu));
             }
-            Err(err) => crate::deck::note(format!(
-                "Stems: no GPU to run on ({err:#}); on the processor"
+            Err(err) => crate::deck::note(crate::lang::fill(
+                tr("Stems: no GPU to run on ({}); on the processor"),
+                &[&crate::lang::why(&err)],
             )),
         }
     } else {
@@ -167,7 +169,7 @@ pub fn rest_after(busy: std::time::Duration) {
 fn cpu_pool() -> Result<Arc<rayon::ThreadPool>> {
     static POOLS: Mutex<Vec<Arc<rayon::ThreadPool>>> = Mutex::new(Vec::new());
     let threads = CPU_THREADS.load(Ordering::Relaxed);
-    let mut pools = POOLS.lock().map_err(|_| anyhow!("stems threads lock"))?;
+    let mut pools = POOLS.lock().map_err(|_| anyhow!(keep!("stems threads lock")))?;
     if let Some(pool) = pools.iter().find(|p| p.current_num_threads() == threads) {
         return Ok(pool.clone());
     }
@@ -175,7 +177,7 @@ fn cpu_pool() -> Result<Arc<rayon::ThreadPool>> {
         .num_threads(threads)
         .thread_name(|i| format!("stems {i}"))
         .build()
-        .map_err(|e| anyhow!("starting the stems threads: {e}"))?;
+        .map_err(|e| anyhow!(keep!("starting the stems threads: {e}")))?;
     let pool = Arc::new(pool);
     pools.push(pool.clone());
     Ok(pool)
@@ -232,7 +234,7 @@ impl Engine {
     /// model's description names them).
     pub fn load(dir: &Path, files: &[NetworkFile], sources: &[String]) -> Result<Self> {
         if files.is_empty() {
-            bail!("no networks listed");
+            bail!(keep!("no networks listed"));
         }
         let device = super::demucs::device();
         let mut networks = Vec::new();
@@ -245,7 +247,7 @@ impl Engine {
             } else if file.weights.len() == sources.len() {
                 file.weights.clone()
             } else {
-                bail!("{}: {} weights for {} stems", file.file, file.weights.len(), sources.len());
+                bail!(keep!("{}: {} weights for {} stems", file.file, file.weights.len(), sources.len()));
             };
             networks.push(Network { model: Mutex::new(model), weights });
         }
@@ -269,26 +271,26 @@ impl Engine {
     }
 
     /// Where the networks run, for the log.
-    pub fn device_name(&self) -> String {
-        let Some(network) = self.networks.first() else { return String::new() };
+    pub fn device_name(&self) -> Text {
+        let Some(network) = self.networks.first() else { return data(String::new()) };
         match network.model.lock().as_deref() {
             #[cfg(target_os = "macos")]
-            Ok(Model::Mps(_)) => "the GPU (Metal graph)".to_owned(),
+            Ok(Model::Mps(_)) => tr("the GPU (Metal graph)"),
             Ok(Model::Gpu(_)) => {
-                format!("the GPU, {}", super::gpu::adapter_name().unwrap_or_default())
+                crate::lang::fill(tr("the GPU, {}"), &[&data(super::gpu::adapter_name().unwrap_or_default())])
             }
             Ok(Model::Candle(model)) if model.device().is_cpu() => {
-                format!("the processor ({} threads)", CPU_THREADS.load(Ordering::Relaxed))
+                crate::lang::fill(tr("the processor ({} threads)"), &[&CPU_THREADS.load(Ordering::Relaxed)])
             }
-            Ok(Model::Candle(_)) => "the GPU (CUDA)".to_owned(),
-            Err(_) => String::new(),
+            Ok(Model::Candle(_)) => tr("the GPU (CUDA)"),
+            Err(_) => data(String::new()),
         }
     }
 
     /// Runs a silent segment through the first network, so the GPU has its
     /// programs ready before the first real piece.
     pub fn warm(&self) -> Result<()> {
-        let network = self.networks.first().ok_or_else(|| anyhow!("no networks"))?;
+        let network = self.networks.first().ok_or_else(|| anyhow!(keep!("no networks")))?;
         let silence = vec![0.0; self.shape.segment];
         self.run_segment(network, &[silence.clone(), silence]).map(|_| ())
     }
@@ -332,7 +334,7 @@ impl Engine {
             let mut sum_weight = vec![0.0f32; length];
             for &offset in &offsets {
                 if stop() {
-                    bail!("stopped");
+                    bail!(keep!("stopped"));
                 }
                 let chunk = segment.min(length - offset);
                 let started = std::time::Instant::now();
@@ -389,7 +391,7 @@ impl Engine {
     ) -> Result<(Vec<f32>, Vec<f32>)> {
         let Shape { segment, .. } = self.shape;
         let (bins, frames) = (self.shape.bins(), self.shape.frames());
-        let model = network.model.lock().map_err(|_| anyhow!("network lock"))?;
+        let model = network.model.lock().map_err(|_| anyhow!(keep!("network lock")))?;
         let (spec_out, wave_out) = match &*model {
             #[cfg(target_os = "macos")]
             Model::Mps(mps) => mps.forward(&wave, &spec)?,
@@ -410,7 +412,7 @@ impl Engine {
             }
         };
         if !spec_out.iter().chain(&wave_out).all(|x| x.is_finite()) {
-            bail!("the network gave something other than numbers");
+            bail!(keep!("the network gave something other than numbers"));
         }
         Ok((spec_out, wave_out))
     }
@@ -436,7 +438,7 @@ impl Engine {
         let (spec_out, wave_out) = self.infer(network, wave, spec)?;
         if spec_out.len() != sources * 4 * bins * frames || wave_out.len() != sources * 2 * segment
         {
-            bail!("the network gave the wrong amount of audio");
+            bail!(keep!("the network gave the wrong amount of audio"));
         }
         let mut stems = Vec::with_capacity(sources);
         let mut z = vec![Complex32::default(); bins * frames];

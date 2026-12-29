@@ -2,10 +2,11 @@
 //! convert to and what becomes of the originals, the conversion's results
 //! taken into the collection, and its settings on the Library page.
 
-use crate::lang::{fill, tr};
+use crate::gui::{ShowOn as _};
+use crate::lang::{data, fill, keep, tr};
 use std::path::PathBuf;
 
-use eframe::egui::{self, RichText, Ui};
+use crate::gui::{self as egui, RichText, Ui};
 use rofloxbox_library::XmlTrack;
 
 use super::RofLoxBoxApp;
@@ -38,7 +39,7 @@ impl RofLoxBoxApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
+            .show_in(ctx, |ui| {
                 ui.set_max_width(460.0);
                 format_choice(ui, &mut settings);
                 ui.add_space(6.0);
@@ -57,7 +58,7 @@ impl RofLoxBoxApp {
                     let what = if replace {
                         crate::lang::fill(tr("replaced; moved to {}"), &[&originals.display()])
                     } else {
-                        tr("kept; the converted files are added as new tracks").into()
+                        tr("kept; the converted files are added as new tracks")
                     };
                     ui.label(fill(tr("They're {}."), &[&what]));
                     ui.label(RichText::new(tr("Change it in Preferences → Library.")).small().weak());
@@ -103,7 +104,7 @@ impl RofLoxBoxApp {
             self.config.save();
         }
         if self.collection_view.conversion.is_some() {
-            self.status = Some(tr("A conversion is running already").into());
+            self.status = Some(tr("A conversion is running already"));
             return;
         }
         let tracks: Vec<(u32, PathBuf)> = ids
@@ -137,17 +138,17 @@ impl RofLoxBoxApp {
                 self.collection.track(converted.id).map_or_else(String::new, |t| t.title.clone());
             let line = match converted.result {
                 Err(err) => {
-                    self.log(crate::lang::fill(tr("Convert {}/{}: {} — {}"), &[&n, &total, &title, &err]), true);
+                    self.log(crate::lang::fill(tr("Convert {}/{}: {} — {}"), &[&n, &total, &data(title), &err]), true);
                     continue;
                 }
                 Ok((new, offset)) if replace => {
                     match self.replace_with(converted.id, &new, offset) {
                         Ok(moved) => {
                             let to = moved.display();
-                            crate::lang::fill(tr("{} — now {}; the original is in {}"), &[&title, &label, &to])
+                            crate::lang::fill(tr("{} — now {}; the original is in {}"), &[&data(title), &label, &to])
                         }
                         Err(err) => {
-                            let line = crate::lang::fill(tr("Convert {}/{}: {} — converted, not replaced: {}"), &[&n, &total, &title, &format!("{:#}", err)]);
+                            let line = crate::lang::fill(tr("Convert {}/{}: {} — converted, not replaced: {}"), &[&n, &total, &data(title), &crate::lang::why(&err)]);
                             self.log(line, true);
                             continue;
                         }
@@ -155,14 +156,14 @@ impl RofLoxBoxApp {
                 }
                 Ok((new, offset)) => {
                     self.add_converted(converted.id, &new, offset);
-                    crate::lang::fill(tr("{} — {} added: {}"), &[&title, &label, &new.display()])
+                    crate::lang::fill(tr("{} — {} added: {}"), &[&data(title), &label, &new.display()])
                 }
             };
             self.log(crate::lang::fill(tr("Convert {}/{}: {}"), &[&n, &total, &line]), false);
         }
         if finished {
             self.collection_view.conversion = None;
-            let how = if stopped { " (stopped)" } else { "" };
+            let how = if stopped { tr(" (stopped)") } else { keep!("") };
             let message =
                 crate::lang::fill(tr("Converted {} of {} track(s) to {}{} — see the Log"), &[&done, &total, &label, &how]);
             self.status = Some(message);
@@ -204,7 +205,7 @@ impl RofLoxBoxApp {
         offset: f64,
     ) -> anyhow::Result<PathBuf> {
         let Some(original) = self.collection.track(id).map(|t| t.path.clone()) else {
-            anyhow::bail!("the track is no longer in the collection");
+            anyhow::bail!(tr("the track is no longer in the collection"));
         };
         let moved = crate::convert::move_original(&original, &self.originals_dir())?;
         let dir = original.parent().unwrap_or(std::path::Path::new("."));
@@ -244,7 +245,7 @@ impl RofLoxBoxApp {
         ui.label(RichText::new(tr("Converting tracks")).strong().size(15.0));
         ui.horizontal(|ui| {
             ui.label(tr("Replaced originals go to:"));
-            ui.label(RichText::new(self.originals_dir().display().to_string()).small());
+            ui.label(RichText::new(data(self.originals_dir().display().to_string())).small());
             if ui.small_button(tr("Choose…")).clicked()
                 && let Some(path) =
                     rfd::FileDialog::new().set_title(tr("Folder for replaced originals")).pick_folder()
@@ -273,10 +274,10 @@ fn format_choice(ui: &mut Ui, settings: &mut Settings) {
     let kind = |f: Format| std::mem::discriminant(&f);
     ui.horizontal_wrapped(|ui| {
         for (format, name) in [
-            (Format::Mp3(320), "MP3"),
-            (Format::Aiff, "AIFF"),
-            (Format::Wav, "WAV"),
-            (Format::Flac, "FLAC"),
+            (Format::Mp3(320), keep!("MP3")),
+            (Format::Aiff, keep!("AIFF")),
+            (Format::Wav, keep!("WAV")),
+            (Format::Flac, keep!("FLAC")),
         ] {
             if ui.selectable_label(kind(settings.format) == kind(format), name).clicked()
                 && kind(settings.format) != kind(format)

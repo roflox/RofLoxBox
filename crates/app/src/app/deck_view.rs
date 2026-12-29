@@ -2,10 +2,11 @@
 //! layout-editing mode the elements can be dragged to other rows, into the
 //! side column, or onto "Hide".
 
-use crate::lang::{fill, tr};
+use crate::gui::{Choices as _, Show as _, Worded as _, Write as _};
+use crate::lang::{Text, data, fill, keep, tr};
 use rofloxbox_audio::Engine;
 use rofloxbox_control::{DeckAction, PadMode, Value};
-use eframe::egui::{self, Color32, RichText, Sense, Slider, Stroke, Ui, UiBuilder, vec2};
+use crate::gui::{self as egui, Color32, RichText, Sense, Slider, Stroke, Ui, UiBuilder, vec2};
 
 use super::{
     ACTIVE, CUE_COLOR, DECK_COLORS, RofLoxBoxApp, PLAY_COLOR, WARN, beats_label, hot_cue_marks,
@@ -41,7 +42,7 @@ struct DeckOut {
     drag_track: bool,
     /// A Pad FX pad set to something else: (slot 0–15, what it does now).
     pad_fx_edits: Vec<(usize, PadFxSlot)>,
-    status: Option<String>,
+    status: Option<Text>,
     /// Separate the track into stems now.
     separate: bool,
 }
@@ -193,11 +194,11 @@ fn side_width() -> f32 {
 }
 
 /// A deck button lit while `on`, as wide as the section is stretched.
-fn toggle(ui: &mut Ui, on: bool, label: &str) -> egui::Response {
+fn toggle(ui: &mut Ui, on: bool, label: Text) -> egui::Response {
     toggle_in(ui, on, label, ACTIVE)
 }
 
-fn toggle_in(ui: &mut Ui, on: bool, label: &str, accent: Color32) -> egui::Response {
+fn toggle_in(ui: &mut Ui, on: bool, label: Text, accent: Color32) -> egui::Response {
     crate::widgets::lit_button_stretched(ui, label, on, accent, 12.0, 10.0, Some((sx(1.0), sx(ROW_HEIGHT))))
 }
 
@@ -234,7 +235,9 @@ impl RofLoxBoxApp {
         let editing = self.editing_layout;
         let has_side = editing || layout.side.iter().any(|s| layout.section_shown(*s));
         let main_width = if has_side {
-            (ui.available_width() - side_width() - s(SIDE_SPACE)).max(220.0)
+            // And the side panels' outlines.
+            let between = s(SIDE_SPACE) + 2.0;
+            (ui.available_width() - side_width() - between).max(220.0)
         } else {
             ui.available_width()
         };
@@ -299,7 +302,7 @@ impl RofLoxBoxApp {
                                     for &section in &layout.header {
                                         place_section(ui, section, &layout, &mut parts, editing, &mut moved);
                                     }
-                                    drop_zone(ui, "+", 22.0, Some(Place::Header), &mut moved);
+                                    drop_zone(ui, keep!("+"), 22.0, Some(Place::Header), &mut moved);
                                     ui.separator();
                                     for (right, label) in [(false, tr("◀ Left")), (true, tr("Right ▶"))] {
                                         if ui.selectable_label(layout.header_right == right, label).clicked() {
@@ -324,7 +327,7 @@ impl RofLoxBoxApp {
                                         });
                                     }
                                     if editing {
-                                        drop_zone(ui, "+", 22.0, Some(Place::RowEnd(r)), &mut moved);
+                                        drop_zone(ui, keep!("+"), 22.0, Some(Place::RowEnd(r)), &mut moved);
                                     }
                                 });
                             }
@@ -338,7 +341,7 @@ impl RofLoxBoxApp {
                     );
                 } else if has_side {
                     if !mirror {
-                        ui.add_space(s(SIDE_SPACE));
+                        ui.add_space((s(SIDE_SPACE) - ui.spacing().item_spacing.x).max(0.0));
                     }
                     ui.allocate_ui_with_layout(
                         vec2(side_width(), 0.0),
@@ -364,12 +367,12 @@ impl RofLoxBoxApp {
                             set_mirrored(ui, false);
                             set_in_side(ui, false);
                             if editing {
-                                drop_zone(ui, "+", side_width() - 4.0, Some(Place::SideEnd), &mut moved);
+                                drop_zone(ui, keep!("+"), side_width() - 4.0, Some(Place::SideEnd), &mut moved);
                             }
                         },
                     );
                     if mirror {
-                        ui.add_space(s(SIDE_SPACE));
+                        ui.add_space((s(SIDE_SPACE) - ui.spacing().item_spacing.x).max(0.0));
                     }
                 }
             }
@@ -453,7 +456,7 @@ fn tempo_display(
     position: f64,
     index: usize,
     ranges: &[TempoRange],
-    status: &mut Option<String>,
+    status: &mut Option<Text>,
 ) {
     let size = ui.available_width().min(ring_size());
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
@@ -461,7 +464,7 @@ fn tempo_display(
     let edit_id = egui::Id::new(("tempo edit", index));
     let mut editing: Option<String> = ui.data(|d| d.get_temp(edit_id));
     if response.double_clicked() && deck.track.is_some() {
-        editing = Some(deck.current_bpm().map(crate::deck::format_bpm).unwrap_or_default());
+        editing = Some(deck.current_bpm().map(crate::deck::format_bpm).unwrap_or_default().into());
     }
     let response = response.on_hover_text(tr("Double-click to type the BPM"));
     let painter = ui.painter_at(rect.expand(2.0));
@@ -476,7 +479,7 @@ fn tempo_display(
     painter.circle_filled(mark, 4.0, if playing { Color32::WHITE } else { Color32::from_gray(150) });
     let weak = ui.visuals().weak_text_color();
     let strong = ui.visuals().strong_text_color();
-    painter.text(center - vec2(0.0, size * 0.25), egui::Align2::CENTER_CENTER, "BPM", egui::FontId::proportional(10.0), weak);
+    painter.write(center - vec2(0.0, size * 0.25), egui::Align2::CENTER_CENTER, keep!("BPM"), egui::FontId::proportional(10.0), weak);
     match deck.current_bpm() {
         _ if editing.is_some() => {}
         Some(bpm) => {
@@ -484,8 +487,8 @@ fn tempo_display(
             let text = crate::deck::format_bpm(bpm);
             let (whole, decimals) = text.split_at(text.find('.').unwrap_or(text.len()));
             let (whole, decimals) = (whole.to_owned(), decimals.to_owned());
-            let big = ui.painter().layout_no_wrap(whole, egui::FontId::proportional(size * 0.2), strong);
-            let small = ui.painter().layout_no_wrap(decimals, egui::FontId::proportional(size * 0.11), strong);
+            let big = ui.painter().one_line(data(whole), egui::FontId::proportional(size * 0.2), strong);
+            let small = ui.painter().one_line(data(decimals), egui::FontId::proportional(size * 0.11), strong);
             let width = big.size().x + small.size().x;
             let left = center.x - width / 2.0;
             let baseline = center.y - size * 0.02;
@@ -497,7 +500,7 @@ fn tempo_display(
             );
         }
         None => {
-            painter.text(center, egui::Align2::CENTER_CENTER, "—", egui::FontId::proportional(size * 0.18), weak);
+            painter.write(center, egui::Align2::CENTER_CENTER, keep!("—"), egui::FontId::proportional(size * 0.18), weak);
         }
     }
     let percent = (deck.tempo_ratio() - 1.0) * 100.0;
@@ -509,14 +512,14 @@ fn tempo_display(
         (egui::Align2::RIGHT_CENTER, egui::Align2::LEFT_CENTER)
     };
     let away = if mirrored(ui) { 4.0 } else { -4.0 };
-    painter.text(
+    painter.write(
         egui::pos2(center.x + away, line),
         first,
-        format!("{percent:+.2}%"),
+        keep!("{percent:+.2}%"),
         egui::FontId::proportional(11.0),
         ui.visuals().text_color(),
     );
-    painter.text(
+    painter.write(
         egui::pos2(center.x - away, line),
         second,
         deck.tempo_range.label(),
@@ -539,18 +542,18 @@ fn tempo_display(
     // − + under them, small and well inside the ring.
     let button = vec2(size * 0.12, size * 0.09).max(vec2(18.0, 15.0));
     let y = center.y + size * 0.27;
-    let small = |text: &str| egui::Button::new(egui::RichText::new(text).size((size * 0.06).clamp(10.0, 14.0))).small();
+    let small = |text: Text| egui::Button::new(egui::RichText::new(text).size((size * 0.06).clamp(10.0, 14.0))).small();
     let step = (TEMPO_NUDGE_STEP / deck.tempo_range.fraction()) as f32;
     let hover = if deck.tempo_fader_active() { tr("Tempo −0.02 %") } else { tr("Follows the master (SYNC)") };
     // + on the left when mirrored.
     let side = if mirrored(ui) { -1.0 } else { 1.0 };
     let minus = egui::Rect::from_center_size(egui::pos2(center.x - side * button.x * 0.6, y), button);
-    if ui.put(minus, small("−")).on_hover_text(hover).clicked() {
+    if ui.put(minus, small(keep!("−"))).on_hover_text(hover).clicked() {
         deck.set_tempo_fader(deck.tempo_fader - step, engine);
     }
     let hover = if deck.tempo_fader_active() { tr("Tempo +0.02 %") } else { tr("Follows the master (SYNC)") };
     let plus = egui::Rect::from_center_size(egui::pos2(center.x + side * button.x * 0.6, y), button);
-    if ui.put(plus, small("+")).on_hover_text(hover).clicked() {
+    if ui.put(plus, small(keep!("+"))).on_hover_text(hover).clicked() {
         deck.set_tempo_fader(deck.tempo_fader + step, engine);
     }
     // The BPM being typed, where it shows: Enter sets it, Esc (or clicking
@@ -575,7 +578,7 @@ fn tempo_display(
                             *status = Some(fill(tr("Deck {}: {}"), &[&(index + 1), &why]));
                         }
                     }
-                    Err(_) => *status = Some(fill(tr("Deck {}: \"{}\" is not a BPM"), &[&(index + 1), &text.trim()])),
+                    Err(_) => *status = Some(fill(tr("Deck {}: \"{}\" is not a BPM"), &[&(index + 1), &data(text.trim().to_owned())])),
                 }
             }
             ui.data_mut(|d| d.remove::<String>(edit_id));
@@ -584,6 +587,8 @@ fn tempo_display(
         }
     }
     let _ = response;
+    // − + were put inside the ring: what comes next goes under all of it.
+    ui.advance_cursor_after_rect(rect);
 }
 
 /// Inside a section's panel, around its controls.
@@ -591,13 +596,13 @@ const PANEL_MARGIN: f32 = 8.0;
 
 /// A section of a deck's controls: a panel with its name, controls a row
 /// tall and spaced alike.
-fn panel(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui)) {
+fn panel(ui: &mut Ui, title: Text, contents: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(ui.visuals().faint_bg_color)
         .stroke(Stroke::new(1.0_f32, Color32::from_gray(48)))
         .corner_radius(6)
         .inner_margin(egui::Margin::symmetric(s(PANEL_MARGIN) as i8, 6))
-        .show(ui, |ui| {
+        .show_in(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(s(GAP), s(GAP));
             ui.spacing_mut().interact_size.y = sy(ROW_HEIGHT);
             // Its name above its controls, whatever the row around it.
@@ -623,7 +628,7 @@ fn keep_together(ui: &mut Ui, key: impl std::hash::Hash, mut contents: impl FnMu
             .sizing_pass()
             .invisible();
         let mut measure = ui.new_child(builder);
-        contents(&mut measure);
+        contents(&mut (&mut measure).into());
         measure.min_rect().width()
     });
     let at_line_start = ui.cursor().min.x <= ui.max_rect().left() + 1.0;
@@ -699,7 +704,31 @@ fn stack(ui: &mut Ui, rows: usize, mut part: impl FnMut(&mut Ui, usize)) {
 /// are, the others in a panel (narrow ones as a column of wide buttons).
 fn draw_section(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Parts<'_>) {
     // At the section's own size.
-    sized(live_size(ui, p.index, section, layout), || draw_section_sized(ui, section, layout, p));
+    let (x, y) = live_size(ui, p.index, section, layout);
+    if p.editing || in_side(ui) || section == Section::Track {
+        sized((x, y), || draw_section_sized(ui, section, layout, p));
+        return;
+    }
+    // Narrower where the deck is too narrow for it. Its full width is
+    // measured only while drawn at full size, so that the two don't chase
+    // each other.
+    let id = egui::Id::new((
+        "section width",
+        p.index,
+        section,
+        x.to_bits(),
+        y.to_bits(),
+        s(1.0).to_bits(),
+        &layout.hidden,
+    ));
+    let room = ui.max_rect().width();
+    let full = ui.data(|d| d.get_temp::<f32>(id)).filter(|&full| full > room + 1.0);
+    // A little less than its share: margins and gaps stay as they are.
+    let fit = full.map_or(1.0, |full| (room / full * 0.96).max(0.6));
+    let drawn = ui.scope(|ui| sized((x * fit, y), || draw_section_sized(ui, section, layout, p)));
+    if full.is_none() {
+        ui.data_mut(|d| d.insert_temp(id, drawn.response.rect.width()));
+    }
 }
 
 fn draw_section_sized(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Parts<'_>) {
@@ -808,7 +837,7 @@ fn place_section(
                 .stroke(Stroke::new(1.0_f32, Color32::from_gray(110)))
                 .corner_radius(6)
                 .inner_margin(2.0)
-                .show(ui, |ui| {
+                .show_in(ui, |ui| {
                     ui.add_enabled_ui(false, |ui| draw_section(ui, section, layout, p));
                 });
         })
@@ -969,7 +998,7 @@ fn queued_badge(ui: &Ui, rect: egui::Rect, times: usize) {
     let painter = ui.painter();
     painter.rect_stroke(rect, 4.0, Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Inside);
     let font = egui::FontId::proportional(12.0);
-    let galley = painter.layout_no_wrap(times.to_string(), font, Color32::BLACK);
+    let galley = painter.one_line(data(times.to_string()), font, Color32::BLACK);
     let size = galley.size() + vec2(6.0, 2.0);
     let corner = egui::Rect::from_min_size(rect.right_top() + vec2(-size.x - 3.0, 3.0), size);
     painter.rect_filled(corner, 3.0, Color32::WHITE);
@@ -1022,16 +1051,16 @@ fn section_labels(
         // queued, with a badge of how many times.
         let times = queued.iter().filter(|&&q| q == crate::deck::Queued::Section(i)).count();
         let badge = (times > 0).then(|| {
-            painter.layout_no_wrap(times.to_string(), font.clone(), Color32::BLACK)
+            painter.one_line(data(times.to_string()), font.clone(), Color32::BLACK)
         });
         let badge_width = badge.as_ref().map_or(0.0, |b| b.size().x + 8.0);
         let text_color = if playing { Color32::BLACK } else { color };
         let bars = track.beats.iter().filter(|b| {
             b.1 == 1 && b.0 >= section.start - 0.01 && b.0 < section.end - 0.01
         });
-        let names = [section.kind.label(), section.kind.short_label(), bars.count().to_string()];
+        let names = [section.kind.label(), section.kind.short_label(), data(bars.count().to_string())];
         for name in names {
-            let galley = painter.layout_no_wrap(name, font.clone(), text_color);
+            let galley = painter.one_line(name, font.clone(), text_color);
             if galley.size().x + badge_width <= area.width() - 4.0 {
                 let width = galley.size().x + badge_width;
                 let middle = area.center();
@@ -1065,12 +1094,12 @@ fn section_labels(
     (clicked, held)
 }
 
-fn drop_zone(ui: &mut Ui, text: &str, width: f32, place: Option<Place>, moved: &mut Move) {
+fn drop_zone(ui: &mut Ui, text: Text, width: f32, place: Option<Place>, moved: &mut Move) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     let hovered = response.dnd_hover_payload::<Section>().is_some();
     let color = if hovered { ACTIVE } else { Color32::from_gray(70) };
     ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0_f32, color), egui::StrokeKind::Inside);
-    ui.painter().text(
+    ui.painter().write(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         text,
@@ -1094,20 +1123,15 @@ fn end_warning(ui: &Ui, warning: f64, remaining: f64, playing: bool) -> Option<b
 }
 
 /// The sections that go by EJECT (transport, SHIFT / GATE / GRID), in a
-/// line; returns how wide it is. Not while editing (shown apart then).
-fn header_line(ui: &mut Ui, p: &mut Parts<'_>) -> f32 {
+/// line, or in several with `wrap`, `gap` between them; returns how wide it is.
+fn header_line(ui: &mut Ui, shown: &[Section], gap: f32, wrap: bool, p: &mut Parts<'_>) -> f32 {
     let layout = p.layout;
-    let shown: Vec<Section> =
-        layout.header.iter().copied().filter(|s| !p.editing && layout.section_shown(*s)).collect();
-    if shown.is_empty() {
-        return 0.0;
-    }
-    ui.horizontal(|ui| {
+    let contents = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.x = s(GAP);
         ui.spacing_mut().interact_size.y = sy(ROW_HEIGHT) * 0.8;
-        for (i, section) in shown.into_iter().enumerate() {
+        for (i, &section) in shown.iter().enumerate() {
             if i > 0 {
-                ui.add_space(s(SECTION_GAP));
+                ui.add_space(gap);
             }
             // At the section's own size.
             sized(live_size(ui, p.index, section, layout), || {
@@ -1118,18 +1142,40 @@ fn header_line(ui: &mut Ui, p: &mut Parts<'_>) -> f32 {
                 }
             });
         }
-    })
-    .response
-    .rect
-    .width()
+    };
+    let line = if wrap { ui.horizontal_wrapped(contents) } else { ui.horizontal(contents) };
+    line.response.rect.width()
 }
 
 /// The line under the deck's name with its buttons (transport, SHIFT /
 /// GATE / GRID), against its right or left side as the layout says
-/// (mirrored on a right deck).
+/// (mirrored on a right deck). Wrapped where the deck is too narrow for it.
+/// Not while editing (its sections are shown apart then).
 fn header_box(ui: &mut Ui, p: &mut Parts<'_>) {
     let layout = p.layout;
-    if p.editing || !layout.header.iter().any(|s| layout.section_shown(*s)) {
+    let shown: Vec<Section> = layout.header.iter().copied().filter(|s| layout.section_shown(*s)).collect();
+    if p.editing || shown.is_empty() {
+        return;
+    }
+    // How wide these buttons are at this size, once they were on one line:
+    // against the right side, a line too long would push the deck's other
+    // contents out on the left.
+    let sizes: Vec<_> = shown
+        .iter()
+        .map(|&section| {
+            let (x, y) = live_size(ui, p.index, section, layout);
+            (section, x.to_bits(), y.to_bits())
+        })
+        .collect();
+    let id = egui::Id::new(("header line", p.index, sizes, &layout.hidden, s(1.0).to_bits()));
+    let width = ui.data(|d| d.get_temp::<f32>(id));
+    let over = width.map_or(0.0, |w| w - ui.available_width());
+    // Slightly too long: the gaps between the sections close up first.
+    let gaps = (shown.len() - 1) as f32;
+    let tight = over > 0.0 && over <= s(SECTION_GAP) * gaps;
+    let gap = if tight { s(SECTION_GAP) - over / gaps } else { s(SECTION_GAP) };
+    if over > 0.0 && !tight {
+        header_line(ui, &shown, gap, true, p);
         return;
     }
     let right = layout.header_right != mirrored(ui);
@@ -1140,7 +1186,10 @@ fn header_box(ui: &mut Ui, p: &mut Parts<'_>) {
     };
     ui.horizontal(|ui| {
         ui.with_layout(direction, |ui| {
-            header_line(ui, p);
+            let width = header_line(ui, &shown, gap, false, p);
+            if !tight {
+                ui.data_mut(|d| d.insert_temp(id, width));
+            }
         });
     });
 }
@@ -1166,7 +1215,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                     // Two decks shown: the other deck on this side, lit
                     // while it plays unseen.
                     if let Some((other, playing)) = p.other_deck {
-                        let label = RichText::new(format!("⇄ {}", other + 1)).small().strong();
+                        let label = RichText::new(keep!("⇄ {}", other + 1)).small().strong();
                         let label = if playing { label.color(DECK_COLORS[other]) } else { label.weak() };
                         let hint = if playing {
                             crate::lang::fill(tr("Show deck {} (playing)"), &[&(other + 1)])
@@ -1185,7 +1234,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                     }
                     if let Some(title) = p.deck.loading_title() {
                         ui.spinner();
-                        ui.label(fill(tr("Loading {}…"), &[&title]));
+                        ui.label(fill(tr("Loading {}…"), &[&data(title.to_owned())]));
                     }
                     if p.deck.track.is_some() {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1197,7 +1246,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                             };
                             let eject = ui
                                 .add_enabled(!locked, egui::Button::new(RichText::new(tr("EJECT")).small()))
-                                .on_hover_text(hint)
+                                .on_hover_text(&hint)
                                 .on_disabled_hover_text(hint);
                             p.out.eject = eject.clicked();
                         });
@@ -1213,11 +1262,11 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             Some(track) => {
                 // Dragging the title takes the track to a playlist or another deck.
                 let response = if compact {
-                    ui.label(RichText::new(format!("{} — {}", track.title, track.artist)).strong())
+                    ui.label(RichText::new(keep!("{} — {}", track.title, track.artist)).strong())
                 } else {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(&track.title).size(18.0).strong());
-                        ui.label(&track.artist);
+                        ui.label(RichText::new(data(&track.title)).size(18.0).strong());
+                        ui.label(data(&track.artist));
                     })
                     .response
                 };
@@ -1242,7 +1291,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             let size = if compact { 20.0 } else { 26.0 };
             let Some(track) = &deck.track else {
                 // Placeholders, as tall as the values.
-                ui.label(RichText::new("---.--").size(size).monospace().weak());
+                ui.label(RichText::new(keep!("---.--")).size(size).monospace().weak());
                 ui.label(RichText::new(tr("BPM")).weak());
                 return;
             };
@@ -1257,7 +1306,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
             ui.separator();
             ui.label(
-                RichText::new(format!("{:+.2}%", (deck.tempo_ratio() - 1.0) * 100.0)).monospace(),
+                RichText::new(keep!("{:+.2}%", (deck.tempo_ratio() - 1.0) * 100.0)).monospace(),
             );
             if let Some(heard) = deck.heard_key() {
                 ui.separator();
@@ -1265,7 +1314,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 let shifted = deck.key() != Some(heard);
                 let mut text = format_key(heard, deck.prefs.key_notation);
                 if deck.key_shift != 0 {
-                    text += &format!(" {:+}", deck.key_shift);
+                    text += data(format!(" {:+}", deck.key_shift));
                 }
                 let color = if deck.key_synced {
                     ACTIVE
@@ -1309,7 +1358,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             let size = if compact { 15.0 } else { 20.0 };
             ui.label(RichText::new(format_time(position)).size(size).monospace());
             let remaining =
-                RichText::new(format!("-{}", format_time(track.duration - position))).size(size).monospace();
+                RichText::new(keep!("-{}", format_time(track.duration - position))).size(size).monospace();
             ui.label(match end_warning(ui, p.end_warning, track.duration - position, playing) {
                 Some(true) => remaining.color(RED),
                 _ => remaining.weak(),
@@ -1317,7 +1366,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             // Bar counter, and bars until the next memory cue, like rekordbox.
             ui.separator();
             let (bar, beat) = track.bar_and_beat(position);
-            ui.label(RichText::new(format!("{bar}.{beat}")).size(size).monospace())
+            ui.label(RichText::new(keep!("{bar}.{beat}")).size(size).monospace())
                 .on_hover_text(tr("Bar and beat"));
             if let Some(beats) = track.beats_to_next_memory(position) {
                 let soon = beats <= 16;
@@ -1428,7 +1477,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             // Lit while held, or paused at the cue point (like a CDJ).
             let at_cue = deck.track.is_some() && !playing && (position - deck.cue_point).abs() < crate::deck::AT_CUE;
             let size = p.round_size.unwrap_or(big.y);
-            let cue = round_button(ui, RoundIcon::Text("CUE"), CUE_COLOR, at_cue || *p.cue_held, size);
+            let cue = round_button(ui, RoundIcon::Text(keep!("CUE")), CUE_COLOR, at_cue || *p.cue_held, size);
             let held = cue.is_pointer_button_down_on();
             if held && !*p.cue_held {
                 deck.cue_pressed(engine);
@@ -1445,9 +1494,9 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
         }
         E::Sync => p.out.toggle_sync = toggle(ui, deck.sync, tr("BEAT SYNC")).clicked(),
-        E::Master => p.out.make_master_pressed = toggle_in(ui, p.is_master, "MASTER", CUE_COLOR).clicked(),
+        E::Master => p.out.make_master_pressed = toggle_in(ui, p.is_master, keep!("MASTER"), CUE_COLOR).clicked(),
         E::Quantize => {
-            if toggle_in(ui, deck.quantize, "Q", RED)
+            if toggle_in(ui, deck.quantize, keep!("Q"), RED)
                 .on_hover_text(tr("Snap cues and loops to the beat"))
                 .clicked()
             {
@@ -1463,7 +1512,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
         }
         E::QueueMode => {
-            let button = toggle_in(ui, deck.queue_mode, "QUEUE", RED).on_hover_text(
+            let button = toggle_in(ui, deck.queue_mode, keep!("QUEUE"), RED).on_hover_text(
                 tr("SHIFT + a hot cue queues it instead of deleting it: it plays when the \
                  section playing ends (Shift-click a section to queue that)"),
             );
@@ -1474,7 +1523,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
         }
         E::Slip => {
-            if toggle_in(ui, deck.slip, "SLIP", RED)
+            if toggle_in(ui, deck.slip, keep!("SLIP"), RED)
                 .on_hover_text(tr("Return where the track would be"))
                 .clicked()
             {
@@ -1491,20 +1540,20 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             split(ui, &[1.2, 1.2, 1.8], |ui, i| match i {
                 0 => {
                     let lit = in_adj || (deck.loop_in.is_some() && !looping);
-                    let label = if in_adj { "IN ADJ" } else { "IN" };
-                    if toggle_in(ui, lit, label, CUE_COLOR).on_hover_text(adjust_tip).clicked() {
+                    let label = if in_adj { keep!("IN ADJ") } else { keep!("IN") };
+                    if toggle_in(ui, lit, label, CUE_COLOR).on_hover_text(&adjust_tip).clicked() {
                         deck.loop_in(engine);
                     }
                 }
                 1 => {
-                    let label = if out_adj { "OUT ADJ" } else { "OUT" };
+                    let label = if out_adj { keep!("OUT ADJ") } else { keep!("OUT") };
                     let lit = out_adj || (looping && !in_adj);
-                    if toggle_in(ui, lit, label, CUE_COLOR).on_hover_text(adjust_tip).clicked() {
+                    if toggle_in(ui, lit, label, CUE_COLOR).on_hover_text(&adjust_tip).clicked() {
                         deck.loop_out(engine);
                     }
                 }
                 _ => {
-                    let label = if looping { "EXIT" } else { "RELOOP" };
+                    let label = if looping { keep!("EXIT") } else { keep!("RELOOP") };
                     if toggle_in(ui, looping, label, CUE_COLOR).clicked() {
                         deck.reloop_exit(engine);
                     }
@@ -1514,7 +1563,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         E::LoopResize => {
             split(ui, &[1.0, 1.0], |ui, i| {
                 let (label, factor, hover) =
-                    if i == 0 { ("½", 0.5, tr("Halve the loop")) } else { ("×2", 2.0, tr("Double the loop")) };
+                    if i == 0 { (keep!("½"), 0.5, tr("Halve the loop")) } else { (keep!("×2"), 2.0, tr("Double the loop")) };
                 if ui.button(label).on_hover_text(hover).clicked() {
                     deck.resize_loop(factor, engine);
                 }
@@ -1525,7 +1574,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             split(ui, &[1.0; 4], |ui, i| {
                 {
                     let beats = BEATS[i];
-                    if ui.button(format!("{beats}")).on_hover_text(fill(tr("{}-beat loop"), &[&beats])).clicked() {
+                    if ui.button(keep!("{beats}")).on_hover_text(fill(tr("{}-beat loop"), &[&beats])).clicked() {
                         deck.beat_loop(beats, engine);
                     }
                 }
@@ -1536,29 +1585,29 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             let size = deck.jump_size;
             split(ui, &[1.0, 1.0, 2.2, 1.0, 1.0], |ui, i| match i + 1 {
                 1 => {
-                    if ui.button("◀").on_hover_text(tr("Jump back")).clicked() {
+                    if ui.button(keep!("◀")).on_hover_text(tr("Jump back")).clicked() {
                         deck.beat_jump(-deck.jump_size, engine);
                     }
                 }
                 2 => {
-                    let shorter = ui.add_enabled(size > 1.0 / 8.0, egui::Button::new("−"));
+                    let shorter = ui.add_enabled(size > 1.0 / 8.0, egui::Button::new(keep!("−")));
                     if shorter.on_hover_text(tr("Shorter jumps (½)")).clicked() {
                         deck.change_jump_size(0.5);
                     }
                 }
                 3 => {
-                    let beats = if size == 1.0 { tr("1 beat").to_owned() } else { crate::lang::fill(tr("{} beats"), &[&beats_label(size)]) };
+                    let beats = if size == 1.0 { tr("1 beat") } else { crate::lang::fill(tr("{} beats"), &[&beats_label(size)]) };
                     ui.label(RichText::new(beats).monospace())
                         .on_hover_text(tr("How far ◀ ▶ jump"));
                 }
                 4 => {
-                    let longer = ui.add_enabled(size < 64.0, egui::Button::new("+"));
+                    let longer = ui.add_enabled(size < 64.0, egui::Button::new(keep!("+")));
                     if longer.on_hover_text(tr("Longer jumps (×2)")).clicked() {
                         deck.change_jump_size(2.0);
                     }
                 }
                 _ => {
-                    if ui.button("▶").on_hover_text(tr("Jump forward")).clicked() {
+                    if ui.button(keep!("▶")).on_hover_text(tr("Jump forward")).clicked() {
                         deck.beat_jump(deck.jump_size, engine);
                     }
                 }
@@ -1576,12 +1625,12 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             // ◀ MEMORY ▶, as on a CDJ.
             split(ui, &[1.0, 1.0], |ui, i| match i {
                 0 => {
-                    if ui.button("◀").on_hover_text(tr("Previous memory cue")).clicked() {
+                    if ui.button(keep!("◀")).on_hover_text(tr("Previous memory cue")).clicked() {
                         deck.memory_call(false, engine);
                     }
                 }
                 _ => {
-                    if ui.button("▶").on_hover_text(tr("Next memory cue")).clicked() {
+                    if ui.button(keep!("▶")).on_hover_text(tr("Next memory cue")).clicked() {
                         deck.memory_call(true, engine);
                     }
                 }
@@ -1604,7 +1653,10 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         }
         E::PadModes => {
             // Pad modes like rekordbox; the controller's mode buttons switch them too.
-            let weight = if compact { 1.0 } else { 1.3 };
+            // Narrower where the deck is, as the pads are.
+            let room = (ui.available_width() - 8.0 * s(GAP)) / 9.0;
+            let fits = if room > sx(UNIT) { (room + s(GAP)) / (sx(UNIT) + s(GAP)) } else { room / sx(UNIT) };
+            let weight = fits.clamp(0.6, if compact { 1.0 } else { 1.3 });
             // Then the memory list, in the pads' place.
             split(ui, &[weight; 9], |ui, i| {
                 let Some(&mode) = PadMode::ALL.get(i) else {
@@ -1628,7 +1680,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         E::PadShift => {
             // SHIFT works like the controller's: latch it on screen or hold
             // the keyboard's Shift key. (The pads' ◀ ▶ are under them.)
-            if toggle_in(ui, deck.screen_shift, "SHIFT", CUE_COLOR)
+            if toggle_in(ui, deck.screen_shift, keep!("SHIFT"), CUE_COLOR)
                 .on_hover_text(tr("The pads' second functions (or hold Shift)"))
                 .clicked()
             {
@@ -1637,11 +1689,11 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         }
         E::Pads if deck.grid_edit => {
             let pads = PadBox::new(ui, compact);
-            pads.show(ui, |ui| grid_editor(ui, deck, position, index, compact, &mut p.out));
+            pads.show_in(ui, |ui| grid_editor(ui, deck, position, index, compact, &mut p.out));
         }
         E::Pads if deck.memory_list => {
             let pads = PadBox::new(ui, compact);
-            pads.show(ui, |ui| memory_list(ui, deck, engine, position, &pads, compact, &mut p.out));
+            pads.show_in(ui, |ui| memory_list(ui, deck, engine, position, &pads, compact, &mut p.out));
         }
         E::Pads if deck.pad_mode == PadMode::PadFx => {
             let shift_held = deck.screen_shift || ui.input(|i| i.modifiers.shift);
@@ -1653,7 +1705,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         E::Pads => {
             let shift_held = deck.screen_shift || ui.input(|i| i.modifiers.shift);
             let pads = PadBox::new(ui, compact);
-            pads.show(ui, |ui| {
+            pads.show_in(ui, |ui| {
                 for row in [0..4, 4..8] {
                     ui.horizontal(|ui| {
                         for slot in row {
@@ -1706,18 +1758,18 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                     };
                     ui.horizontal(|ui| {
                         let side = (pads.size.x - 3.0 * s(PAD_GAP)) / 4.0;
-                        let arrow = |ui: &mut Ui, label: &str, action: Option<DeckAction>, hover: &str| {
+                        let arrow = |ui: &mut Ui, label: Text, action: Option<DeckAction>, hover: Text| {
                             let button = egui::Button::new(RichText::new(label).strong()).min_size(vec2(side, 0.0));
                             ui.add_enabled(action.is_some(), button).on_hover_text(hover).clicked()
                         };
-                        if arrow(ui, "<", down, less) && let Some(action) = down {
+                        if arrow(ui, keep!("<"), down, less) && let Some(action) = down {
                             p.out.pad_events.extend([(action, true), (action, false)]);
                         }
                         ui.add_sized(
                             vec2(2.0 * side + s(PAD_GAP), ui.spacing().interact_size.y),
                             egui::Label::new(RichText::new(caption).small().monospace()),
                         );
-                        if arrow(ui, ">", up, more) && let Some(action) = up {
+                        if arrow(ui, keep!(">"), up, more) && let Some(action) = up {
                             p.out.pad_events.extend([(action, true), (action, false)]);
                         }
                     });
@@ -1728,9 +1780,9 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             {
                 let mut range = deck.tempo_range;
                 egui::ComboBox::from_id_salt(("range", index))
-                    .selected_text(range.label())
+                    .worded(range.label())
                     .width(ui.available_width())
-                    .show_ui(ui, |ui| {
+                    .choices(ui, |ui| {
                         for &option in &p.tempo_ranges {
                             ui.selectable_value(&mut range, option, option.label());
                         }
@@ -1741,7 +1793,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
         }
         E::MasterTempo => {
-            if toggle_in(ui, deck.key_lock, "MT", RED)
+            if toggle_in(ui, deck.key_lock, keep!("MT"), RED)
                 .on_hover_text(tr("Keep the key at any tempo"))
                 .clicked()
             {
@@ -1752,18 +1804,18 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             {
                 split(ui, &[1.0, 1.0, 1.0], |ui, i| match i {
                     0 => {
-                        if ui.button("−").on_hover_text(tr("Key down a semitone")).clicked() {
+                        if ui.button(keep!("−")).on_hover_text(tr("Key down a semitone")).clicked() {
                             deck.set_key_shift(deck.key_shift - 1, engine);
                         }
                     }
                     1 => {
-                        let shift = ui.button(format!("{:+}", deck.key_shift));
+                        let shift = ui.button(keep!("{:+}", deck.key_shift));
                         if shift.on_hover_text(tr("Semitones; click to reset")).clicked() {
                             deck.set_key_shift(0, engine);
                         }
                     }
                     _ => {
-                        if ui.button("+").on_hover_text(tr("Key up a semitone")).clicked() {
+                        if ui.button(keep!("+")).on_hover_text(tr("Key up a semitone")).clicked() {
                             deck.set_key_shift(deck.key_shift + 1, engine);
                         }
                     }
@@ -1779,7 +1831,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 } else if ui.button(tr("TAP")).on_hover_text(tr("Tap the BPM")).clicked()
                     && let Some(bpm) = deck.tap_bpm()
                 {
-                    p.out.status = Some(fill(tr("Deck {}: BPM set to {} by tapping"), &[&(index + 1), &format!("{:.2}", bpm)]));
+                    p.out.status = Some(fill(tr("Deck {}: BPM set to {} by tapping"), &[&(index + 1), &keep!("{:.2}", bpm)]));
                 }
             });
         }
@@ -1821,12 +1873,12 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         E::Nudge => {
             stack(ui, 2, |ui, row| {
                 if row == 0 {
-                    caption(ui, "NUDGE");
+                    caption(ui, keep!("NUDGE"));
                     return;
                 }
                 split(ui, &[1.0, 1.0], |ui, i| {
                     let (label, steps, hover) =
-                        if i == 0 { ("−", -3, tr("Nudge slower (hold)")) } else { ("+", 3, tr("Nudge faster (hold)")) };
+                        if i == 0 { (keep!("−"), -3, tr("Nudge slower (hold)")) } else { (keep!("+"), 3, tr("Nudge faster (hold)")) };
                     let button = ui.add(egui::Button::new(label).sense(Sense::click_and_drag()));
                     if button.on_hover_text(hover).is_pointer_button_down_on() {
                         deck.jog(steps, engine);
@@ -1873,7 +1925,7 @@ fn grid_editor(
                 edited |= deck.downbeat_here(position);
             }
             if ui
-                .add(egui::Button::new("1 ↻").min_size(renumber))
+                .add(egui::Button::new(keep!("1 ↻")).min_size(renumber))
                 .on_hover_text(tr("Nearest beat starts the bar"))
                 .clicked()
             {
@@ -1884,9 +1936,9 @@ fn grid_editor(
         ui.horizontal(|ui| {
             let w = wide(ui, 6.0);
             for (label, ms) in [("◀◀◀", -100), ("◀◀", -10), ("◀", -1), ("▶", 1), ("▶▶", 10), ("▶▶▶", 100_i32)] {
-                let way = if ms < 0 { "earlier" } else { "later" };
+                let way = if ms < 0 { tr("earlier") } else { tr("later") };
                 if ui
-                    .add(egui::Button::new(label).min_size(w))
+                    .add(egui::Button::new(keep!("{label}")).min_size(w))
                     .on_hover_text(fill(tr("Move the grid {} ms {}"), &[&ms.abs(), &way]))
                     .clicked()
                 {
@@ -1898,7 +1950,7 @@ fn grid_editor(
         let mut changed = false;
         ui.horizontal(|ui| {
             let w = wide(ui, 5.0);
-            if ui.add(egui::Button::new("−").min_size(w)).on_hover_text(tr("BPM −0.01")).clicked() {
+            if ui.add(egui::Button::new(keep!("−")).min_size(w)).on_hover_text(tr("BPM −0.01")).clicked() {
                 (bpm, changed) = (bpm - 0.01, true);
             }
             // Only a drag or typing counts: a BPM the field merely
@@ -1914,13 +1966,13 @@ fn grid_editor(
                 )
                 .on_hover_text(tr("BPM: drag or type"));
             changed |= field.changed() && (field.dragged() || field.has_focus() || field.lost_focus());
-            if ui.add(egui::Button::new("+").min_size(w)).on_hover_text(tr("BPM +0.01")).clicked() {
+            if ui.add(egui::Button::new(keep!("+")).min_size(w)).on_hover_text(tr("BPM +0.01")).clicked() {
                 (bpm, changed) = (bpm + 0.01, true);
             }
-            if ui.add(egui::Button::new("÷2").min_size(w)).on_hover_text(tr("Halve the BPM")).clicked() {
+            if ui.add(egui::Button::new(keep!("÷2")).min_size(w)).on_hover_text(tr("Halve the BPM")).clicked() {
                 (bpm, changed) = (bpm / 2.0, true);
             }
-            if ui.add(egui::Button::new("×2").min_size(w)).on_hover_text(tr("Double the BPM")).clicked() {
+            if ui.add(egui::Button::new(keep!("×2")).min_size(w)).on_hover_text(tr("Double the BPM")).clicked() {
                 (bpm, changed) = (bpm * 2.0, true);
             }
         });
@@ -1933,7 +1985,7 @@ fn grid_editor(
     .on_disabled_hover_text(tr("Variable-tempo grids can't be edited yet"));
     if edited {
         let bpm = deck.track.as_ref().map_or(0.0, |t| t.bpm);
-        out.status = Some(fill(tr("Deck {}: beat grid edited ({} BPM)"), &[&(index + 1), &format!("{:.2}", bpm)]));
+        out.status = Some(fill(tr("Deck {}: beat grid edited ({} BPM)"), &[&(index + 1), &keep!("{:.2}", bpm)]));
     }
 }
 
@@ -1989,9 +2041,9 @@ fn stems_strip(ui: &Ui, rect: egui::Rect, layers: &rofloxbox_audio::StemLayers) 
     }
     let share = layers.ready_share();
     ui.interact(rect, ui.id().with("stems strip"), Sense::hover()).on_hover_text(if share < 1.0 {
-        crate::lang::fill(tr("Stems {}% ready"), &[&format!("{:.0}", share * 100.0)])
+        crate::lang::fill(tr("Stems {}% ready"), &[&keep!("{:.0}", share * 100.0)])
     } else {
-        tr("Stems ready").to_owned()
+        tr("Stems ready")
     });
 }
 
@@ -2020,21 +2072,21 @@ fn stems_pads(
     let size = if compact { 11.0 } else { 13.0 };
     let loaded = deck.track.is_some();
     let ready = matches!(deck.stems, Stems::Ready(_));
-    pads.show(ui, |ui| {
+    pads.show_in(ui, |ui| {
         ui.horizontal(|ui| {
             for (part, label) in rofloxbox_control::STEM_PARTS.iter().enumerate() {
                 let color = STEM_COLORS[part];
                 let on = deck.stem_on[part] && deck.has_part(part);
-                let text = RichText::new(*label).strong().size(size);
+                let text = RichText::new(keep!("{label}")).strong().size(size);
                 let button = egui::Button::new(if on { text.color(Color32::BLACK) } else { text.color(color) })
                     .fill(if on { color.gamma_multiply(0.85) } else { Color32::from_gray(30) })
                     .min_size(pads.pad);
                 let hover = if !ready {
-                    tr("Available once the track is separated (pad 6)").to_owned()
+                    tr("Available once the track is separated (pad 6)")
                 } else if deck.has_part(part) {
-                    crate::lang::fill(tr("Turn the {} off or on"), &[&label.to_lowercase()])
+                    crate::lang::fill(tr("Turn the {} off or on"), &[&data(label.to_lowercase())])
                 } else {
-                    tr("This stem model has no such part; it stays in INST").to_owned()
+                    tr("This stem model has no such part; it stays in INST")
                 };
                 if ui.add_enabled(ready && deck.has_part(part), button).on_disabled_hover_text(&hover).on_hover_text(&hover).clicked() {
                     deck.toggle_stem(part, engine);
@@ -2054,34 +2106,34 @@ fn stems_pads(
             }
             let (label, hover, enabled) = match &deck.stems {
                 Stems::Ready(layers) if layers.ready_share() < 1.0 => (
-                    format!("{:.0}%", layers.ready_share() * 100.0),
+                    keep!("{:.0}%", layers.ready_share() * 100.0),
                     tr("Separating piece by piece; the parts already work where it's done"),
                     false,
                 ),
-                Stems::Ready(_) => ("READY".to_owned(), tr("The track is separated"), false),
+                Stems::Ready(_) => (tr("READY"), tr("The track is separated"), false),
                 Stems::Separating(percent) => (
-                    percent.map_or("…".to_owned(), |p| format!("{p}%")),
+                    percent.map_or(keep!("…"), |p| keep!("{p}%")),
                     tr("Separating; the track plays as it is meanwhile"),
                     false,
                 ),
-                Stems::Failed => ("RETRY".to_owned(), tr("Separating failed (see the log); try again"), true),
+                Stems::Failed => (tr("RETRY"), tr("Separating failed (see the log); try again"), true),
                 Stems::None if !live_stems => {
-                    ("OFF".to_owned(), tr("Stems are turned off in Preferences, Stems"), false)
+                    (tr("OFF"), tr("Stems are turned off in Preferences, Stems"), false)
                 }
                 Stems::None if !stem_model => {
-                    ("NO MODEL".to_owned(), tr("Add a stem model in Preferences, Stems"), false)
+                    (tr("NO MODEL"), tr("Add a stem model in Preferences, Stems"), false)
                 }
-                Stems::None => ("SEPARATE".to_owned(), tr("Separate the track into stems"), true),
+                Stems::None => (tr("SEPARATE"), tr("Separate the track into stems"), true),
             };
             let status = egui::Button::new(RichText::new(label).strong().size(size))
                 .fill(Color32::from_gray(30))
                 .min_size(pads.pad);
             let response = ui.add_enabled(loaded && enabled, status);
-            if response.on_hover_text(hover).on_disabled_hover_text(hover).clicked() {
+            if response.on_hover_text(&hover).on_disabled_hover_text(hover).clicked() {
                 out.separate = true;
             }
             for _ in 0..2 {
-                ui.add_enabled(false, egui::Button::new("").fill(Color32::from_gray(22)).min_size(pads.pad));
+                ui.add_enabled(false, egui::Button::new(keep!("")).fill(Color32::from_gray(22)).min_size(pads.pad));
             }
         });
     });
@@ -2100,7 +2152,7 @@ fn pad_fx_color(kind: rofloxbox_audio::BeatFxKind) -> Color32 {
 }
 
 /// A small name in front of (or above) a group of buttons.
-fn caption(ui: &mut Ui, text: &str) {
+fn caption(ui: &mut Ui, text: Text) {
     ui.label(RichText::new(text).small().weak());
 }
 
@@ -2141,7 +2193,7 @@ fn memory_list(
         .max_height(pads.body)
         .min_scrolled_height(pads.body)
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show_in(ui, |ui| {
             if points.is_empty() {
                 ui.add_space(row * 0.5);
                 ui.label(
@@ -2159,12 +2211,12 @@ fn memory_list(
                             let beats = ((end - start) * bpm / 60.0 * 100.0).round() / 100.0;
                             crate::lang::fill(tr("LOOP {} beats"), &[&beats_label(beats)])
                         }
-                        Some(end) => format!("LOOP {:.2} s", end - start),
-                        None => "CUE".to_owned(),
+                        Some(end) => fill(tr("LOOP {} s"), &[&keep!("{:.2}", end - start)]),
+                        None => keep!("CUE"),
                     };
                     let tenths = (start * 10.0).round() as u64;
                     let time = format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10);
-                    let text = RichText::new(format!("{:>2}  {time}   {what}", i + 1)).monospace().size(size);
+                    let text = RichText::new(keep!("{:>2}  {time}   {what}", i + 1)).monospace().size(size);
                     let mut button = egui::Button::new(text).min_size(vec2(main, row)).selected(here == Some(i));
                     if active[i] {
                         button = button.stroke(Stroke::new(1.5f32, WARN));
@@ -2188,7 +2240,7 @@ fn memory_list(
                     } else {
                         ui.add_space(active_w);
                     }
-                    let delete = egui::Button::new(RichText::new("✕").size(size)).min_size(vec2(delete_w, row));
+                    let delete = egui::Button::new(RichText::new(keep!("✕")).size(size)).min_size(vec2(delete_w, row));
                     if ui.add(delete).on_hover_text(tr("Delete it")).clicked() {
                         remove = Some((start, end));
                     }
@@ -2249,7 +2301,7 @@ impl PadBox {
     }
 
     /// Draws `contents` in the box, with the pads' spacing.
-    fn show(&self, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    fn show_in(&self, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
         ui.allocate_ui_with_layout(self.size, egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_size(self.size);
             ui.spacing_mut().item_spacing = vec2(s(PAD_GAP), s(PAD_GAP));
@@ -2274,7 +2326,7 @@ fn pad_fx_area(
 ) {
     let pads = PadBox::new(ui, compact);
     let PadBox { row, body, pad, .. } = pads;
-    pads.show(ui, |ui| {
+    pads.show_in(ui, |ui| {
         let shift = if shift_held { 8 } else { 0 };
         let page = usize::from(deck.pad_fx_page) * 8;
         if deck.pad_fx_settings {
@@ -2314,7 +2366,7 @@ fn pad_fx_area(
             }
         }
         ui.horizontal(|ui| {
-            for (n, label) in ["1", "2"].into_iter().enumerate() {
+            for (n, label) in [keep!("1"), keep!("2")].into_iter().enumerate() {
                 if ui
                     .selectable_label(
                         usize::from(deck.pad_fx_page) == n,
@@ -2332,12 +2384,12 @@ fn pad_fx_area(
                 } else {
                     tr("Set what each pad does")
                 };
-                if ui.selectable_label(deck.pad_fx_settings, "⚙").on_hover_text(hover).clicked() {
+                if ui.selectable_label(deck.pad_fx_settings, keep!("⚙")).on_hover_text(hover).clicked() {
                     deck.pad_fx_settings = !deck.pad_fx_settings;
                 }
                 if deck.pad_fx_settings
                     && ui
-                        .small_button("↺")
+                        .small_button(keep!("↺"))
                         .on_hover_text(tr("Reset these pads"))
                         .clicked()
                 {
@@ -2413,9 +2465,9 @@ fn pad_fx_settings(
                                 out,
                             );
                             egui::ComboBox::from_id_salt(("pad fx effect", index, slot))
-                                .selected_text("")
+                                .worded(keep!(""))
                                 .width(18.0)
-                                .show_ui(ui, |ui| {
+                                .choices(ui, |ui| {
                                     for kind in BeatFxKind::ALL {
                                         let text =
                                             RichText::new(kind.label()).color(pad_fx_color(kind));
@@ -2425,9 +2477,9 @@ fn pad_fx_settings(
                                 .response
                                 .on_hover_text(tr("Effect"));
                             egui::ComboBox::from_id_salt(("pad fx beat", index, slot))
-                                .selected_text(beat_label(set.beats))
+                                .worded(beat_label(set.beats))
                                 .width(list)
-                                .show_ui(ui, |ui| {
+                                .choices(ui, |ui| {
                                     for beats in FX_BEATS {
                                         ui.selectable_value(
                                             &mut set.beats,
@@ -2440,11 +2492,11 @@ fn pad_fx_settings(
                                 .on_hover_text(tr("Beat"));
                             let mut level = (set.depth * 100.0).round() as u32;
                             egui::ComboBox::from_id_salt(("pad fx level", index, slot))
-                                .selected_text(level.to_string())
+                                .worded(data(level.to_string()))
                                 .width(list)
-                                .show_ui(ui, |ui| {
+                                .choices(ui, |ui| {
                                     for value in LEVELS {
-                                        ui.selectable_value(&mut level, value, value.to_string());
+                                        ui.selectable_value(&mut level, value, data(value.to_string()));
                                     }
                                 })
                                 .response
@@ -2481,7 +2533,8 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+                use crate::gui::ShowOn as _;
+                egui::CentralPanel::default().show_in(ctx, |ui| {
                     set_in_side(ui, side);
                     SIDE_SCALE.set(if side { layout.size(section).0.max(1.0) } else { 1.0 });
                     TEMPO_SCALE.set(layout.size(Section::Tempo).0);

@@ -73,7 +73,8 @@ controllers.
   deleting it.
 - **Fix a section** by dragging its edge on the waveform: it snaps to the
   beat, Shift places it freely. Right-click to rename, split or join
-  sections. Hot cues and memory cues drag the same way.
+  sections. **Fake drop** is only ever set this way; it is saved to
+  rekordbox and USB as a drop. Hot cues and memory cues drag the same way.
 - **Hot cue colors:** right-click a hot cue's flag on the waveform, or
   Cmd/Ctrl-click its pad. Cue templates have a color for each hot cue too.
   They are rekordbox's colors, so they stay the same there.
@@ -165,7 +166,7 @@ controllers.
 
 The screen is yours to arrange, all from the **View** menu:
 
-- **Waveforms** horizontal at the top, or vertical between the decks; show
+- **Waveforms** horizontal at the top, vertical between the decks, or beside each deck (decks in rows); show
   or hide the waveforms, the mixer, the library and the FX strip, and pick
   which parts of the mixer and FX strip appear.
 - **Deck elements**: tick which controls each deck shows (separately for
@@ -181,8 +182,12 @@ The screen is yours to arrange, all from the **View** menu:
   another computer.
 - **Preferences → View**: dark, light, or following the system, and
   the text size in percent.
-- The app asks for the **language** at its first start; later it is under
-  **Preferences → View → Language**. English or Czech so far. **Open
+- The first start asks for the **language**, then for the view, showing each
+  one with example tracks loaded; then it explains **stems** and offers to
+  download them; last comes your music: a rekordbox library on the computer is
+  used right away (saving back into it is off until you tick it: make a backup
+  first), and a Serato library or a rekordbox export file can be imported. **Run setup again…** in **Preferences → General**
+  or the View menu brings it back, and can be cancelled. Later the language is under **Preferences → General**. English or Czech so far. **Open
   languages folder** puts a copy of each in `built-in` there. To change one,
   copy its file up into the languages folder, edit it and click **Reload**
   (the guided tours' texts are in it too; nothing needs building);
@@ -190,6 +195,9 @@ The screen is yours to arrange, all from the **View** menu:
   `en.toml`, named by the language's code (`de.toml`); the top of the file
   explains numbers and word forms. Files in `crates/app/languages` are built
   into the app.
+  A text that can't be translated doesn't compile, and one missing in
+  `en.toml` or `cs.toml` stops the build: [docs/texts.md](docs/texts.md) tells
+  how to write one.
 
 ### Controllers and keyboard
 
@@ -198,6 +206,9 @@ The screen is yours to arrange, all from the **View** menu:
   so the software starts where the hardware is.
 - The Numark Party Mix has a built-in mapping. Its SCRATCH button switches
   the wheel between bending the tempo and scratching.
+- So has the Hercules DJControl Inpulse 500 (not tried on a real one yet).
+  The AUTOLOOP knob sets a four-beat loop and changes its length, SLICER
+  has the stems, and FX 1–4 are the Beat FX: on, next, beats − and +.
 - Any MIDI controller can be mapped: open **Controller**, pick its port,
   press **Learn** next to a function and move the control. Mappings are
   saved in `mappings/` next to the settings.

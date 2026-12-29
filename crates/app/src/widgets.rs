@@ -1,12 +1,13 @@
 //! Mixer controls in the style of a DJ mixer: rotary knobs, faders with a
 //! cap, segmented level meters.
 
-use crate::lang::tr;
+use crate::gui::{Pop as _, Show as _, Write as _};
+use crate::lang::{Text, data, keep, tr};
 use std::f32::consts::PI;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use eframe::egui::{
+use crate::gui::{
     Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, Response, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
@@ -37,7 +38,7 @@ pub fn knob(
     value: &mut f32,
     range: RangeInclusive<f32>,
     default: f32,
-    label: &str,
+    label: Text,
     bipolar: bool,
     diameter: f32,
 ) -> Response {
@@ -105,7 +106,7 @@ pub fn knob(
         [center + vec2(current.cos(), current.sin()) * (radius * 0.25), tip],
         Stroke::new(2.5_f32, Color32::WHITE),
     );
-    painter.text(
+    painter.write(
         pos2(rect.center().x, rect.bottom() - 1.0),
         Align2::CENTER_BOTTOM,
         label,
@@ -218,7 +219,7 @@ pub fn meter(ui: &mut Ui, level: f32, size: Vec2) {
 
 /// A rekordbox-style button: flat dark body with a thin outline; when `on`,
 /// outline and text light up in `accent`.
-pub fn lit_button(ui: &mut Ui, label: &str, on: bool, accent: Color32) -> Response {
+pub fn lit_button(ui: &mut Ui, label: Text, on: bool, accent: Color32) -> Response {
     lit_button_sized(ui, label, on, accent, 12.0, 10.0)
 }
 
@@ -226,7 +227,7 @@ pub fn lit_button(ui: &mut Ui, label: &str, on: bool, accent: Color32) -> Respon
 /// many small buttons.
 pub fn lit_button_sized(
     ui: &mut Ui,
-    label: &str,
+    label: Text,
     on: bool,
     accent: Color32,
     text_size: f32,
@@ -241,7 +242,7 @@ pub fn lit_button_sized(
 /// as it is tall.
 pub fn lit_button_stretched(
     ui: &mut Ui,
-    label: &str,
+    label: Text,
     on: bool,
     accent: Color32,
     text_size: f32,
@@ -250,7 +251,7 @@ pub fn lit_button_stretched(
 ) -> Response {
     let font = FontId::proportional(text_size);
     let width =
-        ui.painter().layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE).size().x;
+        ui.painter().one_line(label.clone(), font.clone(), Color32::WHITE).size().x;
     // At least a button's height (the decks' sections set it); stretched
     // ones as short as their text allows.
     let least = if stretch.is_some() { text_size + 4.0 } else { text_size + 8.0 };
@@ -289,15 +290,14 @@ pub fn lit_button_stretched(
             Stroke::new(1.0_f32, outline),
             StrokeKind::Inside,
         );
-        painter.text(rect.center(), Align2::CENTER_CENTER, label, font, text);
+        painter.write(rect.center(), Align2::CENTER_CENTER, label, font, text);
     }
     response
 }
 
 /// What a round transport button shows.
-#[derive(Clone, Copy)]
 pub enum RoundIcon {
-    Text(&'static str),
+    Text(Text),
     Play,
     Pause,
 }
@@ -345,7 +345,7 @@ pub fn round_button(
         let s = radius * 0.42;
         match icon {
             RoundIcon::Text(text) => {
-                painter.text(
+                painter.write(
                     center,
                     Align2::CENTER_CENTER,
                     text,
@@ -379,19 +379,19 @@ pub fn round_button(
 /// Dark, flat look in the spirit of rekordbox's performance screen, or its
 /// light version, or whichever the system uses; text at `text_scale`
 /// percent.
-pub fn apply_theme(ctx: &eframe::egui::Context, theme: crate::config::Theme, text_scale: u32) {
+pub fn apply_theme(ctx: &crate::gui::Context, theme: crate::config::Theme, text_scale: u32) {
     use crate::config::Theme;
-    use eframe::egui::ThemePreference;
+    use crate::gui::ThemePreference;
     // Both looks are set; egui picks one, following the system for System.
-    ctx.set_visuals_of(eframe::egui::Theme::Dark, visuals(true));
-    ctx.set_visuals_of(eframe::egui::Theme::Light, visuals(false));
+    ctx.set_visuals_of(crate::gui::Theme::Dark, visuals(true));
+    ctx.set_visuals_of(crate::gui::Theme::Light, visuals(false));
     ctx.set_theme(match theme {
         Theme::Dark => ThemePreference::Dark,
         Theme::Light => ThemePreference::Light,
         Theme::System => ThemePreference::System,
     });
     let scale = text_scale.clamp(50, 300) as f32 / 100.0;
-    let normal = eframe::egui::Style::default().text_styles;
+    let normal = crate::gui::Style::default().text_styles;
     ctx.all_styles_mut(|style| {
         style.spacing.button_padding = vec2(5.0, 2.0);
         // Labels are not text to select; no I-beam cursor over the library.
@@ -403,8 +403,8 @@ pub fn apply_theme(ctx: &eframe::egui::Context, theme: crate::config::Theme, tex
     });
 }
 
-fn visuals(dark: bool) -> eframe::egui::Visuals {
-    use eframe::egui::Visuals;
+fn visuals(dark: bool) -> crate::gui::Visuals {
+    use crate::gui::Visuals;
     let gray = Color32::from_gray;
     let corner = CornerRadius::same(3);
     let mut v = if dark { Visuals::dark() } else { Visuals::light() };
@@ -468,28 +468,28 @@ pub fn disclosure(ui: &mut Ui, open: bool) -> Response {
 
 /// A small round "?" that shows `text` when hovered, or (clicked) in a
 /// popup that stays until a click elsewhere.
-pub fn help(ui: &mut Ui, text: &str) -> Response {
-    let size = ui.text_style_height(&eframe::egui::TextStyle::Body).max(14.0);
+pub fn help(ui: &mut Ui, text: Text) -> Response {
+    let size = ui.text_style_height(&crate::gui::TextStyle::Body).max(14.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let visuals = ui.style().interact(&response);
     let color = if response.hovered() { visuals.fg_stroke.color } else { ui.visuals().weak_text_color() };
     let painter = ui.painter();
-    painter.circle_stroke(rect.center(), size * 0.45, eframe::egui::Stroke::new(1.0_f32, color));
-    painter.text(
+    painter.circle_stroke(rect.center(), size * 0.45, crate::gui::Stroke::new(1.0_f32, color));
+    painter.write(
         rect.center(),
-        eframe::egui::Align2::CENTER_CENTER,
-        "?",
-        eframe::egui::FontId::proportional(size * 0.7),
+        crate::gui::Align2::CENTER_CENTER,
+        keep!("?"),
+        crate::gui::FontId::proportional(size * 0.7),
         color,
     );
-    let popup = eframe::egui::Popup::from_toggle_button_response(&response).show(|ui| {
+    let popup = crate::gui::Popup::from_toggle_button_response(&response).pop(|ui| {
         ui.set_max_width(320.0);
-        ui.label(text);
+        ui.label(&text);
     });
     if popup.is_some() {
         return response;
     }
-    response.on_hover_cursor(eframe::egui::CursorIcon::PointingHand).on_hover_ui(|ui| {
+    response.on_hover_cursor(crate::gui::CursorIcon::PointingHand).on_hover_ui(|ui| {
         ui.set_max_width(320.0);
         ui.label(text);
     })
@@ -498,12 +498,12 @@ pub fn help(ui: &mut Ui, text: &str) -> Response {
 /// A shell command in monospace with a Copy button next to it.
 pub fn command(ui: &mut Ui, command: &str) {
     ui.horizontal(|ui| {
-        eframe::egui::Frame::new()
+        crate::gui::Frame::new()
             .fill(ui.visuals().extreme_bg_color)
             .corner_radius(3.0)
-            .inner_margin(eframe::egui::Margin::symmetric(6, 2))
-            .show(ui, |ui| {
-                ui.add(eframe::egui::Label::new(eframe::egui::RichText::new(command).monospace()).wrap());
+            .inner_margin(crate::gui::Margin::symmetric(6, 2))
+            .show_in(ui, |ui| {
+                ui.add(crate::gui::Label::new(crate::gui::RichText::new(data(command.to_owned())).monospace()).wrap());
             });
         let id = ui.id().with(("copied", command));
         let now = ui.input(|i| i.time);
@@ -524,21 +524,21 @@ pub fn command(ui: &mut Ui, command: &str) {
 /// the moment it shows, with the whole name selected (typing replaces it,
 /// Enter keeps it), and scrolls into view. Done when it `lost_focus()`.
 pub fn name_field(
-    ui: &mut eframe::egui::Ui,
+    ui: &mut crate::gui::Ui,
     text: &mut String,
     width: f32,
-) -> eframe::egui::Response {
-    let output = eframe::egui::TextEdit::singleline(text).desired_width(width).show(ui);
-    let response = output.response;
+) -> crate::gui::Response {
+    let output = crate::gui::TextEdit::singleline(text).desired_width(width).show(ui);
+    let response = crate::gui::Response::from(output.response);
     // Asked for only while it has none: asked for again after Enter, it
     // would never lose it, and the name never be set.
     if !response.has_focus() && !response.lost_focus() {
         response.request_focus();
         let mut state = output.state;
-        let all = eframe::egui::text::CCursorRange::select_all(&output.galley);
+        let all = crate::gui::text::CCursorRange::select_all(&output.galley);
         state.cursor.set_char_range(Some(all));
         state.store(ui.ctx(), response.id);
-        response.scroll_to_me(Some(eframe::egui::Align::Center));
+        response.scroll_to_me(Some(crate::gui::Align::Center));
     }
     response
 }
@@ -548,8 +548,8 @@ pub fn name_field(
 /// wheel (which egui leaves alone during a drag) and by itself while the
 /// pointer is held near its top or bottom edge (or just past it), faster
 /// the closer it is.
-pub fn scroll_while_dragging(ui: &eframe::egui::Ui) {
-    use eframe::egui::{DragAndDrop, vec2};
+pub fn scroll_while_dragging(ui: &crate::gui::Ui) {
+    use crate::gui::{DragAndDrop, vec2};
     const EDGE: f32 = 36.0;
     const FASTEST: f32 = 1200.0; // points per second, right at the edge
     let ctx = ui.ctx();
@@ -566,7 +566,7 @@ pub fn scroll_while_dragging(ui: &eframe::egui::Ui) {
     }
     let (wheel, dt) = ctx.input(|i| (i.smooth_scroll_delta, i.stable_dt.min(0.1)));
     // egui scrolls by the wheel itself unless a widget is being dragged.
-    let mut delta = if dragging_widget { wheel } else { eframe::egui::Vec2::ZERO };
+    let mut delta = if dragging_widget { wheel } else { crate::gui::Vec2::ZERO };
     let near = |distance: f32| ((EDGE - distance) / EDGE).clamp(0.0, 1.0) * FASTEST * dt;
     delta.y += near(pointer.y - area.top()) - near(area.bottom() - pointer.y);
     if delta != vec2(0.0, 0.0) {
@@ -579,9 +579,9 @@ pub fn scroll_while_dragging(ui: &eframe::egui::Ui) {
 /// `dnd_release_payload`, it leaves a drag of another type alone (that one
 /// takes whatever is dragged, dropping what isn't a `P`).
 pub fn dropped<P: std::any::Any + Send + Sync>(
-    response: &eframe::egui::Response,
+    response: &crate::gui::Response,
 ) -> Option<std::sync::Arc<P>> {
-    eframe::egui::DragAndDrop::has_payload_of_type::<P>(&response.ctx)
+    crate::gui::DragAndDrop::has_payload_of_type::<P>(&response.ctx)
         .then(|| response.dnd_release_payload::<P>())
         .flatten()
 }

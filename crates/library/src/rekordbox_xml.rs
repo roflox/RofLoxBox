@@ -1,6 +1,7 @@
 //! Reading rekordbox's XML export (File → Export Collection in xml format):
 //! tracks with their tags, beat grids and cues, and the playlist tree.
 
+use rofloxbox_lang::{fill, tr};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -49,8 +50,8 @@ pub struct XmlLibrary {
 
 impl XmlLibrary {
     pub fn open(path: &Path) -> Result<Self> {
-        let text = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        Self::parse(&text).with_context(|| format!("reading {}", path.display()))
+        let text = std::fs::read(path).with_context(|| fill(tr("reading {}"), &[&path.display()]))?;
+        Self::parse(&text).with_context(|| fill(tr("reading {}"), &[&path.display()]))
     }
 
     pub fn parse(xml: &[u8]) -> Result<Self> {
@@ -141,7 +142,7 @@ impl XmlLibrary {
             buf.clear();
         }
         if library.tracks.is_empty() && library.playlists.is_empty() {
-            bail!("no rekordbox collection found");
+            bail!(tr("no rekordbox collection found"));
         }
         Ok(library)
     }

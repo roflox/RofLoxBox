@@ -2,6 +2,7 @@
 //! AIFF (16 or 24-bit), FLAC (flacenc) and MP3 (LAME), at its own or
 //! another sample rate.
 
+use rofloxbox_lang::{fill, keep, tr};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
@@ -45,7 +46,7 @@ pub fn write_track(
         Encoding::Flac(bits) => flac(&samples, rate, bits)?,
         Encoding::Mp3(kbps) => mp3(&samples, rate, kbps)?,
     };
-    std::fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))?;
+    std::fs::write(path, bytes).with_context(|| fill(tr("writing {}"), &[&path.display()]))?;
     Ok(rate)
 }
 
@@ -134,7 +135,7 @@ fn flac(samples: &[f32], rate: u32, bits: u16) -> Result<Vec<u8>> {
     use flacenc::error::Verify;
     let config = flacenc::config::Encoder::default()
         .into_verified()
-        .map_err(|(_, e)| anyhow!("FLAC settings: {e:?}"))?;
+        .map_err(|(_, e)| anyhow!(fill(tr("FLAC settings: {}"), &[&keep!("{:?}", e)])))?;
     let source = flacenc::source::MemSource::from_samples(
         &quantize(samples, bits),
         2,
@@ -142,9 +143,9 @@ fn flac(samples: &[f32], rate: u32, bits: u16) -> Result<Vec<u8>> {
         rate as usize,
     );
     let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
-        .map_err(|e| anyhow!("encoding FLAC: {e:?}"))?;
+        .map_err(|e| anyhow!(fill(tr("encoding FLAC: {}"), &[&keep!("{:?}", e)])))?;
     let mut sink = flacenc::bitsink::ByteSink::new();
-    stream.write(&mut sink).map_err(|e| anyhow!("writing FLAC: {e:?}"))?;
+    stream.write(&mut sink).map_err(|e| anyhow!(fill(tr("writing FLAC: {}"), &[&keep!("{:?}", e)])))?;
     let mut bytes = sink.as_slice().to_vec();
     // STREAMINFO's smallest block size leaves out the last (shorter) one,
     // as the format says; flacenc counts it, and some readers (symphonia)
@@ -212,8 +213,8 @@ fn mp3(samples: &[f32], rate: u32, kbps: u32) -> Result<Vec<u8>> {
         256 => Bitrate::Kbps256,
         _ => Bitrate::Kbps320,
     };
-    let setup = |e: mp3lame_encoder::BuildError| anyhow!("MP3 settings: {e:?}");
-    let mut builder = Builder::new().context("starting LAME")?;
+    let setup = |e: mp3lame_encoder::BuildError| anyhow!(fill(tr("MP3 settings: {}"), &[&keep!("{:?}", e)]));
+    let mut builder = Builder::new().context(tr("starting LAME"))?;
     builder.set_num_channels(2).map_err(setup)?;
     builder.set_sample_rate(rate).map_err(setup)?;
     builder.set_brate(bitrate).map_err(setup)?;
@@ -227,10 +228,10 @@ fn mp3(samples: &[f32], rate: u32, kbps: u32) -> Result<Vec<u8>> {
         data.reserve(mp3lame_encoder::max_required_buffer_size(chunk.len() / 2));
         encoder
             .encode_to_vec(InterleavedPcm(chunk), &mut data)
-            .map_err(|e| anyhow!("encoding MP3: {e:?}"))?;
+            .map_err(|e| anyhow!(fill(tr("encoding MP3: {}"), &[&keep!("{:?}", e)])))?;
     }
     data.reserve(7200);
-    encoder.flush_to_vec::<FlushNoGap>(&mut data).map_err(|e| anyhow!("encoding MP3: {e:?}"))?;
+    encoder.flush_to_vec::<FlushNoGap>(&mut data).map_err(|e| anyhow!(fill(tr("encoding MP3: {}"), &[&keep!("{:?}", e)])))?;
     let mut out = Vec::with_capacity(data.len() + 1024);
     out.reserve(encoder.lame_tag_size());
     encoder.lame_tag_encode_to_vec(&mut out);

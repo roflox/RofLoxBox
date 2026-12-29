@@ -1,6 +1,7 @@
 //! The mixer's effects as the app sees them: Beat FX settings and tapping,
 //! momentary Pad FX, Color FX, Master Cue and the sampler slots.
 
+use crate::lang::{Text, keep};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -37,14 +38,15 @@ pub struct PadFxSlot {
 }
 
 impl PadFxSlot {
-    pub fn label(self) -> String {
-        format!("{} {}", self.effect.label(), beat_label(self.beats))
+    pub fn label(self) -> Text {
+        keep!("{} {}", self.effect.label(), beat_label(self.beats))
     }
 
     /// A short pad caption, like `ROLL 1/4`.
-    pub fn short(self) -> String {
-        let name = self.effect.label().split(' ').next_back().unwrap_or_default();
-        format!("{name}\n{}", beat_label(self.beats))
+    pub fn short(self) -> Text {
+        let label = self.effect.label();
+        let name = label.split(' ').next_back().unwrap_or_default();
+        keep!("{name}\n{}", beat_label(self.beats))
     }
 
     /// The factory pads.
@@ -59,7 +61,7 @@ mod fx_kind {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 
     pub fn serialize<S: Serializer>(kind: &BeatFxKind, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(kind.label())
+        s.serialize_str(&kind.label())
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BeatFxKind, D::Error> {
@@ -67,7 +69,7 @@ mod fx_kind {
         BeatFxKind::ALL
             .into_iter()
             .find(|k| k.label().eq_ignore_ascii_case(&name))
-            .ok_or_else(|| D::Error::custom(format!("unknown effect {name}")))
+            .ok_or_else(|| D::Error::custom(crate::lang::keep!("unknown effect {name}")))
     }
 }
 
@@ -91,11 +93,11 @@ const PAD_FX: [(BeatFxKind, f64, f32); PAD_FX_SLOTS] = [
     (BeatFxKind::Phaser, 4.0, 0.8),
 ];
 
-pub fn beat_label(beats: f64) -> String {
+pub fn beat_label(beats: f64) -> Text {
     match beats {
-        b if b < 1.0 && (1.0 / b).fract() == 0.0 => format!("1/{}", (1.0 / b) as u32),
-        b if b < 1.0 => format!("{}/4", (b * 4.0) as u32),
-        b => format!("{b}"),
+        b if b < 1.0 && (1.0 / b).fract() == 0.0 => keep!("1/{}", (1.0 / b) as u32),
+        b if b < 1.0 => keep!("{}/4", (b * 4.0) as u32),
+        b => keep!("{b}"),
     }
 }
 
@@ -237,7 +239,7 @@ impl Effects {
         self.bank = (self.bank as i32 + steps).rem_euclid(banks) as usize;
     }
 
-    pub fn beat_label(&self) -> String {
+    pub fn beat_label(&self) -> Text {
         beat_label(FX_BEATS[self.beat])
     }
 
@@ -368,7 +370,7 @@ mod tests {
 
     #[test]
     fn beat_labels() {
-        let labels: Vec<String> = FX_BEATS.iter().map(|&b| beat_label(b)).collect();
+        let labels: Vec<Text> = FX_BEATS.iter().map(|&b| beat_label(b)).collect();
         assert_eq!(labels, ["1/16", "1/8", "1/4", "1/2", "3/4", "1", "2", "4", "8", "16", "32"]);
     }
 

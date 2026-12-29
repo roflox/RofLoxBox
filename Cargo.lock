@@ -4248,6 +4248,7 @@ dependencies = [
  "rofloxbox-audio",
  "rofloxbox-control",
  "rofloxbox-formats",
+ "rofloxbox-lang",
  "rofloxbox-library",
  "rusqlite",
  "rustfft",
@@ -4266,6 +4267,7 @@ dependencies = [
  "cpal",
  "flacenc",
  "mp3lame-encoder",
+ "rofloxbox-lang",
  "rtrb",
  "serde",
  "serde_json",
@@ -4278,6 +4280,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "midir",
+ "rofloxbox-lang",
  "serde",
  "toml",
 ]
@@ -4292,6 +4295,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rofloxbox-lang"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
 name = "rofloxbox-library"
 version = "0.1.0"
 dependencies = [
@@ -4299,6 +4309,7 @@ dependencies = [
  "base64 0.22.1",
  "lofty",
  "quick-xml 0.42.0",
+ "rofloxbox-lang",
  "serde",
  "serde_json",
 ]

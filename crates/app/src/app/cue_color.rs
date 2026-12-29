@@ -1,13 +1,14 @@
 //! Picking a hot cue's colour: on a track, in a menu over its pad or its
 //! flag on the waveform, and in the cue templates.
 
-use eframe::egui::{
-    self, Color32, Popup, PopupAnchor, PopupCloseBehavior, Pos2, Response, RichText, Sense, Stroke,
+use crate::gui::{Pop as _};
+use crate::gui::{
+    self as egui, Color32, Popup, PopupAnchor, PopupCloseBehavior, Pos2, Response, RichText, Sense, Stroke,
     StrokeKind, Ui, vec2,
 };
 
 use super::RofLoxBoxApp;
-use crate::lang::{fill, tr};
+use crate::lang::{fill, keep, tr};
 use crate::rekordbox_db::HOT_CUE_COLORS;
 use crate::rekordbox_save::nearest_hot_cue_color;
 
@@ -50,10 +51,10 @@ fn palette(ui: &mut Ui, now: Color32) -> Option<Color32> {
 /// A button in the colour it sets.
 pub(super) fn color_button(ui: &mut Ui, [r, g, b]: &mut [u8; 3]) -> Response {
     let now = Color32::from_rgb(*r, *g, *b);
-    let button = ui.add(egui::Button::new("").fill(now).min_size(vec2(36.0, 18.0)));
+    let button = ui.add(egui::Button::new(keep!("")).fill(now).min_size(vec2(36.0, 18.0)));
     let picked = Popup::from_toggle_button_response(&button)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| palette(ui, now));
+        .pop(|ui| palette(ui, now));
     if let Some(color) = picked.and_then(|p| p.inner) {
         [*r, *g, *b] = [color.r(), color.g(), color.b()];
     }
@@ -78,7 +79,7 @@ impl RofLoxBoxApp {
         let picked = Popup::new(id, ctx.clone(), PopupAnchor::Position(picking.at), layer)
             .open_bool(&mut open)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
+            .pop(|ui| {
                 let letter = char::from(b'A' + picking.slot as u8);
                 ui.label(RichText::new(fill(tr("Color of hot cue {}"), &[&letter])).strong());
                 palette(ui, now)

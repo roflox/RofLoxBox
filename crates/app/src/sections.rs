@@ -2,8 +2,8 @@
 //! for the decks: read from the track's analysis files when they have them,
 //! otherwise worked out from the audio.
 
-use crate::lang::{fill, tr};
-use eframe::egui::Color32;
+use crate::lang::{Text, fill, keep, tr};
+use crate::gui::Color32;
 use rofloxbox_analysis::structure::{
     Label, LabelSettings, PhraseInput, PhraseSettings, beat_features, label_phrases, phrase_changes,
 };
@@ -18,6 +18,9 @@ pub enum SectionKind {
     /// A build-up between two drops that keeps their energy: half build-up,
     /// half drop. Analysis files, which have no such kind, get a build-up.
     BuildDrop,
+    /// A drop that only teases the real one. Set by hand, never found by the
+    /// analysis; analysis files, which have no such kind, get a drop.
+    FakeDrop,
     Drop,
     Break,
     Outro,
@@ -36,6 +39,7 @@ impl SectionKind {
             Self::Intro => "Intro".into(),
             Self::BuildUp => "Build-up".into(),
             Self::BuildDrop => "Build/Drop".into(),
+            Self::FakeDrop => "Fake drop".into(),
             Self::Drop => "Drop".into(),
             Self::Break => "Break".into(),
             Self::Outro => "Outro".into(),
@@ -46,32 +50,34 @@ impl SectionKind {
     }
 
     /// The name to show, in the chosen language.
-    pub fn label(self) -> String {
+    pub fn label(self) -> Text {
         match self {
-            Self::Intro => tr("Intro").into(),
-            Self::BuildUp => tr("Build-up").into(),
-            Self::BuildDrop => tr("Build/Drop").into(),
-            Self::Drop => tr("Drop").into(),
-            Self::Break => tr("Break").into(),
-            Self::Outro => tr("Outro").into(),
+            Self::Intro => tr("Intro"),
+            Self::BuildUp => tr("Build-up"),
+            Self::BuildDrop => tr("Build/Drop"),
+            Self::FakeDrop => tr("Fake drop"),
+            Self::Drop => tr("Drop"),
+            Self::Break => tr("Break"),
+            Self::Outro => tr("Outro"),
             Self::Verse(n) => fill(tr("Verse {}"), &[&n]),
-            Self::Chorus => tr("Chorus").into(),
-            Self::Bridge => tr("Bridge").into(),
+            Self::Chorus => tr("Chorus"),
+            Self::Bridge => tr("Bridge"),
         }
     }
 
     /// A shorter [`Self::label`], for little room.
-    pub fn short_label(self) -> String {
+    pub fn short_label(self) -> Text {
         match self {
-            Self::Intro => tr("In").into(),
-            Self::BuildUp => tr("Build").into(),
-            Self::BuildDrop => tr("B/D").into(),
-            Self::Drop => tr("Drop").into(),
-            Self::Break => tr("Brk").into(),
-            Self::Outro => tr("Out").into(),
+            Self::Intro => tr("In"),
+            Self::BuildUp => tr("Build"),
+            Self::BuildDrop => tr("B/D"),
+            Self::FakeDrop => tr("FD"),
+            Self::Drop => tr("Drop"),
+            Self::Break => tr("Brk"),
+            Self::Outro => tr("Out"),
             Self::Verse(n) => fill(tr("V{}"), &[&n]),
-            Self::Chorus => tr("Ch").into(),
-            Self::Bridge => tr("Br").into(),
+            Self::Chorus => tr("Ch"),
+            Self::Bridge => tr("Br"),
         }
     }
 
@@ -81,6 +87,7 @@ impl SectionKind {
             "Intro" => Self::Intro,
             "Build-up" => Self::BuildUp,
             "Build/Drop" => Self::BuildDrop,
+            "Fake drop" => Self::FakeDrop,
             "Drop" => Self::Drop,
             "Break" => Self::Break,
             "Outro" => Self::Outro,
@@ -95,6 +102,7 @@ impl SectionKind {
             Self::Intro => Color32::from_rgb(70, 170, 200),
             Self::BuildUp => Color32::from_rgb(240, 180, 40),
             Self::BuildDrop => Color32::from_rgb(240, 120, 60),
+            Self::FakeDrop => Color32::from_rgb(225, 90, 185),
             Self::Drop | Self::Chorus => Color32::from_rgb(235, 60, 90),
             Self::Break => Color32::from_rgb(90, 110, 235),
             Self::Outro => Color32::from_rgb(110, 150, 170),
@@ -117,10 +125,11 @@ pub struct Section {
 pub const ANALYSIS_VERSION: u32 = 6;
 
 /// The kinds a section can be set to by hand.
-pub const CHOICES: [SectionKind; 9] = [
+pub const CHOICES: [SectionKind; 10] = [
     SectionKind::Intro,
     SectionKind::BuildUp,
     SectionKind::BuildDrop,
+    SectionKind::FakeDrop,
     SectionKind::Drop,
     SectionKind::Break,
     SectionKind::Outro,
@@ -298,16 +307,16 @@ pub fn move_start(
 }
 
 /// A section's length on the grid: "8 bars", "7 bars 3 beats", "3 beats".
-pub fn length_text(section: &Section, beats: &[(f64, u16)]) -> String {
+pub fn length_text(section: &Section, beats: &[(f64, u16)]) -> Text {
     let count =
         beats.iter().filter(|b| b.0 >= section.start - 0.01 && b.0 < section.end - 0.01).count();
     let (bars, rest) = (count / 4, count % 4);
-    let bars_text = || if bars == 1 { tr("1 bar").into() } else { fill(tr("{} bars"), &[&bars]) };
-    let beats_text = || if rest == 1 { tr("1 beat").into() } else { fill(tr("{} beats"), &[&rest]) };
+    let bars_text = || if bars == 1 { tr("1 bar") } else { fill(tr("{} bars"), &[&bars]) };
+    let beats_text = || if rest == 1 { tr("1 beat") } else { fill(tr("{} beats"), &[&rest]) };
     match (bars, rest) {
         (0, _) => beats_text(),
         (_, 0) => bars_text(),
-        _ => format!("{} {}", bars_text(), beats_text()),
+        _ => keep!("{} {}", bars_text(), beats_text()),
     }
 }
 
@@ -437,17 +446,17 @@ pub fn song_structure(
 
 /// A section's phrase kind in an analysis file of `mood`.
 fn file_code(mood: Mood, kind: SectionKind) -> u16 {
-    use SectionKind::{Break, Bridge, BuildDrop, BuildUp, Chorus, Drop, Intro, Outro, Verse};
+    use SectionKind::{Break, Bridge, BuildDrop, BuildUp, Chorus, Drop, FakeDrop, Intro, Outro, Verse};
     match (mood, kind) {
         (_, Intro) => 1,
         (Mood::High, BuildUp | BuildDrop | Verse(_)) => 2,
         (Mood::High, Break | Bridge) => 3,
-        (Mood::High, Drop | Chorus) => 5,
+        (Mood::High, Drop | FakeDrop | Chorus) => 5,
         (Mood::High, Outro) => 6,
         (_, Verse(n)) => u16::from(n).clamp(1, 6) + 1,
         (_, BuildUp | BuildDrop) => 2,
         (_, Break | Bridge) => 8,
-        (_, Drop | Chorus) => 9,
+        (_, Drop | FakeDrop | Chorus) => 9,
         (_, Outro) => 10,
     }
 }
@@ -704,6 +713,18 @@ mod tests {
         let vocal =
             song_structure(&[mark(0.0, "Intro"), mark(16.1, "Verse 2")], &grid, None).unwrap();
         assert_eq!((vocal.mood, vocal.phrases[1].kind), (Mood::Mid, 3));
+    }
+
+    /// A fake drop stays one here; analysis files get a drop, or a chorus in
+    /// a vocal track.
+    #[test]
+    fn a_fake_drop_is_a_drop_elsewhere() {
+        let fake = SectionKind::FakeDrop;
+        assert!(CHOICES.contains(&fake));
+        assert_eq!(SectionKind::parse(&fake.name()), Some(fake));
+        for mood in [Mood::High, Mood::Mid, Mood::Low] {
+            assert_eq!(file_code(mood, fake), file_code(mood, SectionKind::Drop));
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! deck and a column beside it. Saved in the config; edited from the View
 //! menu and by dragging in layout-editing mode.
 
-use crate::lang::{msg, tr};
+use crate::lang::{Msg, Text, keep, msg, tr};
 use serde::{Deserialize, Serialize};
 
 /// A section of a deck's controls: drawn as one panel, moved as one in
@@ -39,24 +39,24 @@ impl Section {
     ];
 
     /// The name on its panel ("" for none).
-    pub fn title(self) -> &'static str {
+    pub fn title(self) -> Text {
         match self {
-            Self::Track | Self::Play | Self::Transport | Self::Functions | Self::Pads => "",
-            Self::Loop => "LOOP",
-            Self::Jump => "BEAT JUMP",
-            Self::Memory => "MEMORY",
-            Self::Tempo => "TEMPO",
-            Self::Key => "KEY",
+            Self::Track | Self::Play | Self::Transport | Self::Functions | Self::Pads => keep!(""),
+            Self::Loop => keep!("LOOP"),
+            Self::Jump => keep!("BEAT JUMP"),
+            Self::Memory => keep!("MEMORY"),
+            Self::Tempo => keep!("TEMPO"),
+            Self::Key => keep!("KEY"),
         }
     }
 
     /// Its name in menus.
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
             Self::Track => tr("Track info"),
             Self::Play => tr("CUE / Play"),
             Self::Transport => tr("Transport"),
-            Self::Functions => "SHIFT / GATE / GRID",
+            Self::Functions => keep!("SHIFT / GATE / GRID"),
             Self::Loop => tr("Loop"),
             Self::Jump => tr("Beat jump"),
             Self::Memory => tr("Memory"),
@@ -205,7 +205,7 @@ impl DeckElement {
     ];
 
     /// Groups for the View menu, as the decks' sections: (name, elements).
-    pub const GROUPS: [(&'static str, &'static [DeckElement]); 10] = [
+    pub const GROUPS: [(Msg, &'static [DeckElement]); 10] = [
         (msg("Track info"), &[Self::Header, Self::Title, Self::Info, Self::Overview]),
         (msg("CUE / Play"), &[Self::Cue, Self::Play]),
         (
@@ -223,7 +223,7 @@ impl DeckElement {
         (msg("Loop"), &[Self::LoopInOut, Self::LoopResize, Self::BeatLoops]),
         (msg("Beat jump"), &[Self::BeatJump]),
         (msg("Memory"), &[Self::MemoryCall, Self::MemorySet]),
-        ("SHIFT / GATE / GRID", &[Self::PadShift, Self::Gate, Self::GridEdit]),
+        (msg("SHIFT / GATE / GRID"), &[Self::PadShift, Self::Gate, Self::GridEdit]),
         (msg("Pads"), &[Self::PadModes, Self::Pads]),
         (
             msg("Tempo"),
@@ -238,26 +238,26 @@ impl DeckElement {
         (msg("Key"), &[Self::KeyShift, Self::KeySyncTap]),
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
             Self::Header => tr("Deck name"),
             Self::Title => tr("Title and artist"),
             Self::Info => tr("BPM, key and time"),
             Self::Overview => tr("Overview waveform"),
-            Self::Cue => "CUE",
+            Self::Cue => keep!("CUE"),
             Self::Play => tr("Play/pause"),
-            Self::Sync => "SYNC",
-            Self::Master => "MASTER",
+            Self::Sync => keep!("SYNC"),
+            Self::Master => keep!("MASTER"),
             Self::Quantize => tr("Quantize (Q)"),
-            Self::Vinyl => "VINYL",
-            Self::Slip => "SLIP",
+            Self::Vinyl => keep!("VINYL"),
+            Self::Slip => keep!("SLIP"),
             Self::QueueMode => tr("QUEUE (SHIFT + hot cue queues it)"),
             Self::LoopInOut => tr("Loop IN / OUT / RELOOP"),
             Self::LoopResize => tr("Loop ½ / ×2"),
             Self::BeatLoops => tr("Beat loops 1 4 8 16"),
             Self::BeatJump => tr("Beat jump ◀ − + ▶"),
-            Self::Gate => "GATE",
-            Self::MemoryCall => "◀ MEMORY ▶",
+            Self::Gate => keep!("GATE"),
+            Self::MemoryCall => keep!("◀ MEMORY ▶"),
             Self::MemorySet => tr("Memory SET / DELETE"),
             Self::PadModes => tr("Pad modes"),
             Self::PadShift => tr("Pad SHIFT"),
@@ -337,7 +337,7 @@ pub struct DeckLayout {
     pub mt_in_transport: bool,
 }
 
-/// The "Default" preset: the controller does the transport, loops, memory
+/// The "Advanced" preset for two decks: the controller does the transport, loops, memory
 /// cues and key, so the screen keeps what it shows best.
 impl Default for DeckLayout {
     fn default() -> Self {
@@ -353,7 +353,12 @@ impl Default for DeckLayout {
                 E::PadShift,
                 E::KeyShift,
                 E::KeySyncTap,
+                // The ring has the range and − +, and CUE and Play stay in
+                // view under it.
                 E::TempoFader,
+                E::TempoRange,
+                E::TempoReset,
+                E::Nudge,
             ],
             ..Self::everything()
         }
@@ -416,6 +421,9 @@ pub fn preset_for_controller<'a>(presets: &'a [LayoutPreset], port: &str) -> Opt
 #[serde(default)]
 pub struct ViewSettings {
     pub vertical_waveforms: bool,
+    pub deck_rows: bool,
+    /// Zoom, colors, grid and cue size in a line by the waveforms.
+    pub show_waveform_settings: bool,
     pub show_waveforms: bool,
     pub show_mixer: bool,
     pub show_library: bool,
@@ -429,6 +437,8 @@ impl Default for ViewSettings {
     fn default() -> Self {
         Self {
             vertical_waveforms: false,
+            deck_rows: false,
+            show_waveform_settings: true,
             show_waveforms: true,
             show_mixer: true,
             show_library: true,
@@ -449,6 +459,8 @@ impl ViewSettings {
         let plain = |v: &Self| {
             (
                 v.vertical_waveforms,
+                v.deck_rows,
+                v.show_waveform_settings,
                 v.show_waveforms,
                 v.show_mixer,
                 v.show_library,
@@ -463,10 +475,21 @@ impl ViewSettings {
 }
 
 impl LayoutPreset {
-    /// Presets that come with the app; "Default" is the one for the deck
-    /// count (`four`).
+    /// Presets that come with the app, for the deck count (`four`); the
+    /// first is what a new user starts with.
     pub fn built_in(four: bool) -> Vec<LayoutPreset> {
-        let default = if four { DeckLayout::four_decks() } else { DeckLayout::default() };
+        let mut advanced = if four { DeckLayout::four_decks() } else { DeckLayout::default() };
+        // The ring has the range and − +; CUE and Play stay in view under it.
+        for element in [
+            DeckElement::TempoFader,
+            DeckElement::TempoRange,
+            DeckElement::TempoReset,
+            DeckElement::Nudge,
+        ] {
+            if !advanced.hidden.contains(&element) {
+                advanced.hidden.push(element);
+            }
+        }
         let preset = |name: &str, layout, view| LayoutPreset {
             name: name.to_owned(),
             layout,
@@ -474,20 +497,69 @@ impl LayoutPreset {
             controller: None,
         };
         vec![
-            preset(tr("Default"), default.clone(), ViewSettings::default()),
-            preset(tr("Everything"), DeckLayout::everything(), ViewSettings::default()),
-            // The controller is the mixer: waveforms between the decks, no
-            // mixer on screen.
             preset(
-                tr("Vertical, mixer on the controller"),
-                default,
+                &tr("Simple"),
+                DeckLayout::simple(),
+                ViewSettings {
+                    show_fx: false,
+                    show_waveform_settings: false,
+                    ..ViewSettings::default()
+                },
+            ),
+            preset(
+                &tr("Serato style: Stack"),
+                DeckLayout::row(four),
+                ViewSettings {
+                    deck_rows: true,
+                    show_mixer: false,
+                    show_fx: false,
+                    show_waveform_settings: false,
+                    ..ViewSettings::default()
+                },
+            ),
+            preset(
+                &tr("Serato style: Vertical"),
+                DeckLayout::platter(four),
                 ViewSettings {
                     vertical_waveforms: true,
                     show_mixer: false,
                     ..ViewSettings::default()
                 },
             ),
+            preset(
+                &tr("Advanced"),
+                advanced.clone(),
+                ViewSettings { show_fx: false, ..ViewSettings::default() },
+            ),
+            // The controller is the mixer: waveforms between the decks, no
+            // mixer on screen.
+            preset(
+                &tr("Vertical, mixer on the controller"),
+                advanced,
+                ViewSettings {
+                    vertical_waveforms: true,
+                    show_mixer: false,
+                    ..ViewSettings::default()
+                },
+            ),
+            preset(&tr("Everything"), DeckLayout::everything(), ViewSettings::default()),
         ]
+    }
+}
+
+impl LayoutPreset {
+    /// The built-in presets the setup page offers, each with what it is like.
+    pub fn choices(four: bool) -> Vec<(LayoutPreset, Text)> {
+        let about = [
+            Some(tr("What you need to mix, and nothing more.")),
+            Some(tr("Decks in rows, each with its waveform beside it, and a big library. The mixer is your controller.")),
+            Some(tr("Upright waveforms between two platters. The mixer is your controller.")),
+            Some(tr("Adds beat grid editing, waveform settings and more deck buttons.")),
+            None,
+            Some(tr("Every control there is, with effects, the sampler, loops and memory cues.")),
+        ];
+        let offered = Self::built_in(four).into_iter().zip(about);
+        offered.filter_map(|(preset, about)| Some((preset, about?))).collect()
     }
 }
 
@@ -498,12 +570,11 @@ impl DeckLayout {
         Self {
             main: vec![
                 vec![S::Track],
-                vec![S::Play],
                 vec![S::Loop],
                 vec![S::Jump, S::Memory],
                 vec![S::Pads],
             ],
-            side: vec![S::Tempo, S::Key],
+            side: vec![S::Tempo, S::Play, S::Key],
             header: vec![S::Transport, S::Functions],
             header_right: true,
             stretch: Vec::new(),
@@ -521,6 +592,91 @@ impl DeckLayout {
         let mut layout = Self::everything();
         // − + by the BPM instead, as rekordbox has.
         layout.set_shown(DeckElement::TempoFader, false);
+        layout
+    }
+
+    /// What it takes to mix: the track, the pads, and by the mixer the
+    /// tempo and CUE and Play.
+    pub fn simple() -> Self {
+        use {DeckElement as E, Section as S};
+        let mut layout = Self {
+            main: vec![vec![S::Track], vec![S::Pads], vec![S::Loop, S::Jump], vec![S::Memory]],
+            ..Self::default()
+        };
+        for element in [E::Slip, E::QueueMode, E::Vinyl, E::Gate, E::GridEdit] {
+            layout.set_shown(element, false);
+        }
+        layout
+    }
+
+    /// The tempo ring as the deck's platter, CUE over Play on its left and
+    /// the pads on its right; loops and beat jump under them.
+    fn platter(four: bool) -> Self {
+        use {DeckElement as E, Section as S};
+        Self {
+            main: vec![
+                vec![S::Track],
+                vec![S::Play, S::Tempo, S::Pads],
+                vec![S::Loop, S::Jump],
+                vec![S::Memory],
+            ],
+            side: vec![S::Key],
+            // So that the three fit side by side: with four decks, whose
+            // columns are narrower, the pads give way.
+            stretch: vec![if four { (S::Pads, 85, 85) } else { (S::Tempo, 115, 115) }],
+            hidden: vec![
+                E::LoopResize,
+                E::MemoryCall,
+                E::MemorySet,
+                E::PadShift,
+                E::KeyShift,
+                E::KeySyncTap,
+                E::TempoRange,
+                E::TempoFader,
+                E::TempoReset,
+                E::Nudge,
+            ],
+            stacked: vec![S::Play],
+            ..Self::everything()
+        }
+    }
+
+    /// As low as it gets, for decks in rows: the track, and a line with CUE,
+    /// Play, loops and beat jump. Four rows go without the deck's name and
+    /// the overview, so that the library keeps some room.
+    fn row(four: bool) -> Self {
+        use {DeckElement as E, Section as S};
+        let mut layout = Self {
+            main: vec![
+                vec![S::Track],
+                vec![S::Play, S::Loop, S::Jump],
+                vec![S::Pads],
+                vec![S::Memory],
+            ],
+            side: vec![S::Tempo, S::Key],
+            stretch: vec![(S::Play, 65, 65)],
+            hidden: vec![
+                E::LoopInOut,
+                E::LoopResize,
+                E::MemoryCall,
+                E::MemorySet,
+                E::PadShift,
+                E::PadModes,
+                E::Pads,
+                E::KeyShift,
+                E::KeySyncTap,
+                E::TempoDisplay,
+                E::TempoRange,
+                E::TempoFader,
+                E::TempoReset,
+                E::Nudge,
+            ],
+            ..Self::everything()
+        };
+        if four {
+            layout.set_shown(E::Header, false);
+            layout.set_shown(E::Overview, false);
+        }
         layout
     }
 
@@ -747,13 +903,10 @@ mod tests {
     }
 
     #[test]
-    fn four_deck_default_shows_everything() {
+    fn four_decks_show_everything() {
         let four = DeckLayout::four_decks();
         assert!(DeckElement::ALL.iter().all(|e| *e == DeckElement::TempoFader || four.is_shown(*e)));
         assert!(!DeckLayout::default().is_shown(DeckElement::MemoryCall));
-        let default = |four| LayoutPreset::built_in(four).remove(0).layout;
-        assert_eq!(default(true), four);
-        assert_eq!(default(false), DeckLayout::default());
     }
 
     #[test]
@@ -776,11 +929,11 @@ mod tests {
         use Section as S;
         let mut layout = DeckLayout::everything();
         layout.move_to(S::Memory, Place::Next { to: S::Loop, after: true });
-        assert_eq!(layout.main[2], vec![S::Loop, S::Memory]);
-        assert_eq!(layout.main[3], vec![S::Jump]);
+        assert_eq!(layout.main[1], vec![S::Loop, S::Memory]);
+        assert_eq!(layout.main[2], vec![S::Jump]);
         layout.move_to(S::Tempo, Place::NewRow);
         assert_eq!(layout.main.last().unwrap(), &vec![S::Tempo]);
-        assert_eq!(layout.side, vec![S::Key]);
+        assert_eq!(layout.side, vec![S::Play, S::Key]);
         // A row left empty goes.
         layout.move_to(S::Jump, Place::SideEnd);
         assert!(!layout.main.iter().any(|r| r.is_empty()));
@@ -813,7 +966,7 @@ mod tests {
         let mut layout = DeckLayout::everything();
         layout.remove(S::Memory);
         layout.repair();
-        assert_eq!(layout.main[3], vec![S::Jump, S::Memory]);
+        assert_eq!(layout.main[2], vec![S::Jump, S::Memory]);
     }
 
     /// Transport and SHIFT / GATE / GRID go by EJECT by default (layouts
@@ -860,5 +1013,16 @@ mod tests {
         assert_eq!(layout.stretch, vec![(S::Tempo, 200, 50)]);
         let again: DeckLayout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
         assert_eq!(again.size(S::Tempo), (2.0, 0.5));
+    }
+
+    /// A built-in preset is a whole layout: loading it from the config
+    /// changes nothing, so the menu still shows it as the one chosen.
+    #[test]
+    fn built_in_presets_need_no_repair() {
+        for preset in [false, true].into_iter().flat_map(LayoutPreset::built_in) {
+            let mut repaired = preset.layout.clone();
+            repaired.repair();
+            assert_eq!(repaired, preset.layout, "{}", preset.name);
+        }
     }
 }

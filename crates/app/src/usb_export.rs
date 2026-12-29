@@ -9,6 +9,7 @@
 //! out from the audio, without the sections only rekordbox's analysis
 //! produces (VBR index, colour overview, phrases).
 
+use crate::lang::{fill, tr};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -138,7 +139,7 @@ fn run(request: &ExportRequest, done: &AtomicUsize, cancel: &AtomicBool) -> Resu
     let mut entries = Vec::new();
     for track in &request.tracks {
         if cancel.load(Ordering::Relaxed) {
-            anyhow::bail!("cancelled");
+            anyhow::bail!(tr("cancelled"));
         }
         let id = match on_stick.get(&track.id) {
             Some(&id) => Some(id),
@@ -265,7 +266,7 @@ fn put_track(
             Some(known) => known.id,
             None => {
                 let id = rows.keys.iter().map(|k| k.id).max().unwrap_or(0) + 1;
-                rows.keys.push(Key { id, name: format_key(key, request.key_notation) });
+                rows.keys.push(Key { id, name: format_key(key, request.key_notation).into() });
                 id
             }
         }
@@ -395,9 +396,9 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
     }
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
+            .with_context(|| fill(tr("creating {}"), &[&parent.display()]))?;
     }
-    std::fs::copy(from, to).with_context(|| format!("copying {}", from.display()))?;
+    std::fs::copy(from, to).with_context(|| fill(tr("copying {}"), &[&from.display()]))?;
     Ok(())
 }
 
@@ -425,7 +426,7 @@ pub(crate) fn write_analysis(
         }
         None => {
             let audio = rofloxbox_audio::decode_file(&track.path)
-                .with_context(|| format!("reading {}", track.path.display()))?;
+                .with_context(|| fill(tr("reading {}"), &[&track.path.display()]))?;
             // Both need the bands: worked out once.
             let bands = rofloxbox_audio::band_waveform(&audio);
             let (dat, ext) = own_analysis(&audio, &bands, file_path, track, method);
@@ -813,7 +814,7 @@ pub(crate) fn write_three_band(
     track: &CollectionTrack,
 ) -> Result<()> {
     let audio = rofloxbox_audio::decode_file(&track.path)
-        .with_context(|| format!("reading {}", track.path.display()))?;
+        .with_context(|| fill(tr("reading {}"), &[&track.path.display()]))?;
     let two_ex = three_band_analysis(&rofloxbox_audio::band_waveform(&audio), file_path);
     std::fs::write(below(root, analyze_path).with_extension("2EX"), two_ex.to_bytes())?;
     Ok(())

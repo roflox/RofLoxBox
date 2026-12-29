@@ -1,6 +1,6 @@
 //! One deck: the loaded track, its cue points, loops, tempo and transport.
 
-use crate::lang::{fill, tr};
+use crate::lang::{Text, data, fill, keep, tr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -16,7 +16,7 @@ use rofloxbox_formats::anlz::{
     AnlzFile, CueKind, CueListKind, CueStatus, Section, Waveform, WaveformKind,
 };
 use rofloxbox_formats::pdb::LibraryTrack;
-use eframe::egui::{self, Color32};
+use crate::gui::{self as egui, Color32};
 
 use crate::library::UsbLibrary;
 use crate::waveform::WaveformData;
@@ -61,17 +61,13 @@ pub fn plan_bpm(
     bpm: f64,
     current: TempoRange,
     ranges: &[TempoRange],
-) -> Result<(TempoRange, f32), String> {
+) -> Result<(TempoRange, f32), Text> {
     if !BPM_LIMITS.contains(&bpm) {
-        return Err(format!(
-            "{bpm:.2} BPM is out of reach: {:.0}–{:.0} BPM",
-            BPM_LIMITS.start(),
-            BPM_LIMITS.end()
-        ));
+        return Err(fill(tr("{} BPM is out of reach: {}–{} BPM"), &[&keep!("{:.2}", bpm), &keep!("{:.0}", BPM_LIMITS.start()), &keep!("{:.0}", BPM_LIMITS.end())]));
     }
     let offset = bpm / track_bpm - 1.0;
     if offset.abs() > TempoRange::WIDE.fraction() + 1e-9 {
-        return Err(format!("{bpm:.2} BPM is more than ±100 % from the track's {track_bpm:.2}"));
+        return Err(fill(tr("{} BPM is more than ±100 % from the track's {}"), &[&keep!("{:.2}", bpm), &keep!("{:.2}", track_bpm)]));
     }
     let range = if offset.abs() <= current.fraction() + 1e-9 {
         current
@@ -108,8 +104,8 @@ impl TempoRange {
         f64::from(self.0.clamp(1, 100)) / 100.0
     }
 
-    pub fn label(self) -> String {
-        if self.0 >= 100 { "WIDE".to_owned() } else { format!("±{}%", self.0) }
+    pub fn label(self) -> Text {
+        if self.0 >= 100 { keep!("WIDE") } else { keep!("±{}%", self.0) }
     }
 
     /// The next of `ranges` (in order, back to the first); a range not in
@@ -394,8 +390,8 @@ pub(crate) fn straight_beats(anchor: f64, number: u16, bpm: f64, duration: f64) 
 }
 
 /// Beats as rekordbox counts them down: `bars.beats`, e.g. 9 beats = "2.1".
-pub fn bars_label(beats: i64) -> String {
-    format!("{}.{}", beats / 4, beats % 4)
+pub fn bars_label(beats: i64) -> Text {
+    keep!("{}.{}", beats / 4, beats % 4)
 }
 
 /// A load's first stage: the track ready to play, without its waveform,
@@ -437,9 +433,9 @@ pub struct Deck {
     pub sections_found: bool,
     /// Detection filled in the grid or key; the collection should keep it.
     pub analysed: bool,
-    pub error: Option<String>,
+    pub error: Option<Text>,
     /// Something to tell in the status bar (taken from there each frame).
-    pub notice: Option<String>,
+    pub notice: Option<Text>,
     pub cue_point: f64,
     previewing: bool,
     /// −1.0 (slowest) … 1.0 (fastest).
@@ -733,7 +729,7 @@ impl Deck {
             analysis: self.prefs.analysis,
             file_sections: self.prefs.file_sections,
         };
-        self.start_request(request, ctx);
+        self.start_request(request.title.clone(), || request.load(), ctx);
     }
 
     /// Loads a track of RofLoxBox's collection.
@@ -755,7 +751,7 @@ impl Deck {
             analysis: self.prefs.analysis,
             file_sections: self.prefs.file_sections,
         };
-        self.start_request(request, ctx);
+        self.start_request(request.title.clone(), || request.load(), ctx);
     }
 
     /// Loads an audio file that is in no library (from the explorer); `id`
@@ -787,12 +783,37 @@ impl Deck {
             analysis: self.prefs.analysis,
             file_sections: self.prefs.file_sections,
         };
-        self.start_request(request, ctx);
+        self.start_request(request.title.clone(), || request.load(), ctx);
     }
 
-    fn start_request(&mut self, request: LoadRequest, ctx: &egui::Context) {
+    /// Loads example track `n` (of the setup page), made rather than read.
+    pub fn start_load_example(&mut self, n: usize, ctx: &egui::Context) {
+        let (analysis, detail) = (self.prefs.analysis, self.prefs.waveform_detail);
+        let load = move || {
+            let (track, audio) = crate::example_track::make(n);
+            let title = track.title.clone();
+            let waveform = WaveformRequest { title, ext: None, analysis_path: None, analysis, detail };
+            Ok((track, Arc::new(audio), waveform))
+        };
+        self.start_request(String::new(), load, ctx);
+    }
+
+    /// An example track is loaded (they have no file), or being made.
+    pub fn has_example(&self) -> bool {
+        match &self.track {
+            Some(track) => track.path.as_os_str().is_empty(),
+            None => self.loading_title() == Some(""),
+        }
+    }
+
+    fn start_request(
+        &mut self,
+        title: String,
+        load: impl FnOnce() -> Result<(LoadedTrack, Arc<TrackAudio>, WaveformRequest)> + Send + 'static,
+        ctx: &egui::Context,
+    ) {
         let (tx, rx) = channel();
-        self.loading = Some((request.title.clone(), rx));
+        self.loading = Some((title, rx));
         (self.analysing, self.analysed) = (None, false);
         (self.grid_moved, self.sections_found) = (None, false);
         (self.following_grid, self.ask_sections) = (false, None);
@@ -801,7 +822,7 @@ impl Deck {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             // Ready to play first, the waveform when it is done.
-            let (result, waveform) = match request.load() {
+            let (result, waveform) = match load() {
                 Ok((track, audio, waveform)) => {
                     let (waveform_tx, waveform_rx) = channel();
                     let work = (audio.clone(), waveform, waveform_tx);
@@ -1060,7 +1081,7 @@ impl Deck {
                         engine.send(Command::SetPlaying { deck: self.index, playing: true });
                     }
                 }
-                Err(err) => self.error = Some(format!("{err:#}")),
+                Err(err) => self.error = Some(crate::lang::why(&err)),
             }
         }
         if let Some(rx) = &self.analysing
@@ -2190,13 +2211,13 @@ impl Deck {
     /// the tempo can reach (±100 %). A range too narrow for it gives way to
     /// the narrowest of `ranges` that reaches it (else WIDE). A synced
     /// deck following the master can't.
-    pub fn set_bpm(&mut self, bpm: f64, ranges: &[TempoRange], engine: &mut Engine) -> Result<(), String> {
-        let Some(track) = &self.track else { return Err("No track on the deck".into()) };
+    pub fn set_bpm(&mut self, bpm: f64, ranges: &[TempoRange], engine: &mut Engine) -> Result<(), Text> {
+        let Some(track) = &self.track else { return Err(tr("No track on the deck")) };
         if track.bpm <= 0.0 {
-            return Err("The track has no BPM yet".into());
+            return Err(tr("The track has no BPM yet"));
         }
         if self.sync && !self.is_master {
-            return Err("It follows the master's tempo (BEAT SYNC)".into());
+            return Err(tr("It follows the master's tempo (BEAT SYNC)"));
         }
         let (range, fader) = plan_bpm(track.bpm, bpm, self.tempo_range, ranges)?;
         if range != self.tempo_range {
@@ -2416,8 +2437,8 @@ pub fn parse_key(text: &str) -> Option<(i32, bool)> {
     Some((pitch.rem_euclid(12), minor))
 }
 
-pub fn key_name((pitch, minor): (i32, bool)) -> String {
-    format!("{}{}", NOTES[pitch.rem_euclid(12) as usize], if minor { "m" } else { "" })
+pub fn key_name((pitch, minor): (i32, bool)) -> Text {
+    keep!("{}{}", NOTES[pitch.rem_euclid(12) as usize], if minor { keep!("m") } else { keep!("") })
 }
 
 /// How keys are written, like rekordbox's "Key display format".
@@ -2447,19 +2468,19 @@ pub fn compatible_keys(a: (i32, bool), b: (i32, bool)) -> bool {
     matches!((na - nb).rem_euclid(12), 0 | 1 | 11)
 }
 
-pub fn format_key(key: (i32, bool), notation: KeyNotation) -> String {
+pub fn format_key(key: (i32, bool), notation: KeyNotation) -> Text {
     match notation {
         KeyNotation::Classic => key_name(key),
         KeyNotation::Alphanumeric => {
-            format!("{}{}", camelot_number(key), if key.1 { 'A' } else { 'B' })
+            keep!("{}{}", camelot_number(key), if key.1 { 'A' } else { 'B' })
         }
     }
 }
 
 /// A key as written in tags or an export, rewritten in `notation`; text
 /// that is not a key stays as it is.
-pub fn display_key(text: &str, notation: KeyNotation) -> String {
-    parse_key(text).map_or_else(|| text.to_owned(), |key| format_key(key, notation))
+pub fn display_key(text: &str, notation: KeyNotation) -> Text {
+    data(parse_key(text).map_or_else(|| text.to_owned(), |key| format_key(key, notation).into()))
 }
 
 /// Semitones (−6 … +5) that bring `own` to `target`, or to its relative
@@ -2575,8 +2596,8 @@ fn moved_ratio(ratio: Option<f64>, moved: f32, range: TempoRange) -> Option<f64>
 
 /// A BPM as shown everywhere, to 0.01: the same tempo reads the same in
 /// the playlist and on the decks.
-pub fn format_bpm(bpm: f64) -> String {
-    format!("{bpm:.2}")
+pub fn format_bpm(bpm: f64) -> Text {
+    keep!("{bpm:.2}")
 }
 
 /// How far from its middle (of 1 to either end) a tempo fader still counts
@@ -2719,10 +2740,10 @@ fn detect_missing(
 
 /// Lines for the app's log from work in the background (how long loads and
 /// separating took): readable on systems without a console.
-static LOG_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static LOG_LINES: std::sync::Mutex<Vec<Text>> = std::sync::Mutex::new(Vec::new());
 
 /// Puts a line in the app's log (and on the console).
-pub fn note(text: String) {
+pub fn note(text: Text) {
     eprintln!("{text}");
     if let Ok(mut notes) = LOG_LINES.lock() {
         notes.push(text);
@@ -2730,7 +2751,7 @@ pub fn note(text: String) {
 }
 
 /// The lines noted since the last call.
-pub fn take_notes() -> Vec<String> {
+pub fn take_notes() -> Vec<Text> {
     LOG_LINES.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default()
 }
 
@@ -2939,7 +2960,7 @@ impl WaveformRequest {
             self.analysis_path.as_ref().and_then(|p| AnlzFile::open(p.with_extension("2EX")).ok());
         let waveform =
             build_waveform(audio, self.ext.as_ref(), two_ex.as_ref(), self.analysis, self.detail);
-        note(format!("Waveform of {} in {:.2} s", self.title, started.elapsed().as_secs_f64()));
+        note(fill(tr("Waveform of {} in {} s"), &[&data(&self.title), &keep!("{:.2}", started.elapsed().as_secs_f64())]));
         waveform
     }
 }
@@ -2953,13 +2974,13 @@ impl LoadRequest {
                 .audio_path
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            anyhow::bail!("Audio file not found: {name}");
+            anyhow::bail!(fill(tr("Audio file not found: {}"), &[&data(name)]));
         }
         let started = Instant::now();
-        let mut times: Vec<(&str, f64)> = Vec::new();
+        let mut times: Vec<(Text, f64)> = Vec::new();
         let audio =
-            decode_file(&self.audio_path).with_context(|| format!("loading {}", self.title))?;
-        times.push(("decode", started.elapsed().as_secs_f64()));
+            decode_file(&self.audio_path).with_context(|| fill(tr("loading {}"), &[&data(&self.title)]))?;
+        times.push((tr("decode"), started.elapsed().as_secs_f64()));
         let dat = self.analysis_path.as_ref().and_then(|p| AnlzFile::open(p).ok());
         let ext =
             self.analysis_path.as_ref().and_then(|p| AnlzFile::open(p.with_extension("EXT")).ok());
@@ -3083,22 +3104,22 @@ impl LoadRequest {
             let edited = crate::sections::from_marks(&stored_sections, audio.duration_secs());
             let sections_edited = !edited.is_empty();
             let sections = if sections_edited { edited } else { analysed_sections.clone() };
-            times.push(("grid, cues and sections", started.elapsed().as_secs_f64()));
-            let failed = || anyhow::anyhow!("working out {} failed", self.title);
+            times.push((tr("grid, cues and sections"), started.elapsed().as_secs_f64()));
+            let failed = || anyhow::anyhow!(fill(tr("working out {} failed"), &[&data(&self.title)]));
             let gain_db = gain_db.join().map_err(|_| failed())?;
             let first_sound = first_sound.join().map_err(|_| failed())?;
-            times.push(("then gain and auto cue", started.elapsed().as_secs_f64()));
+            times.push((tr("then gain and auto cue"), started.elapsed().as_secs_f64()));
             // Where a slow load spends its time, for the log.
             let mut before = 0.0;
-            let stages: Vec<String> = times
+            let stages: Vec<Text> = times
                 .iter()
-                .map(|&(stage, at)| {
-                    let text = format!("{stage} {:.3} s", at - before);
-                    before = at;
+                .map(|(stage, at)| {
+                    let text = keep!("{stage} {:.3} s", at - before);
+                    before = *at;
                     text
                 })
                 .collect();
-            note(format!("Loaded {} in {:.3} s ({})", self.title, before, stages.join(", ")));
+            note(fill(tr("Loaded {} in {} s ({})"), &[&data(&self.title), &keep!("{:.3}", before), &Text::join(stages, ", ")]));
             Ok(LoadedTrack {
                 id: self.id,
                 path: self.audio_path.clone(),
@@ -3310,7 +3331,7 @@ mod tests {
             let bpm = f64::from(hundredths) / 100.0;
             let shown = format!("{}.{:02}", hundredths / 100, hundredths % 100);
             for off in [-1e-5, -1e-12, 0.0, 1e-12, 1e-5] {
-                assert_eq!(format_bpm(bpm + off), shown);
+                assert_eq!(*format_bpm(bpm + off), *shown);
             }
         }
     }
@@ -3839,7 +3860,10 @@ mod tests {
         }
         assert!(compatible_keys(parse_key("12A").unwrap(), parse_key("1A").unwrap()));
         let both = |text: &str| {
-            (display_key(text, KeyNotation::Classic), display_key(text, KeyNotation::Alphanumeric))
+            (
+                String::from(display_key(text, KeyNotation::Classic)),
+                String::from(display_key(text, KeyNotation::Alphanumeric)),
+            )
         };
         assert_eq!(both("4A"), ("Fm".into(), "4A".into()));
         assert_eq!(both("Fm"), ("Fm".into(), "4A".into()));
@@ -3851,7 +3875,7 @@ mod tests {
         for number in 1..=12 {
             for letter in ["A", "B"] {
                 let camelot = format!("{number}{letter}");
-                assert_eq!(display_key(&camelot, KeyNotation::Alphanumeric), camelot);
+                assert_eq!(display_key(&camelot, KeyNotation::Alphanumeric), *camelot);
             }
         }
         // Am → Bm: up two; Am → C (its relative major): no change.

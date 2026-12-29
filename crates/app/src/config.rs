@@ -2,10 +2,21 @@
 //! `~/Library/Application Support/RofLoxBox/config.toml` (`%APPDATA%\RofLoxBox`
 //! on Windows).
 
-use crate::lang::tr;
+use crate::lang::{Text, keep, tr};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+/// What the setup page changes.
+#[derive(Debug, Clone)]
+pub struct SetupChoices {
+    language: String,
+    four_decks: bool,
+    layouts: [crate::layout::DeckLayout; 2],
+    view: crate::layout::ViewSettings,
+    rekordbox_write: bool,
+    rekordbox_at_start: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -33,6 +44,12 @@ pub struct Config {
     /// Scrolling waveforms run top to bottom between decks and mixer.
     #[serde(default)]
     pub vertical_waveforms: bool,
+    /// Each deck a low row, its waveform beside it, and the library under
+    /// them (instead of deck columns).
+    #[serde(default)]
+    pub deck_rows: bool,
+    #[serde(default = "yes")]
+    pub show_waveform_settings: bool,
     #[serde(default = "yes")]
     pub show_waveforms: bool,
     #[serde(default = "yes")]
@@ -58,9 +75,13 @@ pub struct Config {
     /// The Preview column was added to saved column sets once.
     #[serde(default)]
     pub preview_column_added: bool,
-    /// The language was chosen, or the app was in use before it asked.
+    /// The setup page (language, view) was gone through, or the app was in
+    /// use before there was one.
     #[serde(default)]
-    pub language_chosen: bool,
+    pub setup_done: bool,
+    /// While the setup page is open again: what it changes, as it was.
+    #[serde(skip)]
+    pub before_setup: Option<Box<SetupChoices>>,
     /// Tours (by id) finished or skipped; auto tours don't run again.
     #[serde(default)]
     pub tours_done: Vec<String>,
@@ -208,13 +229,13 @@ pub enum DrawEngine {
 }
 
 impl DrawEngine {
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> Text {
         match self {
-            Self::Automatic => "Automatic",
-            Self::OpenGl => "OpenGL",
-            Self::Vulkan => "Vulkan",
-            Self::DirectX12 => "DirectX 12",
-            Self::Metal => "Metal",
+            Self::Automatic => tr("Automatic"),
+            Self::OpenGl => keep!("OpenGL"),
+            Self::Vulkan => keep!("Vulkan"),
+            Self::DirectX12 => keep!("DirectX 12"),
+            Self::Metal => keep!("Metal"),
         }
     }
 
@@ -486,7 +507,7 @@ impl Default for Preferences {
             rekordbox_write: false,
             rekordbox_autosave: true,
             rekordbox_wait_closed: false,
-            language: crate::lang::ENGLISH.into(),
+            language: crate::lang::DEFAULT.into(),
             keyboard_mixing: true,
             key_bindings: Default::default(),
             analysis: Default::default(),
@@ -535,7 +556,7 @@ pub enum CrossfaderCurveSetting {
 impl CrossfaderCurveSetting {
     pub const ALL: [Self; 3] = [Self::Smooth, Self::Standard, Self::Sharp];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
             Self::Smooth => tr("Smooth (long blend)"),
             Self::Standard => tr("Standard"),
@@ -564,7 +585,7 @@ pub enum FaderCurveSetting {
 impl FaderCurveSetting {
     pub const ALL: [Self; 3] = [Self::Slow, Self::Standard, Self::Fast];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
             Self::Slow => tr("Slow rise"),
             Self::Standard => tr("Standard"),
@@ -628,25 +649,28 @@ impl Default for Config {
             cue_size: default_cue_size(),
             channel_order: default_channel_order(),
             vertical_waveforms: false,
+            deck_rows: false,
+            show_waveform_settings: false,
             show_waveforms: true,
             show_mixer: true,
             show_library: true,
             library_detached: false,
-            show_fx: true,
+            show_fx: false,
             use_collection: true,
             columns: crate::browser::TrackColumn::default_set(),
             sort: None,
             number_column_added: true,
             preview_column_added: true,
-            language_chosen: false,
+            setup_done: false,
+            before_setup: None,
             tours_done: Vec::new(),
             prefs: Preferences::default(),
             recordings_dir: None,
             collapsed_folders: Vec::new(),
             playlists_by_name: false,
             session: Session::default(),
-            layout_two: crate::layout::DeckLayout::default(),
-            layout_four: crate::layout::DeckLayout::four_decks(),
+            layout_two: crate::layout::DeckLayout::simple(),
+            layout_four: crate::layout::DeckLayout::simple(),
             layout_presets: Vec::new(),
             view_before_controller: None,
             hidden_mixer_parts: Vec::new(),
@@ -684,10 +708,9 @@ pub fn mapping_path(port: &str) -> PathBuf {
 impl Config {
     fn read(text: &str) -> Option<Self> {
         let mut config: Self = toml::from_str(text).ok()?;
-        // Settings from before the app asked for the language: not a first
-        // start.
-        let asks = text.lines().any(|l| l.starts_with("language_chosen"));
-        config.language_chosen |= !asks;
+        // Settings from before the setup page: not a first start.
+        let asks = text.lines().any(|l| l.starts_with("setup_done"));
+        config.setup_done |= !asks;
         Some(config)
     }
 
@@ -724,6 +747,8 @@ impl Config {
     pub fn view(&self) -> crate::layout::ViewSettings {
         crate::layout::ViewSettings {
             vertical_waveforms: self.vertical_waveforms,
+            deck_rows: self.deck_rows,
+            show_waveform_settings: self.show_waveform_settings,
             show_waveforms: self.show_waveforms,
             show_mixer: self.show_mixer,
             show_library: self.show_library,
@@ -736,6 +761,8 @@ impl Config {
 
     pub fn set_view(&mut self, view: crate::layout::ViewSettings) {
         self.vertical_waveforms = view.vertical_waveforms;
+        self.deck_rows = view.deck_rows;
+        self.show_waveform_settings = view.show_waveform_settings;
         self.show_waveforms = view.show_waveforms;
         self.show_mixer = view.show_mixer;
         self.show_library = view.show_library;
@@ -754,7 +781,37 @@ impl Config {
         if four { &mut self.layout_four } else { &mut self.layout_two }
     }
 
+    /// The setup page opens again: it can be cancelled.
+    pub fn begin_setup(&mut self) {
+        self.before_setup = Some(Box::new(SetupChoices {
+            language: self.prefs.language.clone(),
+            four_decks: self.four_decks,
+            layouts: [self.layout_two.clone(), self.layout_four.clone()],
+            view: self.view(),
+            rekordbox_write: self.prefs.rekordbox_write,
+            rekordbox_at_start: self.prefs.rekordbox_at_start,
+        }));
+    }
+
+    /// Puts back what the setup page changed since [`Self::begin_setup`].
+    pub fn cancel_setup(&mut self) {
+        let Some(before) = self.before_setup.take() else { return };
+        self.prefs.language = before.language;
+        self.four_decks = before.four_decks;
+        [self.layout_two, self.layout_four] = before.layouts;
+        self.set_view(before.view);
+        self.prefs.rekordbox_write = before.rekordbox_write;
+        self.prefs.rekordbox_at_start = before.rekordbox_at_start;
+    }
+
     pub fn save(&self) {
+        // The setup page's choices are kept only once it is finished.
+        if self.before_setup.is_some() {
+            let mut kept = self.clone();
+            kept.cancel_setup();
+            kept.save();
+            return;
+        }
         // Screenshot runs (a developer aid) must not change the user's settings.
         if std::env::var_os("ROFLOXBOX_SCREENSHOT").is_some() {
             return;
@@ -781,19 +838,54 @@ mod tests {
         assert_eq!(read.prefs.key_bindings, config.prefs.key_bindings);
     }
 
-    /// The language is asked for at the first start, again if that one was
-    /// left without choosing, and not of those who had the app before.
+    /// The setup page comes at the first start, again if that one was left
+    /// halfway, and not for those who had the app before.
     #[test]
-    fn language_is_asked_for_once() {
+    fn setup_comes_once() {
         let mut config = Config::default();
-        assert!(!config.language_chosen);
+        assert!(!config.setup_done);
         let again = |c: &Config| Config::read(&toml::to_string_pretty(c).unwrap()).unwrap();
-        assert!(!again(&config).language_chosen);
-        config.language_chosen = true;
-        assert!(again(&config).language_chosen);
+        assert!(!again(&config).setup_done);
+        config.setup_done = true;
+        assert!(again(&config).setup_done);
         let old = toml::to_string_pretty(&Config::default()).unwrap();
-        let old = old.replace("language_chosen = false\n", "");
-        assert!(Config::read(&old).unwrap().language_chosen);
+        let old = old.replace("setup_done = false\n", "");
+        assert!(Config::read(&old).unwrap().setup_done);
+    }
+
+    /// A new user has the first built-in preset; settings from before the
+    /// simple view keep all they showed.
+    #[test]
+    fn setup_again_can_be_cancelled() {
+        let mut config = Config { setup_done: true, ..Config::default() };
+        config.layout_two.hidden.clear();
+        config.show_fx = true;
+        let before = toml::to_string(&config).unwrap();
+        config.begin_setup();
+        config.prefs.language = "cs".to_owned();
+        config.four_decks = !config.four_decks;
+        config.layout_two = crate::layout::DeckLayout::simple();
+        config.show_fx = false;
+        config.deck_rows = true;
+        config.prefs.rekordbox_write = true;
+        config.prefs.rekordbox_at_start = false;
+        assert_ne!(toml::to_string(&config).unwrap(), before);
+        config.cancel_setup();
+        assert_eq!(toml::to_string(&config).unwrap(), before);
+        assert!(config.before_setup.is_none());
+    }
+
+    #[test]
+    fn starts_simple_and_changes_nobody() {
+        for four in [false, true] {
+            let first = LayoutPreset::built_in(four).remove(0);
+            let config = Config::default();
+            assert_eq!(*config.deck_layout(four), first.layout);
+            assert!(config.view().matches(&first.view.unwrap()));
+        }
+        let old: Config = toml::from_str("").unwrap();
+        assert!(old.show_fx && old.show_waveform_settings);
+        assert_eq!(old.layout_two, DeckLayout::default());
     }
 
     #[test]
@@ -815,7 +907,7 @@ mod tests {
         let text = toml::to_string_pretty(&config).unwrap();
         let read: Config = toml::from_str(&text).unwrap();
         assert_eq!(read.layout_presets, config.layout_presets);
-        assert_eq!(read.layout_two, DeckLayout::default());
+        assert_eq!(read.layout_two, config.layout_two);
         // Applying the view and reading it back gives the same view.
         let mut applied = Config::default();
         applied.set_view(view.clone());

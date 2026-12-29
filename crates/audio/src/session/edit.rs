@@ -15,6 +15,7 @@
 //! track, goes to its place and plays, and nothing else on the deck is
 //! there to get in its way.
 
+use rofloxbox_lang::{Text, fill, keep, tr};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -397,7 +398,7 @@ pub struct Edit {
     /// Stems no clip changes the parts of yet, left on disk (where): the
     /// deck plays the track as it is. Loaded when a clip's parts change.
     on_disk: HashMap<StemsSource, PathBuf>,
-    warnings: Vec<String>,
+    warnings: Vec<Text>,
 }
 
 /// Where decks are in their tracks (and their tempo) at given moments,
@@ -453,7 +454,7 @@ fn find_places(session: &Session, want: &[(u64, usize)], before_events: bool) ->
         _ => {}
     }
     if places.found.len() < want.len() {
-        bail!("past the end of the set");
+        bail!(tr("past the end of the set"));
     }
     let mut found = vec![(0.0, 1.0); want.len()];
     for (k, &i) in order.iter().enumerate() {
@@ -632,7 +633,7 @@ impl Edit {
                 Logged::Block(n) => Some(*n),
                 _ => None,
             })
-            .ok_or_else(|| anyhow!("the session has no buffer size"))?;
+            .ok_or_else(|| anyhow!(keep!("the session has no buffer size")))?;
         let path_of = |audio: &Arc<TrackAudio>| {
             s.tracks
                 .iter()
@@ -863,7 +864,7 @@ impl Edit {
 
     /// Reads an edit, opening its tracks and stems with `sources`.
     pub fn read(path: &Path, sources: impl Sources + 'static) -> Result<Self> {
-        let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let file = File::open(path).with_context(|| fill(tr("opening {}"), &[&path.display()]))?;
         let opened = Opened {
             sources: Box::new(sources),
             tracks: HashMap::new(),
@@ -875,10 +876,10 @@ impl Edit {
         let read = (|| -> Result<(Saved, HashMap<StemsSource, PathBuf>)> {
             let saved: Saved = serde_json::from_reader(BufReader::new(file))?;
             if saved.format != FORMAT && saved.format != OLD_FORMAT {
-                bail!("not an edit");
+                bail!(keep!("not an edit"));
             }
             if saved.version > VERSION {
-                bail!("made by a newer version of the app");
+                bail!(tr("made by a newer version of the app"));
             }
             // Stems only where a clip turns a part up or down: with every
             // part full the deck plays the track itself (the same sound), so
@@ -904,8 +905,8 @@ impl Edit {
             Ok((saved, on_disk))
         })();
         let opened = OPENED.take();
-        let (saved, on_disk) = read.with_context(|| format!("reading {}", path.display()))?;
-        let opened = opened.ok_or_else(|| anyhow!("the tracks were not kept"))?;
+        let (saved, on_disk) = read.with_context(|| fill(tr("reading {}"), &[&path.display()]))?;
+        let opened = opened.ok_or_else(|| anyhow!(tr("the tracks were not kept")))?;
         Ok(Self {
             rate: saved.rate,
             block: saved.block,
@@ -946,18 +947,18 @@ impl Edit {
         let mut name = path.as_os_str().to_owned();
         name.push(".saving");
         let temp = PathBuf::from(name);
-        let file = File::create(&temp).with_context(|| format!("creating {}", temp.display()))?;
+        let file = File::create(&temp).with_context(|| fill(tr("creating {}"), &[&temp.display()]))?;
         let mut out = BufWriter::with_capacity(1 << 16, file);
         serde_json::to_writer_pretty(&mut out, &saved)?;
         out.write_all(b"\n")?;
         out.flush()?;
         out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        std::fs::rename(&temp, path).with_context(|| format!("saving {}", path.display()))?;
+        std::fs::rename(&temp, path).with_context(|| fill(tr("saving {}"), &[&path.display()]))?;
         Ok(())
     }
 
     /// What could not be opened as it was (stems), so plays differently.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Text] {
         &self.warnings
     }
 
@@ -1075,7 +1076,7 @@ impl Edit {
         let i = self
             .clip_at(deck, at)
             .filter(|&i| self.clips[i].at < at)
-            .ok_or_else(|| anyhow!("no clip on deck {} there", deck + 1))?;
+            .ok_or_else(|| anyhow!(fill(tr("no clip on deck {} there"), &[&(deck + 1)])))?;
         let source = self.place(deck, at)?;
         let mut second = self.clips[i].clone();
         second.cut_front(at - second.at, source);
@@ -1106,7 +1107,7 @@ impl Edit {
         if before_start > 0 && from < to {
             let cut = self.snap(from + before_start as u64);
             if cut >= to {
-                bail!("it would all be before the start");
+                bail!(tr("it would all be before the start"));
             }
             let undo = self.clips.clone();
             for at in [cut, to] {
@@ -1333,13 +1334,13 @@ impl Edit {
                     .tracks
                     .get(&clip.track)
                     .cloned()
-                    .ok_or_else(|| anyhow!("{} is not open", clip.track.display()))?;
+                    .ok_or_else(|| anyhow!(fill(tr("{} is not open"), &[&clip.track.display()])))?;
                 events.push((at, 2, command(Command::Load { deck, audio })));
                 let stems = match &clip.stems {
                     // Left on disk: no part changed, the track as it is.
                     Some(source) if !self.stems.contains_key(source) && self.on_disk.contains_key(source) => None,
                     Some(source) => Some(self.stems.get(source).cloned().ok_or_else(|| {
-                        anyhow!("stems for {} are not open", clip.track.display())
+                        anyhow!(fill(tr("stems for {} are not open"), &[&clip.track.display()]))
                     })?),
                     None => None,
                 };
@@ -1589,7 +1590,7 @@ impl Edit {
         (from, to): (u64, u64),
         (new_from, new_to): (u64, u64),
     ) -> Result<(u64, u64)> {
-        let i = self.find(deck, from, to).ok_or_else(|| anyhow!("deck {} didn't play there", deck + 1))?;
+        let i = self.find(deck, from, to).ok_or_else(|| anyhow!(fill(tr("deck {} didn't play there"), &[&(deck + 1)])))?;
         if new_from != from {
             self.trim_start(i, new_from)?;
         }
@@ -1634,7 +1635,7 @@ impl Edit {
             .find(|(_, c)| c.at == from)
             .map(|(i, _)| i)
             .or_else(|| self.clip_at(deck, from))
-            .ok_or_else(|| anyhow!("no clip on deck {} there", deck + 1))?;
+            .ok_or_else(|| anyhow!(fill(tr("no clip on deck {} there"), &[&(deck + 1)])))?;
         self.move_clip(i, by)
     }
 
@@ -1785,7 +1786,7 @@ impl Edit {
                     self.stems.insert(source.clone(), stems);
                     self.on_disk.remove(&source);
                 }
-                Err(err) => self.warnings.push(format!("stems not loaded: {err:#}")),
+                Err(err) => self.warnings.push(fill(tr("stems not loaded: {}"), &[&rofloxbox_lang::why(&err)])),
             }
         }
     }
@@ -1851,7 +1852,7 @@ impl Edit {
         if path.exists() && !is_edit(path) {
             let orig = orig_path(path);
             if !orig.exists() {
-                std::fs::copy(path, &orig).with_context(|| format!("keeping the recording as {}", orig.display()))?;
+                std::fs::copy(path, &orig).with_context(|| fill(tr("keeping the recording as {}"), &[&orig.display()]))?;
             }
         }
         self.write(path)

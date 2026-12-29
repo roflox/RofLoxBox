@@ -2,8 +2,9 @@
 //! each drawing method, the soft method's colour turn and height curve, and
 //! the fixed colours (3-band, background).
 
+use crate::gui::{Show as _, Worded as _};
 use crate::lang::tr;
-use eframe::egui::{self, Color32, Ui};
+use crate::gui::{self as egui, Color32, Ui};
 use serde::{Deserialize, Serialize};
 
 use crate::waveform::WaveformDrawing;
@@ -265,7 +266,7 @@ fn gradient_editor(ui: &mut Ui, look: &mut WaveformLook, drawing: WaveformDrawin
     });
     let stops = look.stops_mut(drawing);
     let last = stops.len().saturating_sub(1);
-    egui::Grid::new(("gradient", drawing.label())).num_columns(5).spacing([10.0, 4.0]).show(
+    egui::Grid::new(("gradient", drawing.label())).num_columns(5).spacing([10.0, 4.0]).show_in(
         ui,
         |ui| {
             ui.label(egui::RichText::new(tr("Where")).small().weak());
@@ -280,7 +281,7 @@ fn gradient_editor(ui: &mut Ui, look: &mut WaveformLook, drawing: WaveformDrawin
                 );
                 let stop = &mut stops[i];
                 if i == 0 || i == last {
-                    ui.label(if i == 0 { "middle" } else { "tip" });
+                    ui.label(if i == 0 { tr("middle") } else { tr("tip") });
                 } else {
                     ui.add(egui::Slider::new(&mut stop.at, low..=high).fixed_decimals(2));
                 }
@@ -310,11 +311,11 @@ pub fn look_prefs(ui: &mut Ui, look: &mut WaveformLook) {
             ui.indent("soft extras", |ui| {
                 let defaults = WaveformLook::default();
                 ui.horizontal(|ui| {
-                    ui.add(egui::Slider::new(&mut look.hue_turn, -0.15..=0.15).text(tr("Hue turn")));
-                    ui.add(egui::Slider::new(&mut look.saturation, 0.0..=1.5).text(tr("Saturation")));
+                    ui.add(egui::Slider::new(&mut look.hue_turn, -0.15..=0.15).worded(tr("Hue turn")));
+                    ui.add(egui::Slider::new(&mut look.saturation, 0.0..=1.5).worded(tr("Saturation")));
                 });
                 ui.horizontal(|ui| {
-                    ui.add(egui::Slider::new(&mut look.height_curve, 0.4..=1.5).text(tr("Height curve")))
+                    ui.add(egui::Slider::new(&mut look.height_curve, 0.4..=1.5).worded(tr("Height curve")))
                         .on_hover_text(tr("Below 1 quiet parts stand taller; 1 is linear"));
                     ui.checkbox(&mut look.smooth_outline, tr("Smooth outline"));
                 });
@@ -345,7 +346,7 @@ pub fn look_prefs(ui: &mut Ui, look: &mut WaveformLook) {
         color_button(ui, &mut look.background);
         ui.separator();
         ui.label(tr("3-Band:"));
-        for (name, rgb) in ["lows", "mids", "both", "highs"].into_iter().zip(look.three_band.iter_mut()) {
+        for (name, rgb) in [tr("lows"), tr("mids"), tr("both"), tr("highs")].into_iter().zip(look.three_band.iter_mut()) {
             ui.label(name);
             color_button(ui, rgb);
         }

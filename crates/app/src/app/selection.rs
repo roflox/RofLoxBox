@@ -1,11 +1,12 @@
 //! Selecting tracks in the lists (click, Cmd/Ctrl-click, Shift-click,
 //! select all, arrow keys) and dragging them onto playlists and decks.
 
-use crate::lang::{fill, tr};
+use crate::gui::{Show as _, ShowOn as _};
+use crate::lang::{data, fill, tr};
 use std::path::PathBuf;
 
 use rofloxbox_library::NodeKind;
-use eframe::egui::{self, Key, Modifiers};
+use crate::gui::{self as egui, Key, Modifiers};
 
 use super::{RofLoxBoxApp, Focus, Source};
 use crate::browser::TrackDrag;
@@ -125,12 +126,12 @@ impl RofLoxBoxApp {
             .order(egui::Order::Tooltip)
             .fixed_pos(pointer + egui::vec2(14.0, 10.0))
             .interactable(false)
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
+            .show_in(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show_in(ui, |ui| {
                     ui.label(if count == 1 {
-                        tr("1 track").to_owned()
+                        tr("1 track")
                     } else {
-                        format!("{count} tracks")
+                        fill(tr("{} tracks"), &[&count])
                     });
                 });
             });
@@ -225,8 +226,8 @@ impl RofLoxBoxApp {
         };
         let name = self.collection.node(playlist).map_or_else(String::new, |n| n.name.clone());
         let already =
-            if skipped > 0 { crate::lang::fill(tr(" ({} already in it)"), &[&skipped]) } else { String::new() };
-        self.status = Some(fill(tr("Added {} track(s) to {}{}"), &[&new.len(), &name, &already]));
+            if skipped > 0 { crate::lang::fill(tr(" ({} already in it)"), &[&skipped]) } else { data(String::new()) };
+        self.status = Some(fill(tr("Added {} track(s) to {}{}"), &[&new.len(), &data(name), &already]));
     }
 
     /// Files dropped on a deck: the first one is loaded.

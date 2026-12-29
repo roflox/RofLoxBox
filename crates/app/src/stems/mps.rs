@@ -68,7 +68,7 @@ impl Mps {
             let data = tensor.to_dtype(candle_core::DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
             weights.insert(name, (dims, data));
         }
-        let metal = MTLCreateSystemDefaultDevice().context("no Metal GPU")?;
+        let metal = MTLCreateSystemDefaultDevice().context(crate::lang::tr("no Metal GPU"))?;
         let queue = metal.newCommandQueue().context("no Metal command queue")?;
         let device = unsafe { MPSGraphDevice::deviceWithMTLDevice(&metal) };
         let graph = unsafe { MPSGraph::new() };

@@ -14,6 +14,7 @@
 //! and waits for the result. The device, its kernels and a pool of
 //! buffers are shared by every network, one pass at a time.
 
+use crate::lang::Text;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
@@ -41,11 +42,11 @@ const MAX_DISPATCHES: u64 = 8192;
 const STEPS_PER_BATCH: usize = 16;
 
 /// The shared device: whether a GPU fit to run the networks was found.
-static CONTEXT: OnceLock<std::result::Result<Arc<Ctx>, String>> = OnceLock::new();
+static CONTEXT: OnceLock<std::result::Result<Arc<Ctx>, Text>> = OnceLock::new();
 
 fn context() -> Result<Arc<Ctx>> {
-    CONTEXT.get_or_init(|| Ctx::new().map(Arc::new).map_err(|e| format!("{e:#}"))).clone().map_err(
-        |e| anyhow!("{e}"),
+    CONTEXT.get_or_init(|| Ctx::new().map(Arc::new).map_err(|e| crate::lang::why(&e))).clone().map_err(
+        |e| anyhow!(e),
     )
 }
 
@@ -158,7 +159,7 @@ impl Ctx {
                     .filter(|a| a.get_info().device_type != wgpu::DeviceType::Cpu)
                     .min_by_key(|a| rank(&a.get_info()))
             })
-            .context("no GPU (DirectX 12, Vulkan or Metal)")?;
+            .context(crate::lang::tr("no GPU (DirectX 12, Vulkan or Metal)"))?;
         let info = adapter.get_info();
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("stems"),
@@ -167,7 +168,7 @@ impl Ctx {
             memory_hints: wgpu::MemoryHints::Performance,
             ..Default::default()
         }))
-        .context("opening the GPU")?;
+        .context(crate::lang::tr("opening the GPU"))?;
         // Errors come back from each pass (see `Gpu::forward`), not here.
         device.on_uncaptured_error(Arc::new(|e| eprintln!("stems: GPU error: {e}")));
         let kernels = KERNELS.iter().map(|&k| Kernel::new(&device, k)).collect();

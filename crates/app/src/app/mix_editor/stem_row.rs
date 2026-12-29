@@ -4,15 +4,16 @@
 //! its edges, right-click removes it. Double-click or right-click where the
 //! deck has stems adds one.
 
-use crate::lang::{fill, msg, tr};
+use crate::gui::{ShowOn as _, Write as _};
+use crate::lang::{Msg, Text, data, fill, keep, msg, tr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 
 use rofloxbox_audio::{PARTS, StemLayers, StemLevels, StemSpan, StemsSource, TrackSpan};
-use rofloxbox_control::STEM_PARTS;
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Ui, pos2, vec2};
+use rofloxbox_control::{STEM_PARTS, stem_part};
+use crate::gui::{self as egui, Color32, Pos2, Rect, RichText, Stroke, Ui, pos2, vec2};
 
 use super::{DECK_COLORS, RofLoxBoxApp, Edit, FxGrip, GRAB, LABELS, MixEditor, pack, value_tag};
 use crate::app::deck_view::STEM_COLORS;
@@ -26,7 +27,7 @@ const TITLE: f32 = 13.0;
 /// What a new stem clip turns off at first: the vocals.
 pub(super) const FIRST_STEMS: [f32; PARTS] = [0.0, 1.0, 1.0, 1.0];
 /// Ready-made clips: name and levels.
-const PRESETS: [(&str, [f32; PARTS]); 6] = [
+const PRESETS: [(Msg, [f32; PARTS]); 6] = [
     (msg("No vocals"), [0.0, 1.0, 1.0, 1.0]),
     (msg("No drums"), [1.0, 1.0, 1.0, 0.0]),
     (msg("No bass"), [1.0, 1.0, 0.0, 1.0]),
@@ -138,9 +139,9 @@ pub(super) fn describe(levels: &[f32; PARTS], has: &[bool; PARTS]) -> String {
         .collect();
     let mut text = match (off.len(), on.len()) {
         (0, _) => String::new(),
-        (_, 1) if changed.is_empty() => return format!("{} only", STEM_PARTS[on[0]]),
-        (_, 0) => "All off".to_owned(),
-        _ => format!("No {}", off.join(", ")),
+        (_, 1) if changed.is_empty() => return fill(tr("{} only"), &[&stem_part(on[0])]).into(),
+        (_, 0) => tr("All off").into(),
+        _ => fill(tr("No {}"), &[&data(off.join(", "))]).into(),
     };
     for part in changed {
         if !text.is_empty() {
@@ -176,10 +177,10 @@ impl MixEditor {
     pub(super) fn stems_row(&mut self, ui: &Ui, row: Rect, response: &egui::Response, deck: usize) {
         let visuals = ui.visuals().clone();
         let color = DECK_COLORS[deck % DECK_COLORS.len()];
-        ui.painter().text(
+        ui.painter().write(
             pos2(row.left() + 14.0, row.top() + 4.0),
             egui::Align2::LEFT_TOP,
-            "Stems",
+            tr("Stems"),
             egui::FontId::proportional(12.0),
             color,
         );
@@ -250,8 +251,8 @@ impl MixEditor {
                 egui::StrokeKind::Inside,
             );
             let clip = rect.intersect(area).shrink2(vec2(3.0, 0.0));
-            let text = ui.painter().layout_no_wrap(
-                describe(&block.levels, &has),
+            let text = ui.painter().one_line(
+                data(describe(&block.levels, &has)),
                 egui::FontId::proportional(10.5),
                 visuals.strong_text_color(),
             );
@@ -280,16 +281,13 @@ impl MixEditor {
             match under(pos) {
                 Some(i) => {
                     let block = &blocks[i];
-                    let text = format!(
-                        "{} · double-click: edit · right-click: remove",
-                        describe(&block.levels, &has_at(block.from))
-                    );
-                    value_tag(&painter, area, pos, &text);
+                    let text = fill(tr("{} · double-click: edit · right-click: remove"), &[&data(describe(&block.levels, &has_at(block.from)))]);
+                    value_tag(&painter, area, pos, text.clone());
                 }
                 None if self.stem_span_at(deck, self.at_of(area, pos.x)).is_some() => {
-                    value_tag(&painter, area, pos, "Double-click: a stem clip");
+                    value_tag(&painter, area, pos, tr("Double-click: a stem clip"));
                 }
-                None => value_tag(&painter, area, pos, "No stems here"),
+                None => value_tag(&painter, area, pos, tr("No stems here")),
             }
         }
         if self.busy() || self.panning {
@@ -336,7 +334,7 @@ impl MixEditor {
             match under(pos) {
                 Some(i) => {
                     let block = blocks[i];
-                    self.set_stems(deck, paint(&changes, block.from, block.to, ALL), "remove");
+                    self.set_stems(deck, paint(&changes, block.from, block.to, ALL), tr("remove"));
                     if self.stem_open.is_some_and(|o| o.deck == deck && block.from <= o.at && o.at < block.to) {
                         self.stem_open = None;
                     }
@@ -432,7 +430,7 @@ impl MixEditor {
         {
             let cleared = paint(&changes, block.from, block.to, ALL);
             let moved = paint(&cleared, drag.from, drag.to, block.levels);
-            let what = if matches!(drag.grip, FxGrip::Whole) { "move" } else { "resize" };
+            let what = if matches!(drag.grip, FxGrip::Whole) { tr("move") } else { tr("resize") };
             self.set_stems(deck, moved, what);
             self.chosen_stem = Some((deck, drag.from));
         }
@@ -447,7 +445,7 @@ impl MixEditor {
             if (0..PARTS).any(|p| is_off(levels[p]) && !has[p]) {
                 continue;
             }
-            if ui.button(tr(name)).clicked() {
+            if ui.button(name.tr()).clicked() {
                 self.add_stems(deck, at, levels);
                 ui.close();
             }
@@ -479,13 +477,13 @@ impl MixEditor {
             .resizable(false)
             .open(&mut keep)
             .default_pos(open.pos + vec2(8.0, 8.0))
-            .show(ctx, |ui| {
-                ui.label(RichText::new(format!("{} – {}", time(block.from), time(block.to))).weak());
+            .show_in(ctx, |ui| {
+                ui.label(RichText::new(keep!("{} – {}", time(block.from), time(block.to))).weak());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     for part in (0..PARTS).filter(|&p| has[p]) {
                         let on = !is_off(levels[part]);
-                        let text = RichText::new(STEM_PARTS[part]).strong().color(if on {
+                        let text = RichText::new(stem_part(part)).strong().color(if on {
                             Color32::BLACK
                         } else {
                             STEM_COLORS[part]
@@ -499,11 +497,11 @@ impl MixEditor {
                         // clip (right-click or Remove takes it away).
                         let last_off = !on && (0..PARTS).filter(|&p| has[p] && is_off(levels[p])).count() == 1;
                         let hover = if last_off {
-                            "A stem clip turns at least one part off; Remove takes it away"
+                            tr("A stem clip turns at least one part off; Remove takes it away")
                         } else {
-                            "Plays in this clip when lit"
+                            tr("Plays in this clip when lit")
                         };
-                        if ui.add_enabled(!last_off, button).on_hover_text(hover).on_disabled_hover_text(hover).clicked() {
+                        if ui.add_enabled(!last_off, button).on_hover_text(&hover).on_disabled_hover_text(hover).clicked() {
                             levels[part] = if on { 0.0 } else { 1.0 };
                         }
                     }
@@ -514,7 +512,7 @@ impl MixEditor {
                         if (0..PARTS).any(|p| is_off(preset[p]) && !has[p]) {
                             continue;
                         }
-                        if ui.small_button(tr(name)).clicked() {
+                        if ui.small_button(name.tr()).clicked() {
                             levels = preset;
                         }
                     }
@@ -530,11 +528,11 @@ impl MixEditor {
                 });
             });
         if remove {
-            self.set_stems(open.deck, paint(&changes, block.from, block.to, ALL), "remove");
+            self.set_stems(open.deck, paint(&changes, block.from, block.to, ALL), tr("remove"));
             (self.stem_open, self.chosen_stem) = (None, None);
         } else if levels != block.levels {
             let what = describe(&levels, &has);
-            self.set_stems(open.deck, paint(&changes, block.from, block.to, levels), &what);
+            self.set_stems(open.deck, paint(&changes, block.from, block.to, levels), data(&what));
             if !all_on(&levels) {
                 self.last_stems = levels;
             } else {
@@ -567,20 +565,20 @@ impl MixEditor {
         }
         self.last_stems = levels;
         let has = span.has;
-        self.set_stems(deck, paint(&changes, at, to, levels), &format!("add {}", describe(&levels, &has)));
+        self.set_stems(deck, paint(&changes, at, to, levels), fill(tr("add {}"), &[&data(describe(&levels, &has))]));
         self.chosen_stem = Some((deck, at));
     }
 
     /// Hands a deck's new stem levels to the session, keeping the old for
     /// undo.
-    pub(super) fn set_stems(&mut self, deck: usize, changes: Vec<StemLevels>, what: &str) {
+    pub(super) fn set_stems(&mut self, deck: usize, changes: Vec<StemLevels>, what: Text) {
         let Ok(mut session) = self.session.lock() else { return };
         session.set_stem_levels(deck, &changes);
         let now = session.stem_levels(deck);
         drop(session);
         if self.stems.get(deck) != Some(&now) {
             let before = std::mem::replace(&mut self.stems[deck], now);
-            self.record(format!("Deck {} stems: {what}", deck + 1), Edit::Stems(deck, before));
+            self.record(fill(tr("Deck {} stems: {}"), &[&(deck + 1), &what]), Edit::Stems(deck, before));
         }
     }
 
@@ -592,7 +590,7 @@ impl MixEditor {
         else {
             return false;
         };
-        self.set_stems(deck, paint(&changes, block.from, block.to, ALL), "remove");
+        self.set_stems(deck, paint(&changes, block.from, block.to, ALL), tr("remove"));
         true
     }
 }
@@ -626,7 +624,7 @@ impl Separating {
 
 /// A folder of its own for a track's stems in the recording's `stems/`.
 fn stems_folder(recording: &Path, track: &Path) -> PathBuf {
-    let name = track.file_stem().map_or_else(|| "track".into(), |n| n.to_string_lossy().into_owned());
+    let name = track.file_stem().map_or_else(|| tr("track").into(), |n| n.to_string_lossy().into_owned());
     let stems = recording.join("stems");
     (1..)
         .map(|n| if n == 1 { stems.join(&name) } else { stems.join(format!("{name} {n}")) })
@@ -655,8 +653,8 @@ impl MixEditor {
         if !running.is_empty() {
             let share = running.iter().sum::<f32>() / running.len() as f32;
             let text = match self.separating.iter().any(|s| s.deck == deck && s.saving.is_some()) {
-                true => "Saving stems…".to_owned(),
-                false => format!("Stems {:.0}%", share * 100.0),
+                true => tr("Saving stems…"),
+                false => fill(tr("Stems {}%"), &[&keep!("{:.0}", share * 100.0)]),
             };
             ui.put(rect, egui::Label::new(RichText::new(text).small().weak()))
                 .on_hover_text(tr("Separating; the parts can be turned off once it is done"));
@@ -667,10 +665,11 @@ impl MixEditor {
             return;
         }
         let button = egui::Button::new(RichText::new(tr("Separate stems")).small());
-        let hover = format!(
-            "Separate {} into vocals, instruments, bass and drums (the model in Preferences → Stems), kept with the recording",
-            if missing.len() == 1 { "its track".to_owned() } else { format!("its {} tracks", missing.len()) }
-        );
+        let hover = if missing.len() == 1 {
+            tr("Separate its track into vocals, instruments, bass and drums (the model in Preferences → Stems), kept with the recording")
+        } else {
+            fill(tr("Separate its {} tracks into vocals, instruments, bass and drums (the model in Preferences → Stems), kept with the recording"), &[&missing.len()])
+        };
         if ui.put(rect, button).on_hover_text(hover).clicked() && !self.stems_wanted.contains(&deck) {
             self.stems_wanted.push(deck);
         }
@@ -695,7 +694,7 @@ impl MixEditor {
         self.refresh(&session);
         drop(session);
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        self.record(format!("Deck {}: stems for {name}", deck + 1), Edit::Events(before));
+        self.record(fill(tr("Deck {}: stems for {}"), &[&(deck + 1), &data(name)]), Edit::Events(before));
     }
 }
 
@@ -709,7 +708,7 @@ impl RofLoxBoxApp {
         if !wanted.is_empty() {
             match self.stem_model() {
                 None => {
-                    self.status = Some(tr("No stem model: pick one in Preferences → Stems").into());
+                    self.status = Some(tr("No stem model: pick one in Preferences → Stems"));
                 }
                 Some(model) => {
                     let separator = self.edit_view.separator.get_or_insert_with(Default::default);
@@ -757,7 +756,7 @@ impl RofLoxBoxApp {
                     }
                     crate::stems::Event::Failed { title, error, deck: Some(job) } => {
                         editor.separating.retain(|s| s.job != job);
-                        self.status = Some(fill(tr("Couldn't separate {}: {}"), &[&title, &error]));
+                        self.status = Some(fill(tr("Couldn't separate {}: {}"), &[&data(title), &error]));
                     }
                     _ => {}
                 }
@@ -800,9 +799,9 @@ impl RofLoxBoxApp {
                     // The session names them by the recording's copy now.
                     rofloxbox_audio::remember_stems(&stems, source);
                     editor.take_stems(&path, &stems, deck);
-                    self.status = Some(fill(tr("Stems ready for {}"), &[&path.file_stem().unwrap_or_default().to_string_lossy()]));
+                    self.status = Some(fill(tr("Stems ready for {}"), &[&data(path.file_stem().unwrap_or_default().to_string_lossy())]));
                 }
-                (Err(err), _) => self.status = Some(fill(tr("Couldn't keep the stems: {}"), &[&format!("{:#}", err)])),
+                (Err(err), _) => self.status = Some(fill(tr("Couldn't keep the stems: {}"), &[&crate::lang::why(&err)])),
                 _ => {}
             }
         }
@@ -843,7 +842,7 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                egui::Area::new(egui::Id::new("row")).fixed_pos(Pos2::ZERO).show(ctx, |ui| {
+                egui::Area::new(egui::Id::new("row")).fixed_pos(Pos2::ZERO).show_in(ctx, |ui| {
                     let response = ui.allocate_rect(row, egui::Sense::click_and_drag());
                     editor.stems_row(ui, row, &response, 0);
                 });
@@ -884,7 +883,7 @@ mod tests {
         let clips = |c: &[StemLevels]| stem_blocks(c, editor.length).len();
         assert_eq!(clips(&editor.stems[0]), clips(&before), "a right-click removes it");
         assert!(editor.stem_open.is_none());
-        let labels: Vec<_> = editor.undo.iter().map(|c| c.label.as_str()).collect();
+        let labels: Vec<_> = editor.undo.iter().map(|c| &*c.label).collect();
         assert_eq!(labels, ["Deck 1 stems: add No VOCAL", "Deck 1 stems: remove"]);
     }
 

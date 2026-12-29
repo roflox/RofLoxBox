@@ -2,9 +2,10 @@
 //! line, cut short with "…". Every message, in full and with its time, is
 //! in the log window.
 
-use crate::lang::{fill, tr};
+use crate::gui::{Show as _, ShowOn as _};
+use crate::lang::{Text, data, fill, keep, tr};
 use chrono::{DateTime, Local};
-use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Sense, ViewportBuilder, ViewportId};
+use crate::gui::{self as egui, Align, Layout, RichText, ScrollArea, Sense, ViewportBuilder, ViewportId};
 
 use super::{RofLoxBoxApp, WARN};
 
@@ -12,7 +13,7 @@ use super::{RofLoxBoxApp, WARN};
 const HISTORY: usize = 1000;
 
 struct Message {
-    text: String,
+    text: Text,
     error: bool,
     at: DateTime<Local>,
 }
@@ -21,7 +22,7 @@ struct Message {
 pub struct StatusBar {
     history: Vec<Message>,
     /// Messages shown last frame, so each is recorded once.
-    active: Vec<String>,
+    active: Vec<Text>,
     dismissed: bool,
     /// The log window is open.
     pub log_open: bool,
@@ -29,7 +30,7 @@ pub struct StatusBar {
 
 impl RofLoxBoxApp {
     /// Current messages: (text, is an error).
-    fn current_messages(&self) -> Vec<(String, bool)> {
+    fn current_messages(&self) -> Vec<(Text, bool)> {
         let errors = [
             &self.engine_error,
             &self.library_error,
@@ -46,7 +47,7 @@ impl RofLoxBoxApp {
 
     /// Puts a line in the log only, not on the status line (one of many,
     /// like each track of an analysis).
-    pub(super) fn log(&mut self, text: String, error: bool) {
+    pub(super) fn log(&mut self, text: Text, error: bool) {
         let bar = &mut self.status_bar;
         bar.history.push(Message { text, error, at: Local::now() });
         let excess = bar.history.len().saturating_sub(HISTORY);
@@ -83,11 +84,11 @@ impl RofLoxBoxApp {
         let (text, error) = (latest.text.clone(), latest.error);
         let mut open_log = false;
         let mut dismiss = false;
-        egui::TopBottomPanel::bottom("status").resizable(false).show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("status").resizable(false).show_in(ctx, |ui| {
             // × on the right; the message fills the rest of the line, from the left.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 dismiss =
-                    ui.small_button("×").on_hover_text(tr("Hide until the next message")).clicked();
+                    ui.small_button(keep!("×")).on_hover_text(tr("Hide until the next message")).clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let color = if error { WARN } else { ui.visuals().text_color() };
                     let first = text.lines().next().unwrap_or_default();
@@ -98,7 +99,7 @@ impl RofLoxBoxApp {
                     };
                     open_log = ui
                         .add(
-                            egui::Label::new(RichText::new(line).color(color))
+                            egui::Label::new(RichText::new(data(line)).color(color))
                                 .truncate()
                                 .sense(Sense::click()),
                         )
@@ -119,7 +120,7 @@ impl RofLoxBoxApp {
     /// Every message of this session, newest first, in its own window.
     fn log_window(&mut self, ctx: &egui::Context) {
         let builder = ViewportBuilder::default()
-            .with_title("RofLoxBox — Log")
+            .with_title(tr("RofLoxBox — Log"))
             .with_inner_size([640.0, 420.0]);
         let bar = &mut self.status_bar;
         let inside = |ctx: &egui::Context, bar: &mut StatusBar| {
@@ -127,7 +128,7 @@ impl RofLoxBoxApp {
             egui::Window::new(tr("Log"))
                 .open(&mut open)
                 .default_size([560.0, 360.0])
-                .show(ctx, |ui| log_contents(ui, bar));
+                .show_in(ctx, |ui| log_contents(ui, bar));
             bar.log_open = open;
         };
         // In full screen macOS makes a new window a tab of the app's, hiding
@@ -141,7 +142,7 @@ impl RofLoxBoxApp {
                 // No separate windows here: a window inside the app.
                 inside(ctx, bar);
             } else {
-                egui::CentralPanel::default().show(ctx, |ui| log_contents(ui, bar));
+                egui::CentralPanel::default().show_in(ctx, |ui| log_contents(ui, bar));
                 if ctx.input(|i| i.viewport().close_requested()) {
                     bar.log_open = false;
                 }
@@ -166,13 +167,13 @@ fn log_contents(ui: &mut egui::Ui, bar: &mut StatusBar) {
         }
     });
     ui.separator();
-    ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    ScrollArea::vertical().auto_shrink([false, false]).show_in(ui, |ui| {
         for message in bar.history.iter().rev() {
             ui.horizontal_top(|ui| {
                 ui.label(
-                    RichText::new(message.at.format("%H:%M:%S").to_string()).weak().monospace(),
+                    RichText::new(data(message.at.format("%H:%M:%S").to_string())).weak().monospace(),
                 )
-                .on_hover_text(message.at.format("%Y-%m-%d %H:%M:%S").to_string());
+                .on_hover_text(data(message.at.format("%Y-%m-%d %H:%M:%S").to_string()));
                 let color = if message.error { WARN } else { ui.visuals().text_color() };
                 ui.add(
                     egui::Label::new(RichText::new(&message.text).color(color))

@@ -1,13 +1,14 @@
 //! Cue templates in the app: the window they are edited in, setting
 //! cues by one, and learning one from tracks that have theirs.
 
+use crate::gui::{Choices as _, Show as _, ShowOn as _, Worded as _, Write as _};
 use super::RofLoxBoxApp;
 use crate::cue_template::{Edge, Example, Fit, Part, Pick, Rule, Template, MEMORY, beat_at, landing, learn};
 use crate::deck::{HOT_CUES, HotCue};
 use crate::tour::{Tag, Target};
-use crate::lang::{fill, tr};
+use crate::lang::{Text, data, fill, keep, tr};
 use crate::sections::{Section, SectionKind};
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use crate::gui::{self as egui, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use rofloxbox_library::{Cue, CueKind, Track};
 
 #[derive(Default)]
@@ -18,7 +19,7 @@ pub(super) struct CueTemplates {
     /// How well the rules learned last fit, and for which template.
     fits: Option<(usize, Vec<Fit>)>,
     /// What the last setting or learning came to.
-    note: Option<String>,
+    note: Option<Text>,
     /// The track the window shows the template on, looked up at times.
     preview: Option<(std::time::Instant, Preview)>,
     /// Tracks the last template changed: their cues before and after.
@@ -93,7 +94,7 @@ pub(super) fn cue_menu(
 ) -> Option<CueRequest> {
     let mut request = None;
     for (i, template) in templates.iter().enumerate() {
-        if ui.button(&template.name).clicked() {
+        if ui.button(data(&template.name)).clicked() {
             request = Some(CueRequest::Set(ids.to_vec(), i));
         }
     }
@@ -274,15 +275,15 @@ impl RofLoxBoxApp {
         for (id, _, after) in &changes {
             self.store_cues(*id, after);
         }
-        let mut note = fill(tr("{}: cues set in {} track(s)"), &[&template.name, &changes.len()]);
+        let mut note = fill(tr("{}: cues set in {} track(s)"), &[&data(&template.name), &changes.len()]);
         if same > 0 {
-            note += &fill(tr(", {} had nothing to set"), &[&same]);
+            note += fill(tr(", {} had nothing to set"), &[&same]);
         }
         if unknown > 0 {
-            note += &fill(tr(", {} without sections yet (analyze them first)"), &[&unknown]);
+            note += fill(tr(", {} without sections yet (analyze them first)"), &[&unknown]);
         }
         if too_many > 0 {
-            note += &fill(
+            note += fill(
                 tr("; {} memory cue(s) left out: a track may have {} (Preferences → Deck → Memory points)"),
                 &[&too_many, &limit],
             );
@@ -359,27 +360,27 @@ impl RofLoxBoxApp {
         view.open = true;
         let name = (1..)
             .map(|n| fill(tr("Learned {}"), &[&n]))
-            .find(|name| templates.iter().all(|t| t.name != *name))
+            .find(|name| templates.iter().all(|t| t.name != **name))
             .unwrap_or_default();
-        let (template, fits) = learn(name, &examples);
+        let (template, fits) = learn(name.into(), &examples);
         let mut note = if examples.is_empty() {
-            tr("No tracks with both cues and sections to learn from").to_owned()
+            tr("No tracks with both cues and sections to learn from")
         } else if template.rules.is_empty() {
             fill(tr("No pattern found in the cues of {} track(s)"), &[&examples.len()])
         } else {
             fill(tr("Learned from {} track(s)"), &[&examples.len()])
         };
         if unknown > 0 {
-            note += &fill(tr(", {} without sections yet (analyze them first)"), &[&unknown]);
+            note += fill(tr(", {} without sections yet (analyze them first)"), &[&unknown]);
         }
-        let unclear: Vec<String> = fits
+        let unclear: Vec<Text> = fits
             .iter()
             .filter(|f| template.rules.iter().all(|r| r.slot != f.slot))
             .map(|f| letter(f.slot))
             .collect();
         if !template.rules.is_empty() {
             if !unclear.is_empty() {
-                note += &fill(tr("; no pattern for {}"), &[&unclear.join(", ")]);
+                note += fill(tr("; no pattern for {}"), &[&Text::join(unclear, ", ")]);
             }
             templates.push(template);
             view.shown = templates.len() - 1;
@@ -428,7 +429,7 @@ impl RofLoxBoxApp {
             .id(egui::Id::new("cue templates"))
             .open(&mut open)
             .default_width(640.0)
-            .show(ctx, |ui| {
+            .show_in(ctx, |ui| {
                 ui.label(
                     RichText::new(tr("Set a track's hot and memory cues by its sections and beat grid."))
                         .small()
@@ -436,12 +437,12 @@ impl RofLoxBoxApp {
                 );
                 ui.horizontal(|ui| {
                     view.shown = view.shown.min(templates.len().saturating_sub(1));
-                    let name = templates.get(view.shown).map_or("", |t| t.name.as_str());
-                    egui::ComboBox::from_id_salt("cue template").width(180.0).selected_text(name).show_ui(
+                    let name = templates.get(view.shown).map_or_else(String::new, |t| t.name.clone());
+                    egui::ComboBox::from_id_salt("cue template").width(180.0).worded(data(name)).choices(
                         ui,
                         |ui| {
                             for (i, template) in templates.iter().enumerate() {
-                                ui.selectable_value(&mut view.shown, i, &template.name);
+                                ui.selectable_value(&mut view.shown, i, data(&template.name));
                             }
                         },
                     );
@@ -476,7 +477,7 @@ impl RofLoxBoxApp {
                 }
                 ui.separator();
                 let set = ui.horizontal_wrapped(|ui| {
-                    let button = |text: &str| egui::Button::new(fill(text, &[&selected.len()]));
+                    let button = |text: Text| egui::Button::new(fill(text, &[&selected.len()]));
                     let can = !selected.is_empty();
                     if ui
                         .add_enabled(can && view.shown < templates.len(), button(tr("Set in {} selected track(s)")))
@@ -526,11 +527,11 @@ impl RofLoxBoxApp {
 }
 
 /// What a rule sets: its hot cue's letter, or a memory cue.
-fn letter(slot: u8) -> String {
+fn letter(slot: u8) -> Text {
     if slot == MEMORY {
-        return tr("Memory").to_owned();
+        return tr("Memory");
     }
-    char::from(b'A' + slot).to_string()
+    data(char::from(b'A' + slot).to_string())
 }
 
 /// A drop-down of `all` that sets `value`.
@@ -539,9 +540,9 @@ fn choice<T: Copy + PartialEq>(
     id: (&str, usize),
     value: &mut T,
     all: &[T],
-    label: impl Fn(T) -> String,
+    label: impl Fn(T) -> Text,
 ) {
-    egui::ComboBox::from_id_salt(id).width(60.0).selected_text(label(*value)).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).width(60.0).worded(label(*value)).choices(ui, |ui| {
         for &one in all {
             ui.selectable_value(value, one, label(one));
         }
@@ -577,15 +578,15 @@ fn preview_strip(ui: &mut Ui, template: &mut Template, track: &Preview) {
         let names = [section.kind.label(), section.kind.short_label()];
         if let Some(text) = names
             .into_iter()
-            .map(|n| painter.layout_no_wrap(n, font.clone(), Color32::WHITE))
+            .map(|n| painter.one_line(n, font.clone(), Color32::WHITE))
             .find(|g| g.size().x < rect.width() - 4.0)
         {
             painter.galley(rect.left_top() + vec2(3.0, 2.0), text, Color32::WHITE);
         }
-        let mut hint = tr("Cmd/Ctrl-click: a memory cue at the start of this section").to_owned();
+        let mut hint = tr("Cmd/Ctrl-click: a memory cue at the start of this section");
         if let Some(slot) = free {
             let hot = fill(tr("Click: hot cue {} at the start of this section"), &[&letter(slot)]);
-            hint = format!("{hot}\n{hint}");
+            hint = keep!("{hot}\n{hint}");
         }
         if response.on_hover_text(hint).clicked() {
             let slot = if ui.input(|i| i.modifiers.command) { Some(MEMORY) } else { free };
@@ -600,7 +601,7 @@ fn preview_strip(ui: &mut Ui, template: &mut Template, track: &Preview) {
         painter.line_segment([at, at - vec2(0.0, height)], Stroke::new(1.0_f32, Color32::WHITE));
         let Some(slot) = slot else { continue };
         let font = FontId::proportional(10.0);
-        painter.text(at + vec2(2.0, 0.0), Align2::LEFT_BOTTOM, letter(slot as u8), font, Color32::WHITE);
+        painter.write(at + vec2(2.0, 0.0), Align2::LEFT_BOTTOM, letter(slot as u8), font, Color32::WHITE);
     }
     // Shift: beat by beat, else by bars.
     let step = if ui.input(|i| i.modifiers.shift) { 1 } else { 4 };
@@ -632,7 +633,7 @@ fn preview_strip(ui: &mut Ui, template: &mut Template, track: &Preview) {
                 painter.rect_filled(flag, 3.0, color);
                 let dark = u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b) > 1200;
                 let ink = if dark { Color32::BLACK } else { Color32::WHITE };
-                painter.text(flag.center(), Align2::CENTER_CENTER, letter(rule.slot), FontId::proportional(12.0), ink);
+                painter.write(flag.center(), Align2::CENTER_CENTER, letter(rule.slot), FontId::proportional(12.0), ink);
             }
             response
                 .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
@@ -647,7 +648,7 @@ fn preview_strip(ui: &mut Ui, template: &mut Template, track: &Preview) {
     } else {
         tr("White marks: the cues it has now (short: memory cues).")
     };
-    ui.label(RichText::new(format!("{} · {hint}", track.title)).small().weak());
+    ui.label(RichText::new(keep!("{} · {hint}", track.title)).small().weak());
 }
 
 fn template_editor(ui: &mut Ui, template: &mut Template, fits: &[Fit]) {
@@ -656,7 +657,7 @@ fn template_editor(ui: &mut Ui, template: &mut Template, fits: &[Fit]) {
         ui.add(egui::TextEdit::singleline(&mut template.name).desired_width(200.0));
     });
     let mut remove = None;
-    let rules = egui::Grid::new("cue rules").num_columns(9).spacing([8.0, 6.0]).show(ui, |ui| {
+    let rules = egui::Grid::new("cue rules").num_columns(9).spacing([8.0, 6.0]).show_in(ui, |ui| {
         for heading in [
             tr("Hot cue"),
             tr("Color"),
@@ -668,14 +669,14 @@ fn template_editor(ui: &mut Ui, template: &mut Template, fits: &[Fit]) {
         ] {
             ui.label(RichText::new(heading).small().weak());
         }
-        ui.label("");
+        ui.label(keep!(""));
         ui.end_row();
         let slots: Vec<u8> = (0..HOT_CUES as u8).chain([MEMORY]).collect();
         for (i, rule) in template.rules.iter_mut().enumerate() {
             choice(ui, ("cue", i), &mut rule.slot, &slots, letter);
             let memory = rule.is_memory();
             if memory {
-                ui.label("");
+                ui.label(keep!(""));
             } else {
                 super::cue_color::color_button(ui, &mut rule.color);
                 // Only memory cues can be several.
@@ -685,15 +686,15 @@ fn template_editor(ui: &mut Ui, template: &mut Template, fits: &[Fit]) {
             }
             ui.add(egui::DragValue::new(&mut rule.beats).range(-1024..=1024).speed(1.0))
                 .on_hover_text(tr("Minus: that many beats before; 0: right there"));
-            choice(ui, ("edge", i), &mut rule.edge, &Edge::ALL, |e| e.label().to_owned());
+            choice(ui, ("edge", i), &mut rule.edge, &Edge::ALL, |e| e.label().clone());
             let whole = rule.part == Part::Track;
             ui.add_enabled_ui(!whole, |ui| {
-                choice(ui, ("pick", i), &mut rule.pick, if memory { &Pick::ALL } else { &Pick::ONE }, |p| p.label().to_owned());
+                choice(ui, ("pick", i), &mut rule.pick, if memory { &Pick::ALL } else { &Pick::ONE }, |p| p.label().clone());
             });
-            choice(ui, ("part", i), &mut rule.part, &Part::ALL, |p| p.label().to_owned());
+            choice(ui, ("part", i), &mut rule.part, &Part::ALL, |p| p.label().clone());
             ui.add_enabled(!whole && rule.part != Part::Any, egui::Checkbox::without_text(&mut rule.together))
                 .on_hover_text(tr("Several of these sections right after each other count as one long one"));
-            if ui.small_button("✖").on_hover_text(tr("Remove")).clicked() {
+            if ui.small_button(keep!("✖")).on_hover_text(tr("Remove")).clicked() {
                 remove = Some(i);
             }
             if let Some(fit) = fits.iter().find(|f| f.is_for(rule)) {

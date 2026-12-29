@@ -10,6 +10,7 @@
 //! more fields, `t` and `p` are UTF-16 (big-endian) text, `u` a 32-bit
 //! number, `s` a 16-bit one, `b` a byte.
 
+use rofloxbox_lang::{fill, tr};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -52,7 +53,7 @@ pub fn library_in(picked: &Path) -> Option<PathBuf> {
 pub fn open(serato: &Path) -> Result<XmlLibrary> {
     let database = serato.join("database V2");
     let bytes =
-        std::fs::read(&database).with_context(|| format!("reading {}", database.display()))?;
+        std::fs::read(&database).with_context(|| fill(tr("reading {}"), &[&database.display()]))?;
     let root = volume_root(serato);
     let mut tracks = Vec::new();
     let mut known = HashMap::new();
@@ -102,7 +103,7 @@ pub fn open(serato: &Path) -> Result<XmlLibrary> {
         }
     }
     if tracks.is_empty() && crates.is_empty() {
-        bail!("{} lists no tracks", database.display());
+        bail!(fill(tr("{} lists no tracks"), &[&database.display()]));
     }
     // Cues and grids from the files themselves.
     for track in &mut tracks {
@@ -270,7 +271,7 @@ fn fields(mut bytes: &[u8]) -> Result<Vec<([u8; 4], &[u8])>> {
         let tag: [u8; 4] = bytes[..4].try_into()?;
         let len = u32::from_be_bytes(bytes[4..8].try_into()?) as usize;
         let Some(value) = bytes.get(8..8 + len) else {
-            bail!("a Serato library field runs past the end of the file");
+            bail!(tr("a Serato library field runs past the end of the file"));
         };
         out.push((tag, value));
         bytes = &bytes[8 + len..];

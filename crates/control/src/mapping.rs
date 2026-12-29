@@ -19,6 +19,7 @@
 //! lsb = 51
 //! ```
 
+use rofloxbox_lang::{fill, tr};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -271,9 +272,9 @@ impl Mapping {
 
     pub fn load(path: &Path) -> Result<Self> {
         let text =
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            std::fs::read_to_string(path).with_context(|| fill(tr("reading {}"), &[&path.display()]))?;
         let mut mapping: Mapping =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+            toml::from_str(&text).with_context(|| fill(tr("parsing {}"), &[&path.display()]))?;
         mapping.upgrade();
         Ok(mapping)
     }
@@ -303,7 +304,7 @@ impl Mapping {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(path, toml::to_string_pretty(self)?)
-            .with_context(|| format!("writing {}", path.display()))
+            .with_context(|| fill(tr("writing {}"), &[&path.display()]))
     }
 
     /// Adds `binding`, replacing earlier bindings of the same action and of

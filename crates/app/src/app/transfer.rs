@@ -7,13 +7,13 @@
 //! analysis). Drops within one library don't come here: they only change
 //! a playlist.
 
-use crate::lang::{fill, tr};
+use crate::lang::{data, fill, tr};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use rofloxbox_library::XmlTrack;
-use eframe::egui;
+use crate::gui as egui;
 
 use super::RofLoxBoxApp;
 use crate::browser::TrackDrag;
@@ -54,7 +54,7 @@ impl RofLoxBoxApp {
     /// Starts moving `drag`'s tracks onto `target`.
     pub(super) fn transfer(&mut self, drag: &TrackDrag, target: Target) {
         if self.tree.transfer.is_some() {
-            self.status = Some(tr("Tracks are being moved already; try again once that's done.").into());
+            self.status = Some(tr("Tracks are being moved already; try again once that's done."));
             return;
         }
         let fetch = match drag {
@@ -90,7 +90,7 @@ impl RofLoxBoxApp {
     /// Adds tracks the source handed over to the target.
     fn deliver(&mut self, tracks: Vec<XmlTrack>, target: Target) {
         if tracks.is_empty() {
-            self.status = Some(tr("None of those tracks could be found").into());
+            self.status = Some(tr("None of those tracks could be found"));
             return;
         }
         match target {
@@ -108,10 +108,10 @@ impl RofLoxBoxApp {
                     .playlists
                     .iter()
                     .find(|r| r.id == playlist)
-                    .map_or_else(|| tr("the playlist").to_owned(), |r| r.name.clone());
+                    .map_or_else(|| tr("the playlist"), |r| data(r.name.clone()));
                 let request = ExportRequest {
                     root: root.clone(),
-                    playlist: name.clone(),
+                    playlist: name.clone().into(),
                     add_to: Some(playlist),
                     tracks: tracks.iter().zip(1..).map(|(t, id)| t.to_track(id)).collect(),
                     key_notation: self.config.prefs.key_notation,
@@ -134,7 +134,7 @@ impl RofLoxBoxApp {
             Stage::Fetching(Fetch::Files(rx)) => match rx.try_recv() {
                 Ok(tracks) => Some(Ok(tracks)),
                 Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err(anyhow::anyhow!("reading the files failed"))),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(anyhow::anyhow!(tr("reading the files failed")))),
             },
             Stage::Fetching(Fetch::Usb(job)) => {
                 job.finished().map(|r| r.map(|imported| imported.library.tracks))
@@ -153,11 +153,11 @@ impl RofLoxBoxApp {
                             let missing = if done.missing > 0 {
                                 crate::lang::fill(tr(", {} missing on this computer"), &[&done.missing])
                             } else {
-                                String::new()
+                                data(String::new())
                             };
                             self.status = Some(fill(tr("Added to the stick: {} track(s) copied{}"), &[&done.added, &missing]));
                         }
-                        Err(err) => self.status = Some(fill(tr("Copying to the stick stopped: {}"), &[&format!("{:#}", err)])),
+                        Err(err) => self.status = Some(fill(tr("Copying to the stick stopped: {}"), &[&crate::lang::why(&err)])),
                     }
                     return;
                 }
@@ -171,7 +171,7 @@ impl RofLoxBoxApp {
         let Some(transfer) = self.tree.transfer.take() else { return };
         match fetched {
             Ok(tracks) => self.deliver(tracks, transfer.target),
-            Err(err) => self.status = Some(fill(tr("Getting the tracks stopped: {}"), &[&format!("{:#}", err)])),
+            Err(err) => self.status = Some(fill(tr("Getting the tracks stopped: {}"), &[&crate::lang::why(&err)])),
         }
     }
 

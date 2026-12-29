@@ -1,7 +1,7 @@
 //! BPM, beat grid, key and section analysis of collection tracks, in the
 //! background.
 
-use crate::lang::{msg, tr};
+use crate::lang::{Msg, Text, msg, tr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -55,7 +55,7 @@ impl Parts {
 
     /// The parts that can be analysed again on their own, with their names
     /// in menus: a new kind of analysis is added here.
-    pub const CHOICES: [(Self, &'static str); 4] = [
+    pub const CHOICES: [(Self, Msg); 4] = [
         (Self::ALL, msg("Everything")),
         (Self::GRID, msg("BPM and beat grid")),
         (Self::KEY, msg("Key")),
@@ -63,7 +63,7 @@ impl Parts {
     ];
 
     /// What is looked for, in words.
-    pub fn describe(self) -> String {
+    pub fn describe(self) -> Text {
         let mut parts = Vec::new();
         if self.grid {
             parts.push(tr("BPM and beat grid"));
@@ -74,7 +74,7 @@ impl Parts {
         if self.sections && !self.grid {
             parts.push(tr("sections"));
         }
-        parts.join(", ")
+        Text::join(parts, ", ")
     }
 }
 

@@ -1,5 +1,6 @@
 //! The library of a USB/SD export: playlists and tracks from `export.pdb`.
 
+use crate::lang::{Text, data, fill, keep, tr};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +38,7 @@ impl UsbLibrary {
     /// Opens the export whose `PIONEER` directory is directly below `root`.
     pub fn open(root: &Path) -> Result<Self> {
         let pdb = root.join("PIONEER/rekordbox/export.pdb");
-        let library = Library::open(&pdb).with_context(|| format!("reading {}", pdb.display()))?;
+        let library = Library::open(&pdb).with_context(|| fill(tr("reading {}"), &[&pdb.display()]))?;
         let mut playlists = Vec::new();
         flatten(&library.playlists, 0, &mut playlists);
         Ok(Self {
@@ -163,12 +164,12 @@ pub fn eject(root: &Path) -> anyhow::Result<()> {
         } else {
             Command::new("umount").arg(root).output()
         }
-        .context("starting the eject command")?;
+        .context(tr("starting the eject command"))?;
         if !output.status.success() {
             let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             anyhow::bail!(
                 "{}",
-                if message.is_empty() { "the drive is in use".to_owned() } else { message }
+                if message.is_empty() { tr("the drive is in use") } else { data(message) }
             );
         }
         Ok(())
@@ -208,7 +209,10 @@ fn windows_eject(root: &Path) -> anyhow::Result<()> {
             std::ptr::null_mut(),
         );
         if handle == INVALID_HANDLE_VALUE {
-            anyhow::bail!("could not open {letter}: {}", std::io::Error::last_os_error());
+            anyhow::bail!(crate::lang::fill(
+                tr("could not open {}: {}"),
+                &[&data(&letter), &crate::lang::file_error(&std::io::Error::last_os_error())],
+            ));
         }
         let control = |code: u32, input: *const std::ffi::c_void, size: u32| {
             let mut returned = 0u32;
@@ -233,9 +237,12 @@ fn windows_eject(root: &Path) -> anyhow::Result<()> {
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
         let result = if !locked {
-            Err(anyhow::anyhow!("the drive is in use; is a file on it still open?"))
+            Err(anyhow::anyhow!(tr("the drive is in use; is a file on it still open?")))
         } else if !control(FSCTL_DISMOUNT_VOLUME, std::ptr::null(), 0) {
-            Err(anyhow::anyhow!("could not dismount {letter}: {}", std::io::Error::last_os_error()))
+            Err(anyhow::anyhow!(crate::lang::fill(
+                tr("could not dismount {}: {}"),
+                &[&data(&letter), &crate::lang::file_error(&std::io::Error::last_os_error())],
+            )))
         } else {
             let allow = PREVENT_MEDIA_REMOVAL { PreventMediaRemoval: false };
             let allow_ptr = (&raw const allow).cast();
@@ -247,10 +254,10 @@ fn windows_eject(root: &Path) -> anyhow::Result<()> {
             if control(IOCTL_STORAGE_EJECT_MEDIA, std::ptr::null(), 0) {
                 Ok(())
             } else {
-                Err(anyhow::anyhow!(
-                    "could not eject {letter}: {}",
-                    std::io::Error::last_os_error()
-                ))
+                Err(anyhow::anyhow!(crate::lang::fill(
+                    tr("could not eject {}: {}"),
+                    &[&data(&letter), &crate::lang::file_error(&std::io::Error::last_os_error())],
+                )))
             }
         };
         CloseHandle(handle);
@@ -259,7 +266,7 @@ fn windows_eject(root: &Path) -> anyhow::Result<()> {
 }
 
 /// `m:ss` for a duration in seconds.
-pub fn format_time(seconds: f64) -> String {
+pub fn format_time(seconds: f64) -> Text {
     let total = seconds.max(0.0).round() as u64;
-    format!("{}:{:02}", total / 60, total % 60)
+    keep!("{}:{:02}", total / 60, total % 60)
 }

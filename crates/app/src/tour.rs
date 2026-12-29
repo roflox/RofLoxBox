@@ -19,12 +19,13 @@
 //! click-advances = true            # clicking the target = Next (default)
 //! ```
 
+use crate::gui::{Show as _, ShowOn as _, Write as _};
 use std::collections::HashMap;
 
-use eframe::egui::{self, Color32, Id, Rect, RichText};
+use crate::gui::{self as egui, Color32, Id, Rect, RichText};
 use serde::Deserialize;
 
-use crate::lang::tr;
+use crate::lang::{Text, data, fill, from_file, keep, tr};
 use crate::prefs_view::PrefsTab;
 
 /// The tours that ship with the app.
@@ -55,6 +56,7 @@ pub enum Target {
     Stems,
     LibrarySearch,
     RekordboxWrite,
+    PrefsGeneral,
     PrefsDeck,
     PrefsMixer,
     PrefsKeyboard,
@@ -99,6 +101,7 @@ impl Target {
 
     pub fn prefs_tab(tab: PrefsTab) -> Self {
         match tab {
+            PrefsTab::General => Self::PrefsGeneral,
             PrefsTab::Deck => Self::PrefsDeck,
             PrefsTab::Mixer => Self::PrefsMixer,
             PrefsTab::Keyboard => Self::PrefsKeyboard,
@@ -212,43 +215,27 @@ impl Step {
     }
 }
 
-/// Every text of the built-in tours, as looked up in a language file.
-#[cfg(test)]
-pub fn texts() -> Vec<String> {
-    let mut texts = Vec::new();
-    for tour in BUILT_IN.iter().map(|(name, text)| parse(text).unwrap_or_else(|e| panic!("{name}: {e}"))) {
-        for step in &tour.steps {
-            texts.push(step.title.clone());
-            texts.extend(step.paragraphs().map(str::to_owned));
-            texts.extend(step.warn.iter().map(|w| w.trim().to_owned()));
-            texts.extend(step.action.iter().map(|a| a.label.clone()));
-        }
-        texts.push(tour.name);
-    }
-    texts
-}
-
 /// Parses one tour file.
-pub fn parse(text: &str) -> Result<Tour, String> {
+pub fn parse(text: &str) -> Result<Tour, Text> {
     // Windows line endings (from git or an editor there) would hide the blank
     // lines between paragraphs, and the texts from the language files.
     let text = text.replace("\r\n", "\n");
-    let tour: Tour = toml::from_str(&text).map_err(|e| e.to_string())?;
+    let tour: Tour = toml::from_str(&text).map_err(|err| data(err.to_string()))?;
     if tour.steps.is_empty() {
-        return Err("no [[step]]".into());
+        return Err(keep!("no [[step]]"));
     }
     Ok(tour)
 }
 
 /// The built-in tours plus those in `dir` (a file with a built-in's id
 /// replaces it), and the problems with files that did not load.
-pub fn load(dir: &std::path::Path) -> (Vec<Tour>, Vec<String>) {
+pub fn load(dir: &std::path::Path) -> (Vec<Tour>, Vec<Text>) {
     let mut tours = Vec::new();
     let mut errors = Vec::new();
     for (name, text) in BUILT_IN {
         match parse(text) {
             Ok(t) => tours.push(t),
-            Err(e) => errors.push(format!("Tour {name}: {e}")),
+            Err(e) => errors.push(fill(tr("Tour {}: {}"), &[&keep!("{name}"), &e])),
         }
     }
     let mut files: Vec<_> = std::fs::read_dir(dir)
@@ -261,12 +248,12 @@ pub fn load(dir: &std::path::Path) -> (Vec<Tour>, Vec<String>) {
     files.sort();
     for path in files {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| parse(&t)) {
+        match std::fs::read_to_string(&path).map_err(|e| crate::lang::file_error(&e)).and_then(|t| parse(&t)) {
             Ok(t) => {
                 tours.retain(|o| o.id != t.id);
                 tours.push(t);
             }
-            Err(e) => errors.push(format!("Tour {name}: {e}")),
+            Err(e) => errors.push(fill(tr("Tour {}: {}"), &[&data(name), &e])),
         }
     }
     (tours, errors)
@@ -334,10 +321,10 @@ pub fn show_targets(ctx: &egui::Context) {
             continue;
         }
         painter.rect_stroke(seen.rect, 2.0, egui::Stroke::new(1.0_f32, color), egui::StrokeKind::Outside);
-        painter.text(
+        painter.write(
             seen.rect.left_bottom() + egui::vec2(0.0, 2.0),
             egui::Align2::LEFT_TOP,
-            target.name(),
+            data(target.name()),
             egui::FontId::monospace(10.0),
             color,
         );
@@ -401,8 +388,8 @@ pub fn show(
     let shown: Vec<usize> = (0..tour.steps.len()).filter(|&i| applies(&tour.steps[i])).collect();
     let place = shown.iter().position(|&i| i == run.step).unwrap_or(0);
     let last = place + 1 == shown.len();
-    let counter = (shown.len() > 1).then(|| format!("{}/{}", place + 1, shown.len()));
-    let choice = spotlight(ctx, rect, step, counter.as_deref(), last, accent, warn);
+    let counter = (shown.len() > 1).then(|| keep!("{}/{}", place + 1, shown.len()));
+    let choice = spotlight(ctx, rect, step, counter, last, accent, warn);
     match choice {
         None => Outcome::Showing,
         Some(Choice::Skip) => Outcome::Finished,
@@ -428,7 +415,7 @@ fn spotlight(
     ctx: &egui::Context,
     target: Rect,
     step: &Step,
-    counter: Option<&str>,
+    counter: Option<Text>,
     last: bool,
     accent: Color32,
     warn: Color32,
@@ -460,11 +447,11 @@ fn spotlight(
     let left = (hole.center().x - width * 0.5).clamp(lowest, highest);
     let top = if below { hole.max.y + gap } else { (hole.min.y - gap - height).max(screen.min.y + 8.0) };
     let mut done = None;
-    let note = egui::Area::new(id).order(egui::Order::Tooltip).fixed_pos(egui::pos2(left, top)).show(ctx, |ui| {
-        egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.5_f32, accent)).show(ui, |ui| {
+    let note = egui::Area::new(id).order(egui::Order::Tooltip).fixed_pos(egui::pos2(left, top)).show_in(ctx, |ui| {
+        egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.5_f32, accent)).show_in(ui, |ui| {
             ui.set_width(width);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr(&step.title)).strong().color(accent));
+                ui.label(RichText::new(from_file(&step.title)).strong().color(accent));
                 if let Some(counter) = counter {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(counter).small().weak());
@@ -472,18 +459,18 @@ fn spotlight(
                 }
             });
             for paragraph in step.paragraphs() {
-                ui.label(tr(paragraph));
+                ui.label(from_file(paragraph));
             }
             for command in &step.commands {
                 crate::widgets::command(ui, command);
             }
             if let Some(line) = &step.warn {
-                ui.label(RichText::new(format!("⚠ {}", tr(line.trim()))).color(warn));
+                ui.label(RichText::new(keep!("⚠ {}", from_file(line.trim()))).color(warn));
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if let Some(action) = &step.action
-                    && ui.button(tr(&action.label)).clicked()
+                    && ui.button(from_file(&action.label)).clicked()
                 {
                     done = Some(Choice::Action);
                 }

@@ -31,7 +31,7 @@
 //! start on the same sample as the original plays here and copied cues land
 //! where they were.
 
-use crate::lang::tr;
+use crate::lang::{Text, data, fill, keep, tr};
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -202,7 +202,7 @@ pub fn default_output_dir() -> PathBuf {
 }
 
 /// The models in `dir`, by name, and what could not be read.
-pub fn load_models(dir: &Path) -> (Vec<StemModel>, Vec<String>) {
+pub fn load_models(dir: &Path) -> (Vec<StemModel>, Vec<Text>) {
     let (mut models, mut errors) = (Vec::new(), Vec::new());
     let Ok(entries) = std::fs::read_dir(dir) else { return (models, errors) };
     for entry in entries.flatten() {
@@ -224,7 +224,7 @@ pub fn load_models(dir: &Path) -> (Vec<StemModel>, Vec<String>) {
                 networks: m.networks,
                 dir: folder,
             }),
-            Err(err) => errors.push(format!("{id}: {err:#}")),
+            Err(err) => errors.push(keep!("{id}: {}", crate::lang::why(&err))),
         }
     }
     models.sort_by_key(|m| m.name.to_lowercase());
@@ -235,13 +235,13 @@ fn read_model(file: &Path) -> Result<ModelFile> {
     let text = std::fs::read_to_string(file)?;
     let model: ModelFile = toml::from_str(&text)?;
     if model.stems.is_empty() {
-        bail!("no stems listed");
+        bail!(tr("no stems listed"));
     }
     match model.engine.as_deref() {
-        Some("demucs") if model.networks.is_empty() => bail!("no networks listed"),
+        Some("demucs") if model.networks.is_empty() => bail!(keep!("no networks listed")),
         Some("demucs") => {}
-        Some(other) => bail!("unknown engine {other:?}"),
-        None if model.command.is_empty() => bail!("no command"),
+        Some(other) => bail!(fill(tr("unknown engine {}"), &[&keep!("{:?}", other)])),
+        None if model.command.is_empty() => bail!(tr("no command")),
         None => {}
     }
     Ok(model)
@@ -302,11 +302,11 @@ command = ["audio-separator", "{input}", "--model_filename", "model_bs_roformer_
 /// Writes `preset` into the models folder `dir` (a model already there stays).
 pub fn add_preset(dir: &Path, preset: &Preset) -> Result<()> {
     let folder = dir.join(preset.id);
-    std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
+    std::fs::create_dir_all(&folder).with_context(|| fill(tr("creating {}"), &[&folder.display()]))?;
     let file = folder.join(MODEL_FILE);
     if !file.exists() {
         std::fs::write(&file, preset.toml)
-            .with_context(|| format!("writing {}", file.display()))?;
+            .with_context(|| fill(tr("writing {}"), &[&file.display()]))?;
     }
     Ok(())
 }
@@ -357,14 +357,14 @@ pub fn recipes(model: &StemModel) -> Vec<Recipe> {
     for stem in stems {
         let name = capitalized(stem);
         let label = match name.as_str() {
-            "Drums" => tr("Drums only").to_owned(),
-            "Bass" => tr("Bass only").to_owned(),
-            "Other" => tr("Other only").to_owned(),
-            "Guitar" => tr("Guitar only").to_owned(),
-            "Piano" => tr("Piano only").to_owned(),
-            _ => crate::lang::fill(tr("{} only"), &[&name]),
+            "Drums" => tr("Drums only"),
+            "Bass" => tr("Bass only"),
+            "Other" => tr("Other only"),
+            "Guitar" => tr("Guitar only"),
+            "Piano" => tr("Piano only"),
+            _ => crate::lang::fill(tr("{} only"), &[&data(&name)]),
         };
-        add(label, name, vec![stem.clone()]);
+        add(label.into(), name, vec![stem.clone()]);
     }
     all
 }
@@ -435,7 +435,7 @@ pub enum Event {
     },
     Failed {
         title: String,
-        error: String,
+        error: Text,
         deck: Option<usize>,
     },
 }
@@ -519,7 +519,7 @@ fn run(job: Job, events: &Sender<Event>, running: &Mutex<Option<Child>>, cache: 
             stems
         }
         Err(err) => {
-            let _ = events.send(Event::Failed { title, error: format!("{err:#}"), deck: None });
+            let _ = events.send(Event::Failed { title, error: crate::lang::why(&err), deck: None });
             return;
         }
     };
@@ -529,13 +529,13 @@ fn run(job: Job, events: &Sender<Event>, running: &Mutex<Option<Child>>, cache: 
         let made = if files.len() == recipe.keep.len() {
             mix(&files, &path)
         } else {
-            Err(anyhow!("the model did not make all of {}", recipe.keep.join(", ")))
+            Err(anyhow!(fill(tr("the model did not make all of {}"), &[&data(recipe.keep.join(", "))])))
         };
         let _ = events.send(match made {
             Ok(()) => Event::Made { track, recipe, path, model: job.model.name.clone() },
             Err(err) => Event::Failed {
                 title: format!("{} ({})", job.title, recipe.suffix),
-                error: format!("{err:#}"),
+                error: crate::lang::why(&err),
                 deck: None,
             },
         });
@@ -566,7 +566,7 @@ fn layers(
     let bass = part(&|s| s.eq_ignore_ascii_case("bass"));
     let drums = part(&|s| s.eq_ignore_ascii_case("drums"));
     if vocals.is_none() && bass.is_none() && drums.is_none() {
-        bail!("the model has no vocal, bass or drum stem to play");
+        bail!(tr("the model has no vocal, bass or drum stem to play"));
     }
     Ok(rofloxbox_audio::StemLayers::new(vocals, bass, drums, track.sample_rate, track.frames()))
 }
@@ -717,13 +717,13 @@ impl Helper {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .with_context(|| format!("starting {}", python.display()))?;
-        let input = child.stdin.take().context("helper input")?;
-        let output = std::io::BufReader::new(child.stdout.take().context("helper output")?);
+            .with_context(|| fill(tr("starting {}"), &[&python.display()]))?;
+        let input = child.stdin.take().context(keep!("helper input"))?;
+        let output = std::io::BufReader::new(child.stdout.take().context(keep!("helper output"))?);
         let mut helper = Self { model: model.clone(), child, input, output };
         let ready = helper.answer()?;
         if !ready.get("ready").is_some_and(serde_json::Value::is_array) {
-            bail!("the Demucs helper did not start: {ready}");
+            bail!(fill(tr("the Demucs helper did not start: {}"), &[&data(ready.to_string())]));
         }
         Ok(helper)
     }
@@ -733,12 +733,12 @@ impl Helper {
         use std::io::BufRead;
         let mut line = String::new();
         if self.output.read_line(&mut line)? == 0 {
-            bail!("the Demucs helper stopped");
+            bail!(tr("the Demucs helper stopped"));
         }
         let value: serde_json::Value = serde_json::from_str(&line)
-            .with_context(|| format!("the Demucs helper said: {line}"))?;
+            .with_context(|| fill(tr("the Demucs helper said: {}"), &[&data(line)]))?;
         if let Some(error) = value.get("error").and_then(serde_json::Value::as_str) {
-            bail!("Demucs: {error}");
+            bail!(fill(tr("Demucs: {}"), &[&data(error.to_owned())]));
         }
         Ok(value)
     }
@@ -954,7 +954,7 @@ impl Live {
         );
         let work = self.dir.with_extension("work").join(format!("piece-{first}"));
         let _ = std::fs::remove_dir_all(&work);
-        std::fs::create_dir_all(&work).with_context(|| format!("creating {}", work.display()))?;
+        std::fs::create_dir_all(&work).with_context(|| fill(tr("creating {}"), &[&work.display()]))?;
         let piece = rofloxbox_audio::TrackAudio::new(rate, (from * 2..to * 2).map(|i| self.track.sample(i)).collect());
         let wav = work.join("input.wav");
         rofloxbox_audio::write_wav_file(&wav, rate, &piece.to_f32())?;
@@ -1022,7 +1022,7 @@ impl Live {
     /// Keeps the finished separation, as a whole-track one would be.
     fn save(&self) -> Result<()> {
         std::fs::create_dir_all(&self.dir)
-            .with_context(|| format!("creating {}", self.dir.display()))?;
+            .with_context(|| fill(tr("creating {}"), &[&self.dir.display()]))?;
         for (name, samples) in &self.stems {
             rofloxbox_audio::write_float_wav_file(
                 &self.dir.join(format!("{name}.wav")),
@@ -1149,7 +1149,7 @@ fn live_loop(
             for &(deck, _) in &live.decks {
                 let _ = events.send(Event::Failed {
                     title: live.job.title.clone(),
-                    error: format!("{err:#}"),
+                    error: crate::lang::why(&err),
                     deck: Some(deck),
                 });
             }
@@ -1160,7 +1160,7 @@ fn live_loop(
             if let Err(err) = live.save() {
                 let _ = events.send(Event::Failed {
                     title: live.job.title.clone(),
-                    error: format!("keeping the stems: {err:#}"),
+                    error: fill(tr("keeping the stems: {}"), &[&crate::lang::why(&err)]),
                     deck: None,
                 });
             }
@@ -1191,7 +1191,7 @@ pub fn session_stems(
         return rofloxbox_audio::StemLayers::load(&source.dir);
     }
     let stems = find_stems(&source.dir, &source.stems, &BTreeMap::new())
-        .map_err(|_| anyhow!("they are no longer in the stem cache"))?;
+        .map_err(|_| anyhow!(tr("they are no longer in the stem cache")))?;
     layers(&stems, track)
 }
 
@@ -1219,7 +1219,7 @@ fn start_live(job: LiveJob, events: &Sender<Event>, cache: &Path, active: &mut V
     let fail = |err: anyhow::Error| {
         let _ = events.send(Event::Failed {
             title: job.title.clone(),
-            error: format!("{err:#}"),
+            error: crate::lang::why(&err),
             deck: Some(job.deck),
         });
     };
@@ -1288,20 +1288,20 @@ fn separate(
     let work = dir.with_extension("work");
     let _ = std::fs::remove_dir_all(&work);
     let output = work.join("out");
-    std::fs::create_dir_all(&output).with_context(|| format!("creating {}", output.display()))?;
+    std::fs::create_dir_all(&output).with_context(|| fill(tr("creating {}"), &[&output.display()]))?;
     let audio = rofloxbox_audio::decode_file(input)?;
     let wav = work.join("input.wav");
     rofloxbox_audio::write_wav_file(&wav, audio.sample_rate, &audio.to_f32())?;
     drop(audio);
 
     let found = run_model(model, &wav, &output, &work, running, progress)?;
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::create_dir_all(&dir).with_context(|| fill(tr("creating {}"), &[&dir.display()]))?;
     let mut stems = BTreeMap::new();
     for (stem, file) in found {
         let ext = file.extension().map_or("wav".into(), |e| e.to_string_lossy().into_owned());
         let to = dir.join(format!("{stem}.{ext}"));
         if std::fs::rename(&file, &to).is_err() {
-            std::fs::copy(&file, &to).with_context(|| format!("copying {}", file.display()))?;
+            std::fs::copy(&file, &to).with_context(|| fill(tr("copying {}"), &[&file.display()]))?;
         }
         stems.insert(stem, to);
     }
@@ -1346,7 +1346,7 @@ fn run_built_in(
     progress: &dyn Fn(Option<u32>),
 ) -> Result<BTreeMap<String, PathBuf>> {
     let engine = native::engine(&model.dir, &model.networks, &model.stems)
-        .with_context(|| format!("{} could not start", model.name))?;
+        .with_context(|| fill(tr("{} could not start"), &[&data(&model.name)]))?;
     let audio = rofloxbox_audio::decode_file(wav)?;
     let rate = engine.sample_rate();
     let samples = if audio.sample_rate == rate {
@@ -1361,14 +1361,16 @@ fn run_built_in(
     let started = std::time::Instant::now();
     let stems = engine.separate(&left, &right, &|done| progress(Some((done * 100.0) as u32)), &native::stopped)?;
     // For comparing machines: how long a track took, and where.
-    crate::deck::note(format!(
-        "Stems: {} separated {:.0} s of audio in {:.1} s on {}",
-        model.name,
-        left.len() as f64 / f64::from(rate),
-        started.elapsed().as_secs_f64(),
-        engine.device_name()
+    crate::deck::note(fill(
+        tr("Stems: {} separated {} s of audio in {} s on {}"),
+        &[
+            &data(&model.name),
+            &keep!("{:.0}", left.len() as f64 / f64::from(rate)),
+            &keep!("{:.1}", started.elapsed().as_secs_f64()),
+            &engine.device_name(),
+        ],
     ));
-    std::fs::create_dir_all(output).with_context(|| format!("creating {}", output.display()))?;
+    std::fs::create_dir_all(output).with_context(|| fill(tr("creating {}"), &[&output.display()]))?;
     for (name, [l, r]) in engine.sources().iter().zip(stems) {
         let interleaved: Vec<f32> = l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]).collect();
         rofloxbox_audio::write_float_wav_file(&output.join(format!("{name}.wav")), rate, &interleaved)?;
@@ -1411,7 +1413,7 @@ fn run_model_on(
     gpu: bool,
 ) -> Result<BTreeMap<String, PathBuf>> {
     let _ = std::fs::remove_dir_all(output);
-    std::fs::create_dir_all(output).with_context(|| format!("creating {}", output.display()))?;
+    std::fs::create_dir_all(output).with_context(|| fill(tr("creating {}"), &[&output.display()]))?;
     let fill = |arg: &String| {
         arg.replace("{input}", &wav.to_string_lossy())
             .replace("{output}", &output.to_string_lossy())
@@ -1428,16 +1430,14 @@ fn run_model_on(
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| {
-            let install = if model.install.is_empty() {
-                String::new()
+            let file = model.dir.join(MODEL_FILE);
+            if model.install.is_empty() {
+                let text = tr("{} is not installed or not found. Install it, or put its full path in {}");
+                crate::lang::fill(text, &[&data(&args[0]), &file.display()])
             } else {
-                format!(" Install it with: {}", model.install)
-            };
-            format!(
-                "{} is not installed or not found.{install} Or put its full path in {}",
-                args[0],
-                model.dir.join(MODEL_FILE).display()
-            )
+                let text = tr("{} is not installed or not found. Install it with: {} Or put its full path in {}");
+                crate::lang::fill(text, &[&data(&args[0]), &data(&model.install), &file.display()])
+            }
         })?;
     let log = Arc::new(Mutex::new(String::new()));
     let latest = Arc::new(Mutex::new(None::<u32>));
@@ -1452,11 +1452,11 @@ fn run_model_on(
         std::thread::spawn(move || read_output(stream, &log, &latest))
     })
     .collect();
-    *running.lock().map_err(|_| anyhow!("stems lock"))? = Some(child);
+    *running.lock().map_err(|_| anyhow!(keep!("stems lock")))? = Some(child);
     let status = loop {
         if let Some(status) = running
             .lock()
-            .map_err(|_| anyhow!("stems lock"))?
+            .map_err(|_| anyhow!(keep!("stems lock")))?
             .as_mut()
             .map(Child::try_wait)
             .transpose()?
@@ -1465,13 +1465,13 @@ fn run_model_on(
             break status;
         }
         std::thread::sleep(Duration::from_millis(100));
-        progress(*latest.lock().map_err(|_| anyhow!("stems lock"))?);
+        progress(*latest.lock().map_err(|_| anyhow!(keep!("stems lock")))?);
     };
-    *running.lock().map_err(|_| anyhow!("stems lock"))? = None;
+    *running.lock().map_err(|_| anyhow!(keep!("stems lock")))? = None;
     for reader in readers {
         let _ = reader.join();
     }
-    let log = log.lock().map_err(|_| anyhow!("stems lock"))?.clone();
+    let log = log.lock().map_err(|_| anyhow!(keep!("stems lock")))?.clone();
     let _ = std::fs::write(work.join("log.txt"), &log);
     if !status.success() {
         bail!("{}", failure(&model.name, &status.to_string(), &log, &work.join("log.txt")));
@@ -1481,7 +1481,7 @@ fn run_model_on(
 
 /// Why a model failed: the cause first (the tool's last real line, such as
 /// Python's exception), then the end of its output and where the log is.
-fn failure(model: &str, status: &str, log: &str, log_file: &Path) -> String {
+fn failure(model: &str, status: &str, log: &str, log_file: &Path) -> Text {
     let lines: Vec<&str> =
         log.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
     // Python underlines the failing code with ^ and ~ after the line.
@@ -1489,11 +1489,11 @@ fn failure(model: &str, status: &str, log: &str, log_file: &Path) -> String {
         .iter()
         .rev()
         .find(|l| !l.trim().chars().all(|c| matches!(c, '^' | '~' | ' ')))
-        .map_or("no output", |l| l.trim());
+        .map_or(tr("no output"), |l| data(l.trim().to_owned()));
     let tail = lines[lines.len().saturating_sub(12)..].join("\n");
-    format!(
-        "{model} failed: {cause}\n\nExit {status}. The end of its output:\n{tail}\n\nThe whole log: {}",
-        log_file.display()
+    fill(
+        tr("{} failed: {}\n\nExit {}. The end of its output:\n{}\n\nThe whole log: {}"),
+        &[&data(model.to_owned()), &cause, &data(status.to_owned()), &data(tail), &log_file.display()],
     )
 }
 
@@ -1600,11 +1600,7 @@ fn find_stems(
             .filter_map(|f| f.strip_prefix(dir).ok())
             .map(|f| f.display().to_string())
             .collect();
-        bail!(
-            "no file for {} among the results ({})",
-            missing.join(", "),
-            if names.is_empty() { "none".to_owned() } else { names.join(", ") }
-        );
+        bail!(fill(tr("no file for {} among the results ({})"), &[&data(missing.join(", ")), &if names.is_empty() { tr("none") } else { data(names.join(", ")) }]));
     }
     Ok(found)
 }
@@ -1630,7 +1626,7 @@ fn mix(files: &[&Path], out: &Path) -> Result<()> {
     for file in files {
         let audio = rofloxbox_audio::decode_file(file)?;
         if rate.is_some_and(|r| r != audio.sample_rate) {
-            bail!("the stems have different sample rates");
+            bail!(tr("the stems have different sample rates"));
         }
         rate = Some(audio.sample_rate);
         let samples = audio.to_f32();
@@ -1641,13 +1637,13 @@ fn mix(files: &[&Path], out: &Path) -> Result<()> {
             *s += v;
         }
     }
-    let rate = rate.ok_or_else(|| anyhow!("no stems to mix"))?;
+    let rate = rate.ok_or_else(|| anyhow!(tr("no stems to mix")))?;
     if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::create_dir_all(dir).with_context(|| fill(tr("creating {}"), &[&dir.display()]))?;
     }
     let partial = out.with_extension("wav.part");
     rofloxbox_audio::write_wav_file(&partial, rate, &sum)?;
-    std::fs::rename(&partial, out).with_context(|| format!("writing {}", out.display()))?;
+    std::fs::rename(&partial, out).with_context(|| fill(tr("writing {}"), &[&out.display()]))?;
     Ok(())
 }
 

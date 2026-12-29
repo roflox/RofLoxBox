@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use crate::gui::{self as egui, ColorImage, TextureHandle, TextureOptions};
 
 /// Where a track's picture is.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

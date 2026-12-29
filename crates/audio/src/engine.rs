@@ -4,6 +4,7 @@
 //! through a lock-free queue, reads deck state from atomics, and receives
 //! replaced track buffers back for dropping outside the audio thread.
 
+use rofloxbox_lang::{data, fill, keep, tr};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -485,8 +486,8 @@ impl Engine {
             Some(name) => host
                 .output_devices()?
                 .find(|d| d.description().is_ok_and(|desc| desc.name() == name))
-                .ok_or_else(|| anyhow!("audio device {name} not found")),
-            None => host.default_output_device().ok_or_else(|| anyhow!("no audio output device")),
+                .ok_or_else(|| anyhow!(fill(tr("audio device {} not found"), &[&data(name.to_owned())]))),
+            None => host.default_output_device().ok_or_else(|| anyhow!(tr("no audio output device"))),
         }
     }
 
@@ -516,7 +517,7 @@ impl Engine {
         let name =
             device.description().map(|d| d.name().to_owned()).unwrap_or_else(|_| "unknown".into());
         let default =
-            device.default_output_config().context("reading the device's output format")?;
+            device.default_output_config().context(tr("reading the device's output format"))?;
         let rate = options.sample_rate.unwrap_or(default.sample_rate());
         let usable = |f: SampleFormat| {
             matches!(f, SampleFormat::F32 | SampleFormat::I16 | SampleFormat::I32)
@@ -555,7 +556,7 @@ impl Engine {
             SampleFormat::F32 => build::<f32>(&device, config, mixer)?,
             SampleFormat::I16 => build::<i16>(&device, config, mixer)?,
             SampleFormat::I32 => build::<i32>(&device, config, mixer)?,
-            other => return Err(anyhow!("unsupported sample format {other}")),
+            other => return Err(anyhow!(fill(tr("unsupported sample format {}"), &[&data(other.to_string())]))),
         };
         stream.play()?;
         Ok(Self { jog: Some(JogSender(jog_tx)), commands, trash, shared, info, mirror: None, _stream: stream })
@@ -573,7 +574,7 @@ impl Engine {
         };
         let (mirror, tap) = crate::mirror::Mirror::start(Some(device), self.info.sample_rate)?;
         if self.commands.push(Command::Mirror(MirrorHandoff(Some(tap)))).is_err() {
-            return Err(anyhow!("the audio engine is busy; try again"));
+            return Err(anyhow!(tr("the audio engine is busy; try again")));
         }
         self.mirror = Some(mirror);
         Ok(())
@@ -650,7 +651,7 @@ impl Engine {
     pub fn start_recording(&mut self, path: &std::path::Path) -> Result<crate::record::Recording> {
         let (recording, tap) = crate::record::Recording::start(path, self.info.sample_rate)?;
         if self.commands.push(Command::Record(Handoff(Some(tap)))).is_err() {
-            return Err(anyhow!("the audio engine is busy; try again"));
+            return Err(anyhow!(tr("the audio engine is busy; try again")));
         }
         Ok(recording)
     }
@@ -667,7 +668,7 @@ impl Engine {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        Err(anyhow!("could not stop the recording"))
+        Err(anyhow!(tr("could not stop the recording")))
     }
 
     /// The sender for jog movement from the MIDI thread (once per engine).
@@ -1929,11 +1930,11 @@ impl Offline {
 
     /// Takes effect with the next buffer, as with the audio device.
     pub(crate) fn command(&mut self, command: Command) -> Result<()> {
-        self.commands.push(command).map_err(|_| anyhow!("too many commands at one moment"))
+        self.commands.push(command).map_err(|_| anyhow!(keep!("too many commands at one moment")))
     }
 
     pub(crate) fn jog(&mut self, deck: u8, steps: i16) -> Result<()> {
-        self.jog.push((deck, steps)).map_err(|_| anyhow!("too much jog movement at one moment"))
+        self.jog.push((deck, steps)).map_err(|_| anyhow!(keep!("too much jog movement at one moment")))
     }
 
     /// Makes no sound from now on, only moves the decks: where they are,

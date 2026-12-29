@@ -3,7 +3,7 @@
 //! learning one from tracks that have their cues.
 
 use crate::deck::HOT_CUES;
-use crate::lang::{msg, tr};
+use crate::lang::{Text, tr};
 use crate::sections::{Section, SectionKind};
 use std::collections::HashMap;
 
@@ -53,11 +53,11 @@ pub enum Edge {
 impl Edge {
     pub const ALL: [Self; 2] = [Self::Start, Self::End];
 
-    pub fn label(self) -> &'static str {
-        tr(match self {
-            Self::Start => msg("start"),
-            Self::End => msg("end"),
-        })
+    pub fn label(self) -> Text {
+        match self {
+            Self::Start => tr("start"),
+            Self::End => tr("end"),
+        }
     }
 }
 
@@ -80,15 +80,15 @@ impl Pick {
     pub const ALL: [Self; 6] =
         [Self::First, Self::Second, Self::Third, Self::SecondLast, Self::Last, Self::Every];
 
-    pub fn label(self) -> &'static str {
-        tr(match self {
-            Self::First => msg("first"),
-            Self::Second => msg("second"),
-            Self::Third => msg("third"),
-            Self::SecondLast => msg("second last"),
-            Self::Last => msg("last"),
-            Self::Every => msg("every"),
-        })
+    pub fn label(self) -> Text {
+        match self {
+            Self::First => tr("first"),
+            Self::Second => tr("second"),
+            Self::Third => tr("third"),
+            Self::SecondLast => tr("second last"),
+            Self::Last => tr("last"),
+            Self::Every => tr("every"),
+        }
     }
 
     /// The one meant (the first for `Every`).
@@ -135,18 +135,18 @@ impl Part {
         Self::Track,
     ];
 
-    pub fn label(self) -> &'static str {
-        tr(match self {
-            Self::Track => msg("Whole track"),
-            Self::Intro => msg("Intro"),
-            Self::BuildUp => msg("Build-up"),
-            Self::Drop => msg("Drop / chorus"),
-            Self::Break => msg("Break"),
-            Self::Outro => msg("Outro"),
-            Self::Verse => msg("Verse"),
-            Self::Bridge => msg("Bridge"),
-            Self::Any => msg("Any section"),
-        })
+    pub fn label(self) -> Text {
+        match self {
+            Self::Track => tr("Whole track"),
+            Self::Intro => tr("Intro"),
+            Self::BuildUp => tr("Build-up"),
+            Self::Drop => tr("Drop / chorus"),
+            Self::Break => tr("Break"),
+            Self::Outro => tr("Outro"),
+            Self::Verse => tr("Verse"),
+            Self::Bridge => tr("Bridge"),
+            Self::Any => tr("Any section"),
+        }
     }
 
     fn is(self, kind: SectionKind) -> bool {

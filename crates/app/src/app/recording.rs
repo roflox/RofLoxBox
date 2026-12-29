@@ -1,6 +1,7 @@
 //! Recording the master output: the REC button and where files go.
 
-use crate::lang::{fill, tr};
+use crate::gui::{ShowOn as _};
+use crate::lang::{Text, data, fill, keep, tr};
 use crate::tour::Tag as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use std::sync::mpsc::Receiver;
 
 use anyhow::Result;
 
-use eframe::egui::{self, RichText, Ui};
+use crate::gui::{self as egui, RichText, Ui};
 
 use super::{DECKS, RofLoxBoxApp, WARN};
 
@@ -42,14 +43,14 @@ fn free_name(dir: &Path, name: &str) -> String {
 /// returns the WAV's new path. Sessions find their kept stems in the
 /// renamed folder.
 fn rename_recording(wav: &Path, name: &str) -> Result<PathBuf> {
-    let folder = wav.parent().ok_or_else(|| anyhow::anyhow!("no folder"))?;
+    let folder = wav.parent().ok_or_else(|| anyhow::anyhow!(keep!("no folder")))?;
     let old = wav.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     if old == name {
         return Ok(wav.to_path_buf());
     }
     // A folder of its own (named like it): that is renamed too.
     let own_folder = folder.file_name().is_some_and(|f| f.to_string_lossy() == old);
-    let parent = folder.parent().ok_or_else(|| anyhow::anyhow!("no folder"))?;
+    let parent = folder.parent().ok_or_else(|| anyhow::anyhow!(keep!("no folder")))?;
     let name = if own_folder {
         free_name(parent, name)
     } else {
@@ -80,7 +81,7 @@ impl RofLoxBoxApp {
     pub(super) fn toggle_recording(&mut self) {
         let dir = self.recordings_dir();
         let Some(engine) = self.engine.as_mut() else {
-            self.status = Some(tr("No audio output to record").into());
+            self.status = Some(tr("No audio output to record"));
             return;
         };
         match self.recording.take() {
@@ -91,7 +92,7 @@ impl RofLoxBoxApp {
                     let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                     self.naming = Some((path, name));
                 }
-                Err(err) => self.status = Some(fill(tr("Recording failed: {}"), &[&format!("{:#}", err)])),
+                Err(err) => self.status = Some(fill(tr("Recording failed: {}"), &[&crate::lang::why(&err)])),
             },
             None => {
                 // A folder each: the WAV, its session and the stems used;
@@ -110,7 +111,7 @@ impl RofLoxBoxApp {
                         // The session starts with how sync stands.
                         (self.sync_sent, self.offsets_sent) = (None, [None; DECKS]);
                     }
-                    Err(err) => self.status = Some(fill(tr("Could not start recording: {}"), &[&format!("{:#}", err)])),
+                    Err(err) => self.status = Some(fill(tr("Could not start recording: {}"), &[&crate::lang::why(&err)])),
                 }
             }
         }
@@ -126,7 +127,7 @@ impl RofLoxBoxApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
+            .show_in(ctx, |ui| {
                 let field = ui.add(egui::TextEdit::singleline(name).desired_width(260.0));
                 if !field.has_focus() && !field.lost_focus() {
                     field.request_focus();
@@ -146,8 +147,8 @@ impl RofLoxBoxApp {
             let (path, name) = self.naming.take().expect("open");
             if let Some(name) = clean_name(&name) {
                 self.status = Some(match rename_recording(&path, &name) {
-                    Ok(path) => format!("Recording saved: {}", path.display()),
-                    Err(err) => format!("Kept its first name: {err:#}"),
+                    Ok(path) => fill(tr("Recording saved: {}"), &[&path.display()]),
+                    Err(err) => fill(tr("Kept its first name: {}"), &[&crate::lang::why(&err)]),
                 });
             }
         }
@@ -162,9 +163,9 @@ impl RofLoxBoxApp {
             .as_mut()
             .is_some_and(|e| e.send(rofloxbox_audio::Command::Marker));
         self.status = Some(if sent {
-            format!("Marker at {}:{:02}", secs / 60, secs % 60)
+            fill(tr("Marker at {}:{}"), &[&(secs / 60), &keep!("{:02}", secs % 60)])
         } else {
-            "Marker not set: the audio is busy".to_owned()
+            tr("Marker not set: the audio is busy")
         });
     }
 
@@ -188,7 +189,7 @@ impl RofLoxBoxApp {
         let red = egui::Color32::from_rgb(230, 50, 50);
         // Room on the left for the red dot.
         let mut response =
-            crate::widgets::lit_button(ui, &format!("    {label}"), recording.is_some(), red);
+            crate::widgets::lit_button(ui, data(format!("    {label}")), recording.is_some(), red);
         // The red dot: steady when ready, blinking while recording.
         let lit = match recording {
             Some(r) => r.duration().as_millis() % 1000 < 600,
@@ -209,15 +210,15 @@ impl RofLoxBoxApp {
                 .on_hover_text(tr("Disk too slow; try another drive"));
         }
         response = response.on_hover_text(match recording {
-            Some(r) => format!("Recording to {}", r.path().display()),
-            None => format!("Record to {}", self.recordings_dir().display()),
+            Some(r) => fill(tr("Recording to {}"), &[&r.path().display()]),
+            None => fill(tr("Record to {}"), &[&self.recordings_dir().display()]),
         });
         let response = response.tour(crate::tour::Target::Record);
         if response.clicked() {
             self.toggle_recording();
         }
         let marker = ui
-            .add_enabled(self.recording.is_some(), egui::Button::new("🚩"))
+            .add_enabled(self.recording.is_some(), egui::Button::new(keep!("🚩")))
             .on_hover_text(tr("Add marker (⇧↩)"))
             .on_disabled_hover_text(tr("Add marker (while recording)"))
             .tour(crate::tour::Target::Marker);
@@ -255,12 +256,12 @@ impl RofLoxBoxApp {
         });
         ui.horizontal(|ui| {
             ui.label(tr("Folder"));
-            ui.label(RichText::new(self.recordings_dir().display().to_string()).monospace());
+            ui.label(RichText::new(data(self.recordings_dir().display().to_string())).monospace());
         });
         ui.horizontal(|ui| {
             if ui.button(tr("Change…")).clicked()
                 && let Some(dir) =
-                    rfd::FileDialog::new().set_title("Folder for recordings").pick_folder()
+                    rfd::FileDialog::new().set_title(tr("Folder for recordings")).pick_folder()
             {
                 self.config.recordings_dir = Some(dir);
                 self.config.save();
@@ -283,9 +284,9 @@ impl RofLoxBoxApp {
                 );
             if button.clicked()
                 && let Some(path) = rfd::FileDialog::new()
-                    .set_title("Session to replay")
+                    .set_title(tr("Session to replay"))
                     .set_directory(self.recordings_dir())
-                    .add_filter("Session", &["session"])
+                    .add_filter(tr("Session"), &["session"])
                     .pick_file()
             {
                 self.replay = Some(Replay::start(path));
@@ -304,7 +305,7 @@ impl RofLoxBoxApp {
             Ok(result) => {
                 self.status = Some(match result {
                     Ok(message) => message,
-                    Err(err) => format!("Replay failed: {err:#}"),
+                    Err(err) => fill(tr("Replay failed: {}"), &[&crate::lang::why(&err)]),
                 });
                 self.replay = None;
             }
@@ -319,7 +320,7 @@ pub(super) struct Replay {
     /// Frames done, and how many there are.
     done_frames: Arc<AtomicU64>,
     frames: Arc<AtomicU64>,
-    done: Receiver<Result<String>>,
+    done: Receiver<Result<Text>>,
 }
 
 impl Replay {
@@ -334,12 +335,12 @@ impl Replay {
         Self { name, done_frames, frames, done }
     }
 
-    fn progress(&self) -> String {
+    fn progress(&self) -> Text {
         let (done, frames) =
             (self.done_frames.load(Ordering::Relaxed), self.frames.load(Ordering::Relaxed));
         match (done * 100).checked_div(frames) {
-            Some(percent) => format!("Replaying {}… {percent}%", self.name),
-            None => format!("Replaying {}…", self.name),
+            Some(percent) => fill(tr("Replaying {}… {}%"), &[&data(&self.name), &percent]),
+            None => fill(tr("Replaying {}…"), &[&data(&self.name)]),
         }
     }
 }
@@ -364,7 +365,7 @@ impl rofloxbox_audio::Sources for Sources {
 
 /// Plays `session` into "<name> replay.wav" beside it, and says how it
 /// compares with the recording.
-fn replay(session: &Path, progress: &AtomicU64, total: &AtomicU64) -> Result<String> {
+fn replay(session: &Path, progress: &AtomicU64, total: &AtomicU64) -> Result<Text> {
     let loaded = rofloxbox_audio::Session::read(session, Sources)?;
     total.store(loaded.frames().unwrap_or(0), Ordering::Relaxed);
     let (lost, warnings) = (loaded.lost_events(), loaded.warnings().to_vec());
@@ -376,24 +377,21 @@ fn replay(session: &Path, progress: &AtomicU64, total: &AtomicU64) -> Result<Str
     })?;
     let name = out.file_name().unwrap_or_default().to_string_lossy();
     let mut message = match rendered.comparison {
-        None => format!("Replayed into {name}"),
+        None => fill(tr("Replayed into {}"), &[&data(name)]),
         Some(c) if c.identical(rendered.frames) => {
-            format!("Replayed into {name}: identical to the recording, sample for sample")
+            fill(tr("Replayed into {}: identical to the recording, sample for sample"), &[&data(name)])
         }
         Some(c) => {
             let share = c.differing as f64 / (2 * rendered.frames.max(1)) as f64 * 100.0;
             let db = 20.0 * f64::from(c.largest.max(1e-9)).log10();
-            format!(
-                "Replayed into {name}: {share:.2}% of samples differ from the recording, by up \
-                 to {db:.0} dB"
-            )
+            fill(tr("Replayed into {}: {}% of samples differ from the recording, by up to {} dB"), &[&data(name), &keep!("{:.2}", share), &keep!("{:.0}", db)])
         }
     };
     if lost > 0 {
-        message.push_str(&format!("; {lost} events were lost while recording"));
+        message += fill(tr("; {} events were lost while recording"), &[&lost]);
     }
     for warning in warnings {
-        message.push_str(&format!("; {warning}"));
+        message += keep!("; {warning}");
     }
     Ok(message)
 }

@@ -2,6 +2,8 @@
 //! actions, and learning mappings by moving controls.
 
 mod action;
+pub mod built_in;
+mod hercules;
 mod learn;
 mod mapping;
 mod lights;
@@ -12,7 +14,7 @@ pub mod rekordbox;
 
 pub use action::{
     Action, ActionKind, DECKS, DeckAction, DeckFeedback, Feedback, GlobalAction, GlobalFeedback,
-    PadMode, STEM_PARTS,
+    PadMode, STEM_PARTS, stem_part,
 };
 pub use learn::Learner;
 pub use mapping::{

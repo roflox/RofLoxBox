@@ -8,6 +8,7 @@ pub const APP_NAME: &str = "RofLoxBox";
 /// 0.<number of commits>.0 (see build.rs).
 pub const VERSION: &str = env!("ROFLOXBOX_VERSION");
 
+mod gui;
 mod analyze;
 mod app;
 mod artwork;
@@ -17,6 +18,7 @@ mod convert;
 mod controller;
 mod cue_template;
 mod deck;
+mod example_track;
 mod effects;
 mod lang;
 mod layout;
@@ -39,7 +41,7 @@ mod waveform_look;
 mod widgets;
 
 /// The app icon for the window, taskbar and Dock (packaging/icon.svg).
-fn window_icon() -> eframe::egui::IconData {
+fn window_icon() -> crate::gui::IconData {
     let png = include_bytes!("../../../packaging/icons/RofLoxBox-256.png");
     eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }
@@ -71,7 +73,7 @@ fn draw_options() -> eframe::NativeOptions {
         engine = DrawEngine::Automatic;
     }
     if engine != DrawEngine::Automatic {
-        let _ = std::fs::write(engine_trial(), engine.name());
+        let _ = std::fs::write(engine_trial(), &*engine.name());
     }
     let _ = DRAW_ENGINE.set(engine);
     let backends = match engine.resolved() {
@@ -104,7 +106,7 @@ pub fn draw_engine_started() {
 }
 
 fn main() -> eframe::Result {
-    let mut viewport = eframe::egui::ViewportBuilder::default()
+    let mut viewport = crate::gui::ViewportBuilder::default()
         .with_inner_size([1440.0, 920.0])
         .with_title(format!("{APP_NAME} {VERSION}"))
         .with_icon(window_icon());

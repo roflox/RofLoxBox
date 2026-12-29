@@ -2,7 +2,8 @@
 //! time, and a lane of automation for each knob and fader, to change and
 //! play into a new WAV.
 
-use crate::lang::{fill, tr};
+use crate::gui::{Show as _, ShowOn as _, Write as _};
+use crate::lang::{Msg, Text, data, fill, keep, msg, tr};
 use crate::tour::Tag as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use rofloxbox_audio::{
     BeatFxKind, BeatFxParams, ColorFxKind, Curve, DeleteOptions, FxTarget, Point, Session, Setting, SyncSpan,
     TrackMove, TrackSpan, fx_spans, lane_value, move_fx, remove_fx, restyle_fx,
 };
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
+use crate::gui::{self as egui, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use super::{DECK_COLORS, RofLoxBoxApp, WARN};
 
@@ -142,14 +143,14 @@ fn find_projects(dir: &Path) -> Vec<Project> {
 }
 
 /// "5 min ago", "3 h ago", "yesterday", "12 days ago".
-fn ago(when: std::time::SystemTime) -> String {
+fn ago(when: std::time::SystemTime) -> Text {
     let secs = when.elapsed().map_or(0, |d| d.as_secs());
     match secs {
-        0..60 => "just now".into(),
-        60..3_600 => format!("{} min ago", secs / 60),
-        3_600..86_400 => format!("{} h ago", secs / 3_600),
-        86_400..172_800 => "yesterday".into(),
-        _ => format!("{} days ago", secs / 86_400),
+        0..60 => tr("just now"),
+        60..3_600 => fill(tr("{} min ago"), &[&(secs / 60)]),
+        3_600..86_400 => fill(tr("{} h ago"), &[&(secs / 3_600)]),
+        86_400..172_800 => tr("yesterday"),
+        _ => fill(tr("{} days ago"), &[&(secs / 86_400)]),
     }
 }
 
@@ -189,7 +190,7 @@ struct MixEditor {
     render: Option<Render>,
     /// Copying the session with its songs somewhere: how it went, and
     /// where.
-    export: Option<Receiver<(anyhow::Result<String>, PathBuf)>>,
+    export: Option<Receiver<(anyhow::Result<Text>, PathBuf)>>,
     /// The shape of new points, and of selected ones when chosen.
     shape: Curve,
     /// When each deck was synced to which (from the recording).
@@ -267,7 +268,7 @@ struct MixEditor {
     /// the Beat FX (and where the drag started).
     tool: Tool,
     /// The keys of the tools, as Preferences name them.
-    pub(super) tool_keys: [String; 2],
+    pub(super) tool_keys: [Text; 2],
     clip_selection: Option<(usize, u64, u64)>,
     /// More picked with Cmd/Ctrl-click: plays, pieces or whole clips.
     picked: Vec<Picked>,
@@ -348,12 +349,12 @@ struct MixEditor {
     /// A play's edge being dragged.
     play_edge: Option<PlayEdgeDrag>,
     /// A message for the status line.
-    note: Option<String>,
+    note: Option<Text>,
     /// What was done, with its numbers, for a debug report; the edit as
     /// it was opened; the note last put in the trace.
     trace: std::collections::VecDeque<String>,
     opened: Vec<u8>,
-    traced_note: Option<String>,
+    traced_note: Option<Text>,
     began: std::time::Instant,
     /// Each deck's stem levels (as the session has them), where it had
     /// stems, the stem clip chosen (deck, a moment in it), one being
@@ -574,7 +575,7 @@ const HISTORY: usize = 100;
 /// A change in the history: its name, and the state to go back (or
 /// forward) to.
 struct Change {
-    label: String,
+    label: Text,
     edit: Edit,
 }
 
@@ -800,22 +801,22 @@ impl Unit {
         }
     }
 
-    fn name(self) -> &'static str {
+    fn name(self) -> Text {
         match self {
-            Self::Bpm(_) => "BPM",
-            Self::TempoPercent | Self::Percent => "%",
-            Self::TrimDb | Self::EqDb => "dB",
+            Self::Bpm(_) => keep!("BPM"),
+            Self::TempoPercent | Self::Percent => keep!("%"),
+            Self::TrimDb | Self::EqDb => keep!("dB"),
         }
     }
 
     /// The stored value as typed.
-    fn show(self, value: f64) -> String {
+    fn show(self, value: f64) -> Text {
         match self {
-            Self::Bpm(bpm) => format!("{:.2}", bpm * value),
-            Self::TempoPercent => format!("{:+.2}", (value - 1.0) * 100.0),
-            Self::Percent => format!("{:.1}", value * 100.0),
-            Self::TrimDb => format!("{:+.1}", 20.0 * value.max(1e-6).log10()),
-            Self::EqDb => format!("{value:+.1}"),
+            Self::Bpm(bpm) => keep!("{:.2}", bpm * value),
+            Self::TempoPercent => keep!("{:+.2}", (value - 1.0) * 100.0),
+            Self::Percent => keep!("{:.1}", value * 100.0),
+            Self::TrimDb => keep!("{:+.1}", 20.0 * value.max(1e-6).log10()),
+            Self::EqDb => keep!("{value:+.1}"),
         }
     }
 
@@ -910,12 +911,34 @@ enum FxGrip {
     Whole,
 }
 
+/// What a lane is called.
+fn lane_name(setting: Setting) -> Text {
+    // As the audio engine names them, for the languages' list.
+    const _: &[Msg] = &[
+        msg("Volume"),
+        msg("Trim"),
+        msg("EQ high"),
+        msg("EQ mid"),
+        msg("EQ low"),
+        msg("Filter intensity"),
+        msg("Space intensity"),
+        msg("Dub Echo intensity"),
+        msg("Crush intensity"),
+        msg("Noise intensity"),
+        msg("Pitch intensity"),
+        msg("Tempo"),
+        msg("Master"),
+        msg("Beat FX depth"),
+    ];
+    setting.label().tr()
+}
+
 /// "MST", "1"…"4" or "SP", as on the mixer.
-fn target_label(target: FxTarget) -> String {
+fn target_label(target: FxTarget) -> Text {
     match target {
-        FxTarget::Master => "MST".into(),
-        FxTarget::Sampler => "SP".into(),
-        FxTarget::Channel(d) => (d + 1).to_string(),
+        FxTarget::Master => keep!("MST"),
+        FxTarget::Sampler => keep!("SP"),
+        FxTarget::Channel(d) => data((d + 1).to_string()),
     }
 }
 
@@ -947,7 +970,7 @@ struct Render {
     done_frames: Arc<AtomicU64>,
     /// Frames it plays through, for the progress.
     total: u64,
-    done: Receiver<Result<String>>,
+    done: Receiver<Result<Text>>,
 }
 
 impl EditView {
@@ -1205,7 +1228,7 @@ impl MixEditor {
         std::thread::spawn(move || {
             let result = session
                 .lock()
-                .map_err(|_| anyhow::anyhow!("the session is broken"))
+                .map_err(|_| anyhow::anyhow!(tr("the session is broken")))
                 .and_then(|mut s| s.resync());
             let _ = tx.send(result);
         });
@@ -1222,7 +1245,7 @@ impl MixEditor {
 
     /// A change to the Master deck lane's points, as one change; the decks
     /// then follow it.
-    fn change_master_points(&mut self, label: String, change: impl FnOnce(&mut Session)) {
+    fn change_master_points(&mut self, label: Text, change: impl FnOnce(&mut Session)) {
         let shared = self.session.clone();
         let Ok(mut session) = shared.lock() else { return };
         let Some(before) = pack(&session) else { return };
@@ -1233,7 +1256,7 @@ impl MixEditor {
         }
         self.refresh(&session);
         drop(session);
-        self.trace(label.clone());
+        self.trace(label.clone().into());
         self.record(label, Edit::Events(before));
         self.sync_again();
     }
@@ -1245,18 +1268,18 @@ impl MixEditor {
         let Ok(mut session) = shared.lock() else { return };
         let Some(before) = pack(&session) else { return };
         if let Err(err) = session.set_master(from, to, master) {
-            self.note = Some(format!("Master not changed: {err:#}"));
+            self.note = Some(fill(tr("Master not changed: {}"), &[&crate::lang::why(&err)]));
             return;
         }
         self.refresh(&session);
         drop(session);
-        let who = master.map_or("off".to_owned(), |d| format!("Deck {}", d + 1));
+        let who = master.map_or(tr("off"), |d| fill(tr("Deck {}"), &[&(d + 1)]));
         let rate = self.rate;
         let secs = |at: u64| {
             let s = at as f64 / rate;
             format!("{}:{:04.1}", (s / 60.0) as u64, s % 60.0)
         };
-        let label = format!("Master: {who} from {} to {}", secs(from), secs(to));
+        let label = fill(tr("Master: {} from {} to {}"), &[&who, &data(secs(from)), &data(secs(to))]);
         self.trace(format!("set_master {from}..{to} {master:?}"));
         self.record(label, Edit::Events(before));
         self.sync_again();
@@ -1264,7 +1287,7 @@ impl MixEditor {
 
     /// Hands a lane's new points to the session, keeping the old for undo;
     /// `what` names the change.
-    fn commit(&mut self, setting: Setting, before: Vec<Point>, what: &str) {
+    fn commit(&mut self, setting: Setting, before: Vec<Point>, what: Text) {
         self.picked_points.retain(|p| p.0 != setting);
         let Ok(mut session) = self.session.lock() else { return };
         session.set_lane(setting, &self.lanes[&setting]);
@@ -1274,10 +1297,10 @@ impl MixEditor {
         self.lanes.insert(setting, lane);
         if changed {
             let name = match setting.deck() {
-                Some(d) => format!("Deck {} {}", d + 1, setting.label()),
-                None => setting.label().to_owned(),
+                Some(d) => fill(tr("Deck {} {}"), &[&(d + 1), &lane_name(setting)]),
+                None => lane_name(setting).clone(),
             };
-            self.record(format!("{name}: {what}"), Edit::Lane(setting, before));
+            self.record(keep!("{name}: {what}"), Edit::Lane(setting, before));
         }
         if let Setting::Tempo(deck) = setting {
             self.replayed.retain(|p| p.0 != deck);
@@ -1286,7 +1309,7 @@ impl MixEditor {
     }
 
     /// [`MixEditor::commit`] for several lanes at once, as one change.
-    fn commit_lanes(&mut self, before: Vec<(Setting, Vec<Point>)>, what: &str) {
+    fn commit_lanes(&mut self, before: Vec<(Setting, Vec<Point>)>, what: Text) {
         let Ok(mut session) = self.session.lock() else { return };
         let mut changed = Vec::new();
         for (setting, old) in before {
@@ -1308,7 +1331,7 @@ impl MixEditor {
             }
         }
         let tempo: Vec<Setting> = changed.iter().map(|c| c.0).collect();
-        self.record(format!("{what} ({count} lanes)"), Edit::Lanes(changed));
+        self.record(fill(tr("{} ({} lanes)"), &[&what, &count]), Edit::Lanes(changed));
         for setting in tempo {
             self.follow_tempo(setting);
         }
@@ -1334,7 +1357,7 @@ impl MixEditor {
                 remove_point(lane, index);
             }
         }
-        self.commit_lanes(before, "delete points");
+        self.commit_lanes(before, tr("delete points"));
     }
 
     /// Gives the picked points a shape.
@@ -1346,13 +1369,13 @@ impl MixEditor {
             }
         }
         let picked = self.picked_points.clone();
-        self.commit_lanes(before, "shape");
+        self.commit_lanes(before, tr("shape"));
         self.picked_points = picked;
     }
 
     /// Keeps a change to undo (the last [`HISTORY`]); a new one ends what
     /// could be redone.
-    fn record(&mut self, label: String, edit: Edit) {
+    fn record(&mut self, label: Text, edit: Edit) {
         self.trace(format!("done: {label}"));
         let edit_kind = Self::mix_only(&edit);
         self.undo.push(Change { label, edit });
@@ -1478,7 +1501,7 @@ impl MixEditor {
     fn history(&mut self, ui: &mut Ui) {
         let (mut undo, mut redo) = (0, 0);
         ui.set_min_width(260.0);
-        egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(400.0).show_in(ui, |ui| {
             for (i, change) in self.redo.iter().enumerate() {
                 let text = RichText::new(&change.label).weak();
                 if ui.selectable_label(false, text).on_hover_text(tr("Redo up to here")).clicked() {
@@ -1619,7 +1642,7 @@ impl MixEditor {
     fn play_from(&mut self, from: u64) {
         self.player = None;
         let Ok(session) = self.session.try_lock() else {
-            self.note = Some("Busy; play again in a moment".into());
+            self.note = Some(tr("Busy; play again in a moment"));
             return;
         };
         let started = session.duplicate().and_then(|copy| {
@@ -1632,7 +1655,7 @@ impl MixEditor {
         drop(session);
         match started {
             Ok(player) => self.player = Some(player),
-            Err(err) => self.note = Some(format!("Could not play: {err:#}")),
+            Err(err) => self.note = Some(fill(tr("Could not play: {}"), &[&crate::lang::why(&err)])),
         }
     }
 
@@ -1656,7 +1679,7 @@ impl MixEditor {
         let Some(player) = &self.player else { return };
         if player.finished() {
             if let Some(err) = player.error() {
-                self.note = Some(format!("Playing stopped: {err}"));
+                self.note = Some(fill(tr("Playing stopped: {}"), &[&err]));
             }
             self.player = None;
             return;
@@ -1692,7 +1715,7 @@ impl MixEditor {
         let Some(at) = self.marker_near(area, pos.x) else { return };
         let number = self.markers.iter().position(|&m| m == at).map_or(0, |i| i + 1);
         let secs = at as f64 / self.rate;
-        response.clone().on_hover_text(fill(tr("Marker {} · {}:{}\nRight-click: remove"), &[&number, &((secs / 60.0) as u64), &format!("{:05.2}", secs % 60.0)]));
+        response.clone().on_hover_text(fill(tr("Marker {} · {}:{}\nRight-click: remove"), &[&number, &((secs / 60.0) as u64), &keep!("{:05.2}", secs % 60.0)]));
         if response.clicked() {
             self.range = None;
             self.cursor = at;
@@ -1728,7 +1751,7 @@ impl MixEditor {
         }
         self.refresh(&session);
         drop(session);
-        self.record("Marker removed".into(), Edit::Events(before));
+        self.record(tr("Marker removed"), Edit::Events(before));
     }
 
     /// The cursor (where playing starts) and the playhead, down `area`.
@@ -1783,7 +1806,7 @@ impl MixEditor {
             lane.extend(before.iter().filter(|p| p.at > to).copied());
         }
         self.lanes.insert(setting, lane);
-        let what = if from == 0 && to >= self.length { "reset lane" } else { "reset to original" };
+        let what = if from == 0 && to >= self.length { tr("reset lane") } else { tr("reset to original") };
         self.commit(setting, before, what);
     }
 
@@ -1803,10 +1826,10 @@ impl MixEditor {
     /// decks' intensity lanes). A click shows that type's lane.
     fn color_overview(&mut self, ui: &Ui, row: Rect, response: &egui::Response, decks: &[usize]) {
         let visuals = ui.visuals().clone();
-        ui.painter().text(
+        ui.painter().write(
             pos2(row.left() + 4.0, row.top() + 4.0),
             egui::Align2::LEFT_TOP,
-            "Color FX",
+            tr("Color FX"),
             egui::FontId::proportional(13.0),
             visuals.strong_text_color(),
         );
@@ -1814,10 +1837,10 @@ impl MixEditor {
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 2.0, visuals.extreme_bg_color);
         if decks.is_empty() {
-            painter.text(
+            painter.write(
                 area.left_center() + vec2(6.0, 0.0),
                 egui::Align2::LEFT_CENTER,
-                "No Color FX in this set",
+                tr("No Color FX in this set"),
                 egui::FontId::proportional(11.0),
                 visuals.weak_text_color(),
             );
@@ -1859,8 +1882,8 @@ impl MixEditor {
                 top..=top + 12.0,
             );
             painter.rect_filled(block, 2.0, color.gamma_multiply(0.45));
-            let text = ui.painter().layout_no_wrap(
-                kind.title().to_owned(),
+            let text = ui.painter().one_line(
+                kind.title().clone(),
                 egui::FontId::proportional(10.0),
                 Color32::WHITE,
             );
@@ -1876,11 +1899,7 @@ impl MixEditor {
         if let Some(pos) = response.hover_pos()
             && let Some(&(_, deck, kind)) = hits.iter().find(|h| h.0.contains(pos))
         {
-            response.clone().on_hover_text_at_pointer(format!(
-                "Deck {} {} — click to show its lane",
-                deck + 1,
-                kind.title()
-            ));
+            response.clone().on_hover_text_at_pointer(fill(tr("Deck {} {} — click to show its lane"), &[&(deck + 1), &kind.title()]));
         }
         if response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
@@ -1900,7 +1919,7 @@ impl MixEditor {
     fn add_button(&mut self, ui: &mut Ui, menu: impl FnOnce(&mut Self, &mut Ui)) {
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            ui.menu_button(RichText::new("+").strong(), |ui| menu(self, ui))
+            ui.menu_button(RichText::new(keep!("+")).strong(), |ui| menu(self, ui))
                 .response
                 .on_hover_text(tr("Add or remove lanes"))
                 .tour(crate::tour::Target::EditLanes);
@@ -1917,8 +1936,8 @@ impl MixEditor {
             let moves = self.lanes[&setting].len() > 1;
             let mut on = self.shown.contains(&setting);
             let label =
-                if moves { format!("{} •", setting.label()) } else { setting.label().into() };
-            if ui.checkbox(&mut on, label).changed() {
+                if moves { format!("{} •", lane_name(setting)) } else { lane_name(setting).into() };
+            if ui.checkbox(&mut on, keep!("{label}")).changed() {
                 if on {
                     self.shown.push(setting);
                     self.shown.sort_by_key(lane_order);
@@ -1954,7 +1973,7 @@ impl MixEditor {
     /// start to the value at its end in `curve`; after it the lane goes on
     /// as it did.
     fn bridge(&mut self, curve: Curve) {
-        let what = if curve == Curve::Step { "flatten" } else { "ramp" };
+        let what = if curve == Curve::Step { tr("flatten") } else { tr("ramp") };
         let Some((setting, from, to)) = self.selection else { return };
         let before = self.lanes[&setting].clone();
         let start = Point { at: from, value: lane_value(&before, from), curve };
@@ -1979,7 +1998,7 @@ impl MixEditor {
         for point in &mut lane[first..last] {
             point.curve = curve;
         }
-        self.commit(setting, before, "shape");
+        self.commit(setting, before, tr("shape"));
     }
 
     /// Zooms around `x` by `factor` (above 1 zooms in).
@@ -1998,7 +2017,7 @@ impl MixEditor {
 
     fn toolbar(&mut self, ui: &mut Ui) {
         let playing = self.player.is_some();
-        let label = if playing { "⏹ Stop" } else { "▶ Play" };
+        let label = if playing { tr("⏹ Stop") } else { tr("▶ Play") };
         if ui
             .add(egui::Button::new(label).selected(playing))
             .on_hover_text(tr("Play from the cursor (Space)"))
@@ -2008,17 +2027,17 @@ impl MixEditor {
             self.toggle_play();
         }
         let at = self.playhead().unwrap_or(self.cursor) as f64 / self.rate;
-        ui.label(RichText::new(format!("{}:{:05.2}", (at / 60.0) as u64, at % 60.0)).monospace());
+        ui.label(RichText::new(keep!("{}:{:05.2}", (at / 60.0) as u64, at % 60.0)).monospace());
         if self.player.as_ref().is_some_and(|p| !p.ready()) {
             ui.spinner().on_hover_text(tr("Getting to the cursor…"));
         }
         if !self.markers.is_empty() {
             let mut chosen = None;
-            ui.menu_button(format!("🚩 {}", self.markers.len()), |ui| {
+            ui.menu_button(keep!("🚩 {}", self.markers.len()), |ui| {
                 for (i, &at) in self.markers.iter().enumerate() {
                     let secs = at as f64 / self.rate;
                     let text = format!("{}  {}:{:05.2}", i + 1, (secs / 60.0) as u64, secs % 60.0);
-                    if ui.button(text).clicked() {
+                    if ui.button(data(text)).clicked() {
                         chosen = Some(at);
                         ui.close();
                     }
@@ -2034,11 +2053,11 @@ impl MixEditor {
         ui.separator();
         let mut tools: Option<egui::Response> = None;
         for (tool, label, hint) in [
-            (Tool::Normal, "Normal", "Move and edit"),
+            (Tool::Normal, tr("Normal"), tr("Move and edit")),
             (
                 Tool::Select,
-                "Select",
-                "Drag to select; Delete removes",
+                tr("Select"),
+                tr("Drag to select; Delete removes"),
             ),
         ] {
             let keys = &self.tool_keys;
@@ -2046,7 +2065,7 @@ impl MixEditor {
                 Tool::Normal => &keys[0],
                 Tool::Select => &keys[1],
             };
-            let hint = if key.is_empty() { hint.to_owned() } else { format!("{hint} ({key})") };
+            let hint = if key.is_empty() { hint.clone() } else { keep!("{hint} ({key})") };
             let button = tool_button(ui, tool, label, self.tool == tool).on_hover_text(hint);
             if button.clicked() {
                 self.tool = tool;
@@ -2060,9 +2079,9 @@ impl MixEditor {
             tools.tour(crate::tour::Target::EditTools);
         }
         ui.separator();
-        ui.label(RichText::new(&self.name).strong());
+        ui.label(RichText::new(data(&self.name)).strong());
         let secs = self.secs() as u64;
-        ui.label(RichText::new(format!("{}:{:02}", secs / 60, secs % 60)).weak());
+        ui.label(RichText::new(keep!("{}:{:02}", secs / 60, secs % 60)).weak());
         if ui
             .button(super::collection_view::reveal_label())
             .on_hover_text(tr("Show the folder"))
@@ -2098,7 +2117,7 @@ impl MixEditor {
         }
         ui.separator();
         let idle = !self.busy();
-        let undo = self.undo.last().map(|c| format!("Undo {} (⌘Z)", c.label));
+        let undo = self.undo.last().map(|c| fill(tr("Undo {} (⌘Z)"), &[&c.label]));
         if ui
             .add_enabled(idle && undo.is_some(), egui::Button::new(tr("Undo")))
             .on_hover_text(undo.unwrap_or_default())
@@ -2107,7 +2126,7 @@ impl MixEditor {
         {
             self.undo();
         }
-        let redo = self.redo.last().map(|c| format!("Redo {} (⇧⌘Z)", c.label));
+        let redo = self.redo.last().map(|c| fill(tr("Redo {} (⇧⌘Z)"), &[&c.label]));
         if ui
             .add_enabled(idle && redo.is_some(), egui::Button::new(tr("Redo")))
             .on_hover_text(redo.unwrap_or_default())
@@ -2133,11 +2152,11 @@ impl MixEditor {
         }
         ui.separator();
         for (curve, label, hint) in [
-            (Curve::Step, "Step", "Hold, then jump"),
-            (Curve::Line, "Line", "Straight line"),
-            (Curve::Smooth, "Smooth", "Ease in and out"),
+            (Curve::Step, tr("Step"), tr("Hold, then jump")),
+            (Curve::Line, tr("Line"), tr("Straight line")),
+            (Curve::Smooth, tr("Smooth"), tr("Ease in and out")),
         ] {
-            let hint = format!("{hint} (new and selected points)");
+            let hint = fill(tr("{} (new and selected points)"), &[&hint]);
             if ui.selectable_label(self.shape == curve, label).on_hover_text(hint).clicked() {
                 self.shape = curve;
                 if idle && !self.picked_points.is_empty() {
@@ -2149,9 +2168,9 @@ impl MixEditor {
         }
         ui.separator();
         let clashes = if self.show_clashes && !self.played.is_empty() {
-            format!("Bass clashes ({})", self.clashes.len())
+            fill(tr("Bass clashes ({})"), &[&self.clashes.len()])
         } else {
-            "Bass clashes".to_owned()
+            tr("Bass clashes")
         };
         ui.toggle_value(&mut self.show_clashes, clashes).on_hover_text(
             tr("Where two decks' bass overlaps"),
@@ -2176,7 +2195,7 @@ impl MixEditor {
         ui.toggle_value(&mut self.snap, tr("Snap"))
             .on_hover_text(tr("Snap to the grid (⌘: free, ⇧: fine)"))
             .tour(crate::tour::Target::EditSnap);
-        ui.toggle_value(&mut self.quantize, "Q").on_hover_text(
+        ui.toggle_value(&mut self.quantize, keep!("Q")).on_hover_text(
             tr("Quantize: selections, the cursor and automation points land on beats (⌘: free)"),
         );
         ui.toggle_value(&mut self.follow_playhead, tr("Follow playhead")).on_hover_text(
@@ -2297,10 +2316,10 @@ impl MixEditor {
                     let secs = at as f64 / self.rate;
                     format!("{}:{:05.2}", (secs / 60.0) as u64, secs % 60.0)
                 };
-                painter.text(
+                painter.write(
                     band.left_bottom() + vec2(3.0, -2.0),
                     egui::Align2::LEFT_BOTTOM,
-                    format!("{} – {}", time(from), time(to)),
+                    keep!("{} – {}", time(from), time(to)),
                     egui::FontId::monospace(10.0),
                     Color32::WHITE,
                 );
@@ -2340,7 +2359,7 @@ impl MixEditor {
             }
         }
         self.snap_line = self.snap_line.filter(|_| self.dragging_clip());
-        let rows = egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+        let rows = egui::ScrollArea::vertical().auto_shrink([false; 2]).show_in(ui, |ui| {
             self.master_rows(ui, width);
             ui.add_space(10.0);
             // Each deck: its tracks, then its lanes; the mixer's last.
@@ -2368,7 +2387,7 @@ impl MixEditor {
                         self.stems_button(ui, row, deck);
                     }
                     None => {
-                        self.group_name(ui, row, "Mixer", ui.visuals().strong_text_color(), folded)
+                        self.group_name(ui, row, tr("Mixer"), ui.visuals().strong_text_color(), folded)
                     }
                 }
                 if folded {
@@ -2400,7 +2419,7 @@ impl MixEditor {
             ui.add_space(10.0);
             let (row, response) = ui.allocate_exact_size(vec2(width, DECK_ROW), Sense::click());
             let folded = self.fold(ui, row, &response, EFFECTS);
-            self.group_name(ui, row, "Effects", ui.visuals().strong_text_color(), folded);
+            self.group_name(ui, row, tr("Effects"), ui.visuals().strong_text_color(), folded);
             if !folded {
                 self.add_button(ui, |editor, ui| {
                     ui.checkbox(&mut editor.show_color_fx, tr("Color FX (where they were on)"));
@@ -2453,12 +2472,12 @@ impl MixEditor {
     }
 
     /// A group's name, with ⏵ when folded and ⏷ when open.
-    fn group_name(&self, ui: &Ui, row: Rect, name: &str, color: Color32, folded: bool) {
+    fn group_name(&self, ui: &Ui, row: Rect, name: Text, color: Color32, folded: bool) {
         let arrow = if folded { "⏵" } else { "⏷" };
-        ui.painter().text(
+        ui.painter().write(
             pos2(row.left() + 4.0, row.center().y),
             egui::Align2::LEFT_CENTER,
-            format!("{arrow} {name}"),
+            keep!("{arrow} {name}"),
             egui::FontId::proportional(13.0),
             color,
         );
@@ -2481,15 +2500,7 @@ impl MixEditor {
                     format!("{}:{:04.1}", (secs / 60.0) as u64, secs % 60.0)
                 };
                 let (a, b) = clash.decks;
-                response.clone().on_hover_text_at_pointer(format!(
-                    "Deck {} and deck {} low end together, {}–{} ({} / {}): cut one's low EQ",
-                    a + 1,
-                    b + 1,
-                    time(clash.from),
-                    time(clash.to),
-                    db(clash.levels.0),
-                    db(clash.levels.1),
-                ));
+                response.clone().on_hover_text_at_pointer(fill(tr("Deck {} and deck {} low end together, {}–{} ({} / {}): cut one's low EQ"), &[&(a + 1), &(b + 1), &data(time(clash.from)), &data(time(clash.to)), &data(db(clash.levels.0)), &data(db(clash.levels.1))]));
             }
         }
     }
@@ -2515,10 +2526,10 @@ impl MixEditor {
             } else {
                 format!("{}:{:02}", (t / 60.0) as u64, (t % 60.0) as u64)
             };
-            painter.text(
+            painter.write(
                 pos2(x + 3.0, area.top() + 2.0),
                 egui::Align2::LEFT_TOP,
-                label,
+                keep!("{label}"),
                 egui::FontId::proportional(11.0),
                 visuals.weak_text_color(),
             );
@@ -2535,10 +2546,10 @@ impl MixEditor {
                 MARKER,
                 Stroke::NONE,
             ));
-            painter.text(
+            painter.write(
                 pos2(x + 2.0, top + 6.0),
                 egui::Align2::LEFT_CENTER,
-                (i + 1).to_string(),
+                data((i + 1).to_string()),
                 egui::FontId::proportional(9.0),
                 Color32::BLACK,
             );
@@ -2560,10 +2571,10 @@ impl MixEditor {
     fn motion_row(&self, ui: &Ui, row: Rect, deck: usize) {
         let visuals = ui.visuals();
         let color = DECK_COLORS[deck % DECK_COLORS.len()];
-        ui.painter().text(
+        ui.painter().write(
             pos2(row.left() + 4.0, row.top() + 4.0),
             egui::Align2::LEFT_TOP,
-            "Motion",
+            tr("Motion"),
             egui::FontId::proportional(13.0),
             color,
         );
@@ -2574,13 +2585,13 @@ impl MixEditor {
             let share = ((speed + MOTION_MAX) / (2.0 * MOTION_MAX)).clamp(0.0, 1.0) as f32;
             area.bottom() - 2.0 - share * (area.height() - 4.0)
         };
-        for (speed, label) in [(0.0, "0"), (1.0, "1×")] {
+        for (speed, label) in [(0.0, keep!("0")), (1.0, keep!("1×"))] {
             let y = y_of(speed);
             painter.line_segment(
                 [pos2(area.left(), y), pos2(area.right(), y)],
                 Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.35)),
             );
-            painter.text(
+            painter.write(
                 pos2(area.left() + 3.0, y),
                 egui::Align2::LEFT_CENTER,
                 label,
@@ -2635,7 +2646,7 @@ impl MixEditor {
     fn deck_row(&mut self, ui: &Ui, row: Rect, response: &egui::Response, deck: usize) {
         let color = DECK_COLORS[deck % DECK_COLORS.len()];
         let folded = self.collapsed.contains(&Some(deck));
-        self.group_name(ui, row, &format!("Deck {}", deck + 1), color, folded);
+        self.group_name(ui, row, fill(tr("Deck {}"), &[&(deck + 1)]), color, folded);
         let area = Rect::from_min_max(pos2(row.left() + LABELS, row.top() + 2.0), row.max);
         let painter = ui.painter_at(area);
         for span in self.tracks.iter().filter(|t| t.deck == deck) {
@@ -2675,13 +2686,13 @@ impl MixEditor {
             // A clip never played is silent: nothing drawn, not even an
             // outline.
             let mut name = span.path.file_stem().map_or_else(
-                || "(not from a file)".to_owned(),
-                |n| n.to_string_lossy().into_owned(),
+                || tr("(not from a file)"),
+                |n| data(n.to_string_lossy().into_owned()),
             );
             if span.scratch {
-                name = format!("Scratch  ·  {name}");
+                name = fill(tr("Scratch  ·  {}"), &[&name]);
             } else if let Some(bpm) = self.bpms.get(&span.path) {
-                name.push_str(&format!("  ·  {} BPM", crate::deck::format_bpm(*bpm)));
+                name += keep!("  ·  {} BPM", crate::deck::format_bpm(*bpm));
             }
             let mut boxes = Vec::with_capacity(shown.len());
             for (i, &(from, to)) in shown.iter().enumerate() {
@@ -2724,7 +2735,7 @@ impl MixEditor {
                 // Its name on a strip of its own colour.
                 let strip = Rect::from_x_y_ranges(piece.x_range(), piece.top()..=piece.top() + 15.0);
                 painter.rect_filled(strip, 3.0, clip_color.gamma_multiply(0.55));
-                let text = ui.painter().layout_no_wrap(
+                let text = ui.painter().one_line(
                     name.clone(),
                     egui::FontId::proportional(12.0),
                     Color32::WHITE,
@@ -2804,7 +2815,7 @@ impl MixEditor {
                 mark,
                 Stroke::NONE,
             ));
-            painter.text(
+            painter.write(
                 pos2(x + 6.0, area.bottom() - 1.0),
                 egui::Align2::LEFT_BOTTOM,
                 self.describe_move(m.deck, m.at, m.later),
@@ -3014,10 +3025,10 @@ impl MixEditor {
                 if let Some(drag) = self.sel_drag.as_mut() {
                     drag.frames = frames;
                 }
-                painter.text(
+                painter.write(
                     pos2(pos.x + 12.0, area.top() + 2.0),
                     egui::Align2::LEFT_TOP,
-                    format!("{:+.2} s", frames as f64 / self.rate),
+                    keep!("{:+.2} s", frames as f64 / self.rate),
                     egui::FontId::monospace(12.0),
                     Color32::WHITE,
                 );
@@ -3150,7 +3161,7 @@ impl MixEditor {
                         }
                         _ => {
                             self.note = Some(
-                                "It was already playing when loaded: its start stays".into(),
+                                tr("It was already playing when loaded: its start stays"),
                             );
                         }
                     }
@@ -3238,7 +3249,7 @@ impl MixEditor {
                     }
                 });
                 if let Some(frames) = readout {
-                    painter.text(
+                    painter.write(
                         pos2(pos.x + 12.0, area.top() + 2.0),
                         egui::Align2::LEFT_TOP,
                         self.describe_shift(frames),
@@ -3270,7 +3281,7 @@ impl MixEditor {
             if stopped
                 && let Some(drag) = self.edge_drag.take()
             {
-                self.set_pieces(&drag.span, drag.pieces, "shrink");
+                self.set_pieces(&drag.span, drag.pieces, tr("shrink"));
             }
             return;
         }
@@ -3289,7 +3300,7 @@ impl MixEditor {
                 }
                 self.preview =
                     Some(Preview { deck, at: from, to, frames, whole: true, until_job: u64::MAX });
-                painter.text(
+                painter.write(
                     pos2(pos.x + 10.0, area.top() + 2.0),
                     egui::Align2::LEFT_TOP,
                     self.describe_shift(frames),
@@ -3344,7 +3355,7 @@ impl MixEditor {
                     [pos2(x, area.top()), pos2(x, area.bottom())],
                     Stroke::new(1.0_f32, Color32::WHITE),
                 );
-                painter.text(
+                painter.write(
                     pos2(pos.x + 10.0, area.top() + 2.0),
                     egui::Align2::LEFT_TOP,
                     self.describe_move(deck, at, later),
@@ -3569,10 +3580,10 @@ impl MixEditor {
             let bar = Rect::from_x_y_ranges(a..=b.max(a + 3.0), block.bottom() - 5.0..=block.bottom() - 1.0);
             painter.rect_filled(bar, 1.0, color);
             if hovered.is_some_and(|at| self.nudge_near(area, deck, at).is_some_and(|m| m.from == n.from)) {
-                painter.text(
+                painter.write(
                     pos2(a, block.bottom() - 7.0),
                     egui::Align2::LEFT_BOTTOM,
-                    format!("nudge {:+.1} ms · right-click: remove", n.shift * 1000.0),
+                    fill(tr("nudge {} ms · right-click: remove"), &[&keep!("{:+.1}", n.shift * 1000.0)]),
                     egui::FontId::proportional(11.0),
                     color,
                 );
@@ -3598,14 +3609,17 @@ impl MixEditor {
         let Some(before) = pack(&session) else { return };
         let count = session.remove_nudges(deck, from, to, keep_step);
         if count == 0 {
-            self.note = Some("No nudges there".into());
+            self.note = Some(tr("No nudges there"));
             return;
         }
         self.refresh(&session);
         drop(session);
-        let what = if count == 1 { "nudge".to_owned() } else { format!("{count} nudges") };
-        let how = if keep_step { "" } else { " (not kept in step)" };
-        self.record(format!("Deck {}: {what} removed{how}", deck + 1), Edit::Events(before));
+        let text = if keep_step {
+            tr("Nudges removed: {1} (deck {2})")
+        } else {
+            tr("Nudges removed: {1} (deck {2}), not kept in step")
+        };
+        self.record(fill(text, &[&count, &(deck + 1)]), Edit::Events(before));
     }
 
     /// The track's hot cues (lettered, in their colours) and memory cues
@@ -3642,10 +3656,10 @@ impl MixEditor {
                     Some(n) => {
                         let flag = Rect::from_min_size(pos2(x, top), vec2(11.0, 11.0));
                         painter.rect_filled(flag, 1.5, cue.color);
-                        painter.text(
+                        painter.write(
                             flag.center(),
                             egui::Align2::CENTER_CENTER,
-                            char::from(b'A' + n.min(7)),
+                            data(char::from(b'A' + n.min(7))),
                             egui::FontId::monospace(9.0),
                             Color32::BLACK,
                         );
@@ -4066,16 +4080,16 @@ impl MixEditor {
     }
 
     /// "+1.25 s · +2 bars" for a clip moved `frames`.
-    fn describe_shift(&self, frames: i64) -> String {
+    fn describe_shift(&self, frames: i64) -> Text {
         let secs = format!("{:+.2} s", frames as f64 / self.rate);
         if self.grid_beat == 0 {
-            return secs;
+            return data(secs);
         }
         let beats = frames as f64 / self.grid_beat as f64;
         if (beats / 4.0 - (beats / 4.0).round()).abs() < 0.01 {
-            format!("{secs} · {:+} bars", (beats / 4.0).round() as i64)
+            fill(tr("{} · {} bars"), &[&data(secs), &keep!("{:+}", (beats / 4.0).round() as i64)])
         } else {
-            format!("{secs} · {beats:+.2} beats")
+            fill(tr("{} · {} beats"), &[&data(secs), &keep!("{:+.2}", beats)])
         }
     }
 
@@ -4107,10 +4121,10 @@ impl MixEditor {
                     [pos2(x, strip.top()), pos2(x, strip.bottom())],
                     Stroke::new(1.5_f32, color),
                 );
-                painter.text(
+                painter.write(
                     pos2(x + 3.0, strip.top() + 1.0),
                     egui::Align2::LEFT_TOP,
-                    g.number.to_string(),
+                    data(g.number.to_string()),
                     egui::FontId::monospace(10.0),
                     ui.visuals().strong_text_color(),
                 );
@@ -4144,7 +4158,7 @@ impl MixEditor {
     fn master_rows(&mut self, ui: &mut Ui, width: f32) {
         let (row, response) = ui.allocate_exact_size(vec2(width, DECK_ROW), Sense::click());
         let folded = self.fold(ui, row, &response, MASTER);
-        self.group_name(ui, row, "Master", ui.visuals().strong_text_color(), folded);
+        self.group_name(ui, row, tr("Master"), ui.visuals().strong_text_color(), folded);
         if folded {
             return;
         }
@@ -4157,9 +4171,9 @@ impl MixEditor {
     }
 
     /// A Master lane's name and the value under the pointer; its area.
-    fn master_lane(&self, ui: &Ui, row: Rect, name: &str, value: Option<String>) -> Rect {
+    fn master_lane(&self, ui: &Ui, row: Rect, name: Text, value: Option<Text>) -> Rect {
         let visuals = ui.visuals();
-        ui.painter().text(
+        ui.painter().write(
             pos2(row.left() + 4.0, row.top() + 4.0),
             egui::Align2::LEFT_TOP,
             name,
@@ -4167,7 +4181,7 @@ impl MixEditor {
             visuals.strong_text_color(),
         );
         if let Some(value) = value {
-            ui.painter().text(
+            ui.painter().write(
                 pos2(row.left() + 4.0, row.top() + 22.0),
                 egui::Align2::LEFT_TOP,
                 value,
@@ -4195,8 +4209,8 @@ impl MixEditor {
         let value = self
             .hover
             .or(self.playhead())
-            .map(|at| master_at(at).map_or("off".to_owned(), |d| format!("Deck {}", d + 1)));
-        let area = self.master_lane(ui, row, "Master deck", value);
+            .map(|at| master_at(at).map_or(tr("off"), |d| fill(tr("Deck {}"), &[&(d + 1)])));
+        let area = self.master_lane(ui, row, tr("Master deck"), value);
         let weak = ui.visuals().weak_text_color();
         // Off at the foot, then the decks: two, or four if a third or
         // fourth played or led.
@@ -4251,7 +4265,7 @@ impl MixEditor {
                 && let Some((from, to)) = self.master_point_drag.take()
                 && from != to
             {
-                let label = format!("Master point moved {:+.2} s", (to as f64 - from as f64) / self.rate);
+                let label = fill(tr("Master point moved {} s"), &[&keep!("{:+.2}", (to as f64 - from as f64) / self.rate)]);
                 self.change_master_points(label, |s| {
                     s.move_master_point(from, to);
                 });
@@ -4262,7 +4276,7 @@ impl MixEditor {
                 && point_near(pos.x).is_none()
             {
                 let at = self.beat_at(ui, area, pos.x, None);
-                self.change_master_points("Master point added".to_owned(), |s| {
+                self.change_master_points(tr("Master point added"), |s| {
                     s.add_master_point(at);
                 });
             }
@@ -4298,7 +4312,7 @@ impl MixEditor {
                     let s = at as f64 / self.rate;
                     format!("{}:{:04.1}", (s / 60.0) as u64, s % 60.0)
                 };
-                ui.label(RichText::new(fill(tr("Master from {} to {}"), &[&secs(from), &secs(to)])).weak());
+                ui.label(RichText::new(fill(tr("Master from {} to {}"), &[&data(secs(from)), &data(secs(to))])).weak());
                 for d in 0..decks {
                     if ui.button(fill(tr("Deck {}"), &[&(d + 1)])).clicked() {
                         chosen = Some((from, to, Some(d)));
@@ -4321,12 +4335,12 @@ impl MixEditor {
                 self.set_master(from, to, master);
             }
             if let Some(at) = remove {
-                self.change_master_points("Master point removed".to_owned(), |s| s.remove_master_point(at));
+                self.change_master_points(tr("Master point removed"), |s| s.remove_master_point(at));
             }
         }
         let painter = ui.painter_at(area);
-        for (level, name) in std::iter::once((None, "off".to_owned())).chain((0..decks).map(|d| (Some(d), (d + 1).to_string()))) {
-            painter.text(
+        for (level, name) in std::iter::once((None, tr("off"))).chain((0..decks).map(|d| (Some(d), data(d + 1)))) {
+            painter.write(
                 pos2(area.left() + 2.0, y(level)),
                 egui::Align2::LEFT_CENTER,
                 name,
@@ -4348,10 +4362,10 @@ impl MixEditor {
             if let Some(d) = master
                 && self.x_of(area, a) >= area.left()
             {
-                painter.text(
+                painter.write(
                     p + vec2(3.0, -2.0),
                     egui::Align2::LEFT_BOTTOM,
-                    format!("Deck {}", d + 1),
+                    fill(tr("Deck {}"), &[&(d + 1)]),
                     egui::FontId::proportional(10.0),
                     color,
                 );
@@ -4377,10 +4391,10 @@ impl MixEditor {
             let band = Rect::from_x_y_ranges(x0..=x1, area.y_range());
             painter.rect_filled(band, 0.0, ui.visuals().selection.bg_fill.gamma_multiply(0.25));
             painter.line_segment([pos2(x0, y(now)), pos2(x1, y(now))], Stroke::new(4.0_f32, color));
-            painter.text(
+            painter.write(
                 pos2(x0 + 4.0, y(now) - 3.0),
                 egui::Align2::LEFT_BOTTOM,
-                now.map_or("off".to_owned(), |d| format!("Deck {}", d + 1)),
+                now.map_or(tr("off"), |d| fill(tr("Deck {}"), &[&(d + 1)])),
                 egui::FontId::proportional(11.0),
                 Color32::WHITE,
             );
@@ -4394,14 +4408,14 @@ impl MixEditor {
             let i = self.tempo.partition_point(|t| t.0 <= at);
             self.tempo.get(i.saturating_sub(1)).map(|t| t.1)
         };
-        let value = self.hover.or(self.playhead()).and_then(bpm_at).map(|bpm| format!("{bpm:.2} BPM"));
-        let area = self.master_lane(ui, row, "Tempo", value);
+        let value = self.hover.or(self.playhead()).and_then(bpm_at).map(|bpm| keep!("{bpm:.2} BPM"));
+        let area = self.master_lane(ui, row, tr("Tempo"), value);
         let painter = ui.painter_at(area);
         if self.grid.is_empty() {
-            painter.text(
+            painter.write(
                 area.left_center() + vec2(8.0, 0.0),
                 egui::Align2::LEFT_CENTER,
-                "No beat grids played yet",
+                tr("No beat grids played yet"),
                 egui::FontId::proportional(11.0),
                 ui.visuals().weak_text_color(),
             );
@@ -4422,10 +4436,10 @@ impl MixEditor {
                     Stroke::new(1.5_f32, color.gamma_multiply(0.75)),
                 );
                 if (g.number - 1) % labels == 0 {
-                    painter.text(
+                    painter.write(
                         pos2(x + 3.0, area.bottom() - 2.0),
                         egui::Align2::LEFT_BOTTOM,
-                        g.number.to_string(),
+                        data(g.number.to_string()),
                         egui::FontId::monospace(9.0),
                         color,
                     );
@@ -4469,10 +4483,10 @@ impl MixEditor {
         }
         painter.add(Shape::line(line, Stroke::new(2.0_f32, ui.visuals().strong_text_color())));
         for bpm in [low + 0.5, high - 0.5] {
-            painter.text(
+            painter.write(
                 pos2(area.right() - 4.0, y(bpm)),
                 egui::Align2::RIGHT_CENTER,
-                format!("{bpm:.1}"),
+                keep!("{bpm:.1}"),
                 egui::FontId::monospace(9.0),
                 ui.visuals().weak_text_color(),
             );
@@ -4495,9 +4509,9 @@ impl MixEditor {
         };
         let db = |v: f32| 20.0 * v.max(1e-6).log10();
         let value = self.hover.or(self.playhead()).and_then(level_at).map(|(_, peak, rms)| {
-            format!("{:.1} dB RMS · {:.1} peak", db(rms), db(peak))
+            keep!("{:.1} dB RMS · {:.1} peak", db(rms), db(peak))
         });
-        let name = if self.heard_stale { "Loudness (out of date)" } else { "Loudness" };
+        let name = if self.heard_stale { tr("Loudness (out of date)") } else { tr("Loudness") };
         let area = self.master_lane(ui, row, name, value);
         let painter = ui.painter_at(area);
         let y = |v: f32| {
@@ -4510,10 +4524,10 @@ impl MixEditor {
                 [pos2(area.left(), y), pos2(area.right(), y)],
                 Stroke::new(1.0_f32, ui.visuals().faint_bg_color),
             );
-            painter.text(
+            painter.write(
                 pos2(area.right() - 4.0, y),
                 egui::Align2::RIGHT_BOTTOM,
-                format!("{level:.0}"),
+                keep!("{level:.0}"),
                 egui::FontId::monospace(9.0),
                 ui.visuals().weak_text_color(),
             );
@@ -4654,12 +4668,12 @@ impl MixEditor {
                 self.refresh(&session);
                 drop(session);
                 self.record(
-                    format!("Deck {}: plays made clips of their own", deck + 1),
+                    fill(tr("Deck {}: plays made clips of their own"), &[&(deck + 1)]),
                     Edit::Events(before),
                 );
             }
             Ok(false) => {}
-            Err(err) => self.note = Some(format!("Couldn't separate the plays: {err:#}")),
+            Err(err) => self.note = Some(fill(tr("Couldn't separate the plays: {}"), &[&crate::lang::why(&err)])),
         }
     }
 
@@ -4707,15 +4721,15 @@ impl MixEditor {
                 self.refresh(&session);
                 drop(session);
                 let longer = drag.now.1 - drag.now.0 > drag.heard.1 - drag.heard.0;
-                let what = if longer { "longer" } else { "shorter" };
-                self.record(format!("Deck {} play {what}", deck + 1), Edit::Events(before));
+                let what = if longer { tr("longer") } else { tr("shorter") };
+                self.record(fill(tr("Deck {} play {}"), &[&(deck + 1), &what]), Edit::Events(before));
             }
-            Err(err) => self.note = Some(format!("Not changed: {err:#}")),
+            Err(err) => self.note = Some(fill(tr("Not changed: {}"), &[&crate::lang::why(&err)])),
         }
     }
 
     /// Lets only `pieces` of `span` be heard, keeping the old for undo.
-    fn set_pieces(&mut self, span: &TrackSpan, pieces: Vec<(u64, u64)>, what: &str) {
+    fn set_pieces(&mut self, span: &TrackSpan, pieces: Vec<(u64, u64)>, what: Text) {
         if pieces == self.span_pieces(span) {
             return;
         }
@@ -4725,7 +4739,7 @@ impl MixEditor {
         session.set_pieces(span, &pieces);
         self.refresh(&session);
         drop(session);
-        self.record(format!("Deck {} {what}", span.deck + 1), Edit::Events(before));
+        self.record(fill(tr("Deck {} {}"), &[&(span.deck + 1), &what]), Edit::Events(before));
     }
 
     /// Splits `deck`'s clip at `at` into two clips of their own, as in a
@@ -4750,9 +4764,9 @@ impl MixEditor {
                 }
                 self.refresh(&session);
                 drop(session);
-                self.record(format!("Deck {} split", deck + 1), Edit::Events(before));
+                self.record(fill(tr("Deck {} split"), &[&(deck + 1)]), Edit::Events(before));
             }
-            Err(err) => self.note = Some(format!("Not split: {err:#}")),
+            Err(err) => self.note = Some(fill(tr("Not split: {}"), &[&crate::lang::why(&err)])),
         }
     }
 
@@ -4776,7 +4790,7 @@ impl MixEditor {
             return;
         }
         pieces.insert(i, (from, to));
-        self.set_pieces(&span, pieces, "bring back");
+        self.set_pieces(&span, pieces, tr("bring back"));
     }
 
     /// Moves the clip of `deck`'s track loaded at `from` by `frames`, with
@@ -4795,7 +4809,7 @@ impl MixEditor {
                 self.refresh(&session);
                 drop(session);
                 let secs = (landed as f64 - from as f64) / self.rate;
-                self.record(format!("Deck {} clip {secs:+.2} s", deck + 1), Edit::Events(before));
+                self.record(fill(tr("Deck {} clip {} s"), &[&(deck + 1), &keep!("{:+.2}", secs)]), Edit::Events(before));
                 // Drawn where it landed right away; the replay refines it.
                 if let Some(p) = self.preview.take() {
                     let by = landed as i64 - from as i64;
@@ -4805,18 +4819,18 @@ impl MixEditor {
                 }
             }
             Err(err) => {
-                self.note = Some(format!("Not moved: {err:#}"));
+                self.note = Some(fill(tr("Not moved: {}"), &[&crate::lang::why(&err)]));
                 self.preview = None;
             }
         }
     }
 
     /// "+12.0 ms · +0.024 beats" for a move of `deck`'s track at `at`.
-    fn describe_move(&self, deck: usize, at: u64, later: f64) -> String {
+    fn describe_move(&self, deck: usize, at: u64, later: f64) -> Text {
         let ms = format!("{:+.1} ms", later * 1000.0);
         match self.bpm_at(deck, at) {
-            Some(bpm) => format!("{ms} · {:+.3} beats", later * bpm / 60.0),
-            None => ms,
+            Some(bpm) => fill(tr("{} · {} beats"), &[&data(ms), &keep!("{:+.3}", later * bpm / 60.0)]),
+            None => data(ms),
         }
     }
 
@@ -4834,12 +4848,12 @@ impl MixEditor {
         self.moves = session.moves();
         drop(session);
         let what = if later == 0.0 {
-            "back in place".to_owned()
+            tr("back in place")
         } else {
             self.describe_move(deck, at, later)
         };
         self.record(
-            format!("Deck {} track {what}", deck + 1),
+            fill(tr("Deck {} track {}"), &[&(deck + 1), &what]),
             Edit::Move { deck, at, later: before },
         );
     }
@@ -4861,10 +4875,10 @@ impl MixEditor {
     /// to move it, right-click to take it away.
     fn fx_row(&mut self, ui: &Ui, row: Rect, response: &egui::Response) {
         let visuals = ui.visuals().clone();
-        ui.painter().text(
+        ui.painter().write(
             pos2(row.left() + 4.0, row.top() + 4.0),
             egui::Align2::LEFT_TOP,
-            "Beat FX",
+            tr("Beat FX"),
             egui::FontId::proportional(13.0),
             visuals.strong_text_color(),
         );
@@ -4946,7 +4960,7 @@ impl MixEditor {
                 }
             }
             let label = self.fx_name(span);
-            let text = ui.painter().layout_no_wrap(
+            let text = ui.painter().one_line(
                 label,
                 egui::FontId::proportional(11.0),
                 visuals.strong_text_color(),
@@ -4980,13 +4994,8 @@ impl MixEditor {
                 None => lane_value(&lane, self.at_of(area, pos.x)),
             };
             let span = &spans[i];
-            let text = format!(
-                "{} · {} · depth {:.0}%",
-                span.kind.label(),
-                target_label(span.target),
-                depth * 100.0
-            );
-            value_tag(&painter, area, pos, &text);
+            let text = fill(tr("{} · {} · depth {}%"), &[&span.kind.label(), &target_label(span.target), &keep!("{:.0}", depth * 100.0)]);
+            value_tag(&painter, area, pos, text.clone());
         }
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
         let under = |pos: Pos2| blocks.iter().position(|b| b.expand2(vec2(4.0, 0.0)).contains(pos));
@@ -5054,13 +5063,13 @@ impl MixEditor {
                     let beat = self.beat_len(from).unwrap_or(1.0);
                     ui.menu_button(tr("Beat"), |ui| {
                         for (multiple, label) in BEATS {
-                            if ui.button(label).clicked() {
+                            if ui.button(keep!("{label}")).clicked() {
                                 let secs = (beat * multiple) as f32;
                                 self.change_fx_part(
                                     from,
                                     to,
                                     |p| p.beat_secs = secs,
-                                    &format!("beat {label}"),
+                                    fill(tr("beat {}"), &[&keep!("{label}")]),
                                 );
                                 ui.close();
                             }
@@ -5130,7 +5139,7 @@ impl MixEditor {
                 lane.retain(|p| p.at != at);
                 let index = lane.partition_point(|p| p.at < at);
                 lane.insert(index, point);
-                self.commit(setting, before, "add depth point");
+                self.commit(setting, before, tr("add depth point"));
             }
         }
         // Right- or double-click off the effects: the Add Beat FX dialog.
@@ -5147,7 +5156,7 @@ impl MixEditor {
             let setting = Setting::BeatFxDepth;
             let before = self.lanes[&setting].clone();
             remove_point(self.lanes.get_mut(&setting).expect("every setting has a lane"), index);
-            self.commit(setting, before, "delete depth point");
+            self.commit(setting, before, tr("delete depth point"));
             return;
         }
         // Dragging a depth point: up and down, and along between its
@@ -5199,10 +5208,10 @@ impl MixEditor {
                     if i > 0 && !edge {
                         point.at = at.clamp(low, high.max(low));
                     }
-                    painter.text(
+                    painter.write(
                         pos + vec2(10.0, -4.0),
                         egui::Align2::LEFT_BOTTOM,
-                        format!("{:.0}%", value * 100.0),
+                        keep!("{:.0}%", value * 100.0),
                         egui::FontId::monospace(11.0),
                         Color32::WHITE,
                     );
@@ -5216,7 +5225,7 @@ impl MixEditor {
                     self.lanes.get_mut(&setting).expect("every setting has a lane"),
                     drag.points,
                 );
-                self.commit(setting, before, "move depth point");
+                self.commit(setting, before, tr("move depth point"));
             }
             return;
         }
@@ -5312,7 +5321,7 @@ impl MixEditor {
         {
             let old = (span.from, self.clip_end(span));
             let changes = move_fx(&self.fx, span, drag.from, drag.to);
-            self.set_fx(changes, "move");
+            self.set_fx(changes, tr("move"));
             // Its depth goes along.
             let new_end = fx_spans(&self.fx, self.length)
                 .iter()
@@ -5325,14 +5334,14 @@ impl MixEditor {
 
     /// Hands the Beat FX's new changes to the session, keeping the old for
     /// undo.
-    fn set_fx(&mut self, changes: Vec<(u64, BeatFxParams)>, what: &str) {
+    fn set_fx(&mut self, changes: Vec<(u64, BeatFxParams)>, what: Text) {
         let Ok(mut session) = self.session.lock() else { return };
         session.set_beat_fx(&changes);
         let now = session.beat_fx();
         drop(session);
         if now != self.fx {
             let before = std::mem::replace(&mut self.fx, now);
-            self.record(format!("Beat FX: {what}"), Edit::Fx(before));
+            self.record(fill(tr("Beat FX: {}"), &[&what]), Edit::Fx(before));
         }
     }
 
@@ -5363,7 +5372,7 @@ impl MixEditor {
         changes.push((at, on));
         changes.push((to, off));
         changes.sort_by_key(|c| c.0);
-        self.set_fx(changes, &format!("add {}", kind.label()));
+        self.set_fx(changes, fill(tr("add {}"), &[&kind.label()]));
         if let Some(span) = fx_spans(&self.fx, self.length).iter().find(|s| s.from == at) {
             let end = self.clip_end(span);
             self.set_clip_depth(at, end, f64::from(depth));
@@ -5393,7 +5402,7 @@ impl MixEditor {
         }
         lane.extend(before.iter().filter(|p| p.at > end.max(from)).copied());
         self.lanes.insert(setting, lane);
-        self.commit(setting, before, &format!("depth {:.0}%", depth * 100.0));
+        self.commit(setting, before, fill(tr("depth {}%"), &[&keep!("{:.0}", depth * 100.0)]));
     }
 
     /// The depth points of an effect moved or stretched from `old` to
@@ -5424,7 +5433,7 @@ impl MixEditor {
             lane.insert(0, Point::step(0, before[0].value));
         }
         self.lanes.insert(setting, lane);
-        self.commit(setting, before, "move depth");
+        self.commit(setting, before, tr("move depth"));
     }
 
     /// Splits the clips at both edges of the selected stretch, so it is a
@@ -5432,7 +5441,7 @@ impl MixEditor {
     fn split_selection(&mut self) {
         let parts: Vec<Picked> = self.selected().into_iter().filter(|p| !p.whole).collect();
         if parts.is_empty() {
-            self.note = Some("Select part of a clip first (Select tool, key 2)".into());
+            self.note = Some(tr("Select part of a clip first (Select tool, key 2)"));
             return;
         }
         for p in parts {
@@ -5461,7 +5470,7 @@ impl MixEditor {
                 }
                 pieces.push((start, b));
             }
-            self.set_pieces(&span, pieces, "split");
+            self.set_pieces(&span, pieces, tr("split"));
         }
     }
 
@@ -5493,7 +5502,7 @@ impl MixEditor {
     /// Deletes `deck`'s audio from `from` to `to` (its jog, loops and jumps
     /// with it), and what `options` say: a clip it cuts through becomes two
     /// clips of their own.
-    fn cut_out_with(&mut self, deck: usize, from: u64, to: u64, what: &str, options: DeleteOptions) {
+    fn cut_out_with(&mut self, deck: usize, from: u64, to: u64, what: Text, options: DeleteOptions) {
         self.trace(format!("cut_out deck {deck} {from}..{to} ({what}) {options:?}"));
         let shared = self.session.clone();
         let Ok(mut session) = shared.lock() else { return };
@@ -5516,9 +5525,9 @@ impl MixEditor {
                 }
                 self.refresh(&session);
                 drop(session);
-                self.record(format!("Deck {} {what}", deck + 1), Edit::Events(before));
+                self.record(fill(tr("Deck {} {}"), &[&(deck + 1), &what]), Edit::Events(before));
             }
-            Err(err) => self.note = Some(format!("Not deleted: {err:#}")),
+            Err(err) => self.note = Some(fill(tr("Not deleted: {}"), &[&crate::lang::why(&err)])),
         }
     }
 
@@ -5642,8 +5651,8 @@ impl MixEditor {
         self.refresh(&session);
         drop(session);
         let what = match moved.as_slice() {
-            [one] => format!("Deck {} move selection", one.deck + 1),
-            many => format!("Move {} selected", many.len()),
+            [one] => fill(tr("Deck {} move selection"), &[&(one.deck + 1)]),
+            many => fill(tr("Move {} selected"), &[&many.len()]),
         };
         self.record(what, Edit::Events(before));
         // The selection where it went.
@@ -5704,7 +5713,7 @@ impl MixEditor {
                 changes.push((to, end));
             }
             changes.sort_by_key(|c| c.0);
-            self.set_fx(changes, "delete");
+            self.set_fx(changes, tr("delete"));
             self.chosen_fx = None;
         } else if self.selection.is_some() {
             // The points in it go; a straight line joins the sides, only
@@ -5714,7 +5723,7 @@ impl MixEditor {
             // The Beat FX clicked on: gone.
             if let Some(span) = fx_spans(&self.fx, self.length).get(i) {
                 let changes = remove_fx(&self.fx, span);
-                self.set_fx(changes, "remove");
+                self.set_fx(changes, tr("remove"));
             }
         } else {
             // A stem clip clicked on: gone.
@@ -5736,27 +5745,27 @@ impl MixEditor {
     }
 
     /// A beat length as the mixer shows it ("1/4", "2"), else in seconds.
-    fn beat_name(&self, at: u64, secs: f32) -> String {
-        let Some(beat) = self.beat_len(at) else { return format!("{secs:.2} s") };
+    fn beat_name(&self, at: u64, secs: f32) -> Text {
+        let Some(beat) = self.beat_len(at) else { return keep!("{secs:.2} s") };
         let beats = f64::from(secs) / beat;
         BEATS
             .iter()
             .find(|(multiple, _)| (beats / multiple - 1.0).abs() < 0.04)
-            .map_or_else(|| format!("{secs:.2} s"), |(_, label)| (*label).to_owned())
+            .map_or_else(|| keep!("{secs:.2} s"), |(_, label)| keep!("{label}"))
     }
 
     /// An effect's block name: its type, beat (for the ones that have
     /// one), what it is on, and REL for Release FX.
-    fn fx_name(&self, span: &rofloxbox_audio::FxSpan) -> String {
-        let mut name = span.kind.label().to_owned();
+    fn fx_name(&self, span: &rofloxbox_audio::FxSpan) -> Text {
+        let mut name = span.kind.label();
         if span.kind.uses_beat() {
-            name.push(' ');
-            name.push_str(&self.beat_name(span.from, span.beat_secs));
+            name += keep!(" ");
+            name += self.beat_name(span.from, span.beat_secs);
         }
-        name.push_str(" · ");
-        name.push_str(&target_label(span.target));
+        name += keep!(" · ");
+        name += target_label(span.target);
         if span.release {
-            name.push_str(" · REL");
+            name += keep!(" · REL");
         }
         name
     }
@@ -5768,7 +5777,7 @@ impl MixEditor {
         from: u64,
         to: u64,
         change: impl Fn(&mut BeatFxParams),
-        what: &str,
+        what: Text,
     ) {
         let at = |t: u64| {
             self.fx
@@ -5802,7 +5811,7 @@ impl MixEditor {
     /// Deletes `targets` (deck, from, to) with `options`, as one change.
     fn delete_audio(&mut self, targets: Vec<(usize, u64, u64)>, options: DeleteOptions) {
         for (deck, from, to) in targets {
-            self.cut_out_with(deck, from, to, "delete", options);
+            self.cut_out_with(deck, from, to, tr("delete"), options);
         }
         (self.clip_selection, self.picked) = (None, Vec::new());
     }
@@ -5827,16 +5836,16 @@ impl MixEditor {
         let what = match d.targets.as_slice() {
             [(deck, from, to)] => {
                 let secs = |f: u64| f as f64 / self.rate;
-                format!("Deck {}, {:.2}s – {:.2}s", deck + 1, secs(*from), secs(*to))
+                fill(tr("Deck {}, {}s – {}s"), &[&(deck + 1), &keep!("{:.2}", secs(*from)), &keep!("{:.2}", secs(*to))])
             }
-            many => format!("{} stretches", many.len()),
+            many => fill(tr("{} stretches"), &[&many.len()]),
         };
         egui::Window::new(tr("Delete"))
             .id(egui::Id::new("delete audio"))
             .collapsible(false)
             .resizable(false)
             .default_pos(d.pos + vec2(10.0, 10.0))
-            .show(ctx, |ui| {
+            .show_in(ctx, |ui| {
                 ui.label(RichText::new(what).strong());
                 ui.add_enabled(false, egui::Checkbox::new(&mut true, tr("Audio, with its jog, loops and jumps")));
                 ui.checkbox(&mut d.options.eq_filter, tr("EQ & filter on this deck"));
@@ -5873,7 +5882,7 @@ impl MixEditor {
         let bpm = setting.deck().and_then(|d| self.bpm_at(d, at));
         let unit = Unit::of(setting, bpm);
         let text = unit.show(self.value_at(setting, at));
-        self.point_edit = Some(PointEdit { setting, at, text, pos, unit, handle: None });
+        self.point_edit = Some(PointEdit { setting, at, text: text.into(), pos, unit, handle: None });
     }
 
     /// Opens the dialog to type the BPM at a clip's edge (its handle).
@@ -5889,13 +5898,13 @@ impl MixEditor {
     fn point_edit_dialog(&mut self, ctx: &egui::Context) {
         let Some(edit) = self.point_edit.as_mut() else { return };
         let (mut done, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
-        let label = self.lanes.get(&edit.setting).map_or("", |_| edit.setting.label());
+        let label = self.lanes.get(&edit.setting).map_or(Text::EMPTY, |_| lane_name(edit.setting));
         egui::Window::new(fill(tr("{} point"), &[&label]))
             .id(egui::Id::new("point value"))
             .collapsible(false)
             .resizable(false)
             .default_pos(edit.pos + vec2(10.0, 10.0))
-            .show(ctx, |ui| {
+            .show_in(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let field =
                         ui.add(egui::TextEdit::singleline(&mut edit.text).desired_width(80.0));
@@ -5920,7 +5929,7 @@ impl MixEditor {
         }
         let Some(edit) = self.point_edit.take() else { return };
         let Some(value) = edit.unit.read(&edit.text) else {
-            self.note = Some(format!("Not a number: {}", edit.text));
+            self.note = Some(fill(tr("Not a number: {}"), &[&data(&edit.text)]));
             return;
         };
         // Within what the mixer takes.
@@ -5951,7 +5960,7 @@ impl MixEditor {
                 lane.insert(k, Point { at: edit.at, value, curve: Curve::Line });
             }
         }
-        self.commit(setting, before, &format!("set {}", edit.unit.show(value)));
+        self.commit(setting, before, fill(tr("set {}"), &[&edit.unit.show(value)]));
     }
 
     /// The Add Beat FX dialog, next to where it was asked for.
@@ -5964,13 +5973,13 @@ impl MixEditor {
             .collapsible(false)
             .resizable(false)
             .default_pos(add.pos + vec2(8.0, 8.0))
-            .show(ctx, |ui| {
+            .show_in(ctx, |ui| {
                 ui.label(
-                    RichText::new(fill(tr("From {}:{}"), &[&((secs / 60.0) as u64), &format!("{:05.2}", secs % 60.0)]))
+                    RichText::new(fill(tr("From {}:{}"), &[&((secs / 60.0) as u64), &keep!("{:05.2}", secs % 60.0)]))
                         .weak(),
                 );
                 ui.add_space(4.0);
-                egui::Grid::new("add fx kinds").spacing(vec2(4.0, 4.0)).show(ui, |ui| {
+                egui::Grid::new("add fx kinds").spacing(vec2(4.0, 4.0)).show_in(ui, |ui| {
                     for (i, kind) in BeatFxKind::ALL.into_iter().enumerate() {
                         ui.selectable_value(&mut add.kind, kind, kind.label());
                         if i % 4 == 3 {
@@ -5996,14 +6005,14 @@ impl MixEditor {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(tr("Beat"));
                         for (beat, label) in BEATS {
-                            ui.selectable_value(&mut add.beat, beat, label);
+                            ui.selectable_value(&mut add.beat, beat, keep!("{label}"));
                         }
                     });
                 }
                 ui.horizontal(|ui| {
                     ui.label(tr("Length"));
                     for beats in [1, 2, 4, 8, 16, 32] {
-                        ui.selectable_value(&mut add.beats, beats, beats.to_string());
+                        ui.selectable_value(&mut add.beats, beats, data(beats.to_string()));
                     }
                     ui.label(tr("beats"));
                 });
@@ -6052,10 +6061,10 @@ impl MixEditor {
             ui.menu_button(fill(tr("Beat: {}"), &[&now]), |ui| {
                 let beat = self.beat_len(span.from).unwrap_or(1.0);
                 for (multiple, label) in BEATS {
-                    if ui.selectable_label(label == now, label).clicked() {
+                    if ui.selectable_label(label == &*now, keep!("{label}")).clicked() {
                         let secs = (beat * multiple) as f32;
                         let changes = restyle_fx(&self.fx, span, None, None, Some(secs));
-                        self.set_fx(changes, &format!("beat {label}"));
+                        self.set_fx(changes, fill(tr("beat {}"), &[&keep!("{label}")]));
                         ui.close();
                     }
                 }
@@ -6071,13 +6080,13 @@ impl MixEditor {
                 FxTarget::Master,
             ] {
                 let label = match target {
-                    FxTarget::Channel(d) => format!("Deck {}", d + 1),
-                    FxTarget::Sampler => "Sampler".into(),
-                    FxTarget::Master => "Master".into(),
+                    FxTarget::Channel(d) => fill(tr("Deck {}"), &[&(d + 1)]),
+                    FxTarget::Sampler => tr("Sampler"),
+                    FxTarget::Master => tr("Master"),
                 };
                 if ui.selectable_label(target == span.target, label).clicked() {
                     let changes = restyle_fx(&self.fx, span, None, Some(target), None);
-                    self.set_fx(changes, &format!("on {}", target_label(target)));
+                    self.set_fx(changes, fill(tr("on {}"), &[&target_label(target)]));
                     ui.close();
                 }
             }
@@ -6095,7 +6104,7 @@ impl MixEditor {
                     from,
                     to,
                     |p| p.release = release,
-                    if release { "release" } else { "no release" },
+                    if release { tr("release") } else { tr("no release") },
                 );
             }
         }
@@ -6120,7 +6129,7 @@ impl MixEditor {
         ui.separator();
         if ui.button(tr("Remove")).clicked() {
             let changes = remove_fx(&self.fx, span);
-            self.set_fx(changes, "remove");
+            self.set_fx(changes, tr("remove"));
             self.chosen_fx = None;
             ui.close();
         }
@@ -6128,7 +6137,7 @@ impl MixEditor {
 
     /// A value with its real units: the BPM, decibels, the filter's
     /// frequency and the crossfader's side.
-    fn describe(&self, setting: Setting, at: u64, value: f64) -> String {
+    fn describe(&self, setting: Setting, at: u64, value: f64) -> Text {
         let db = |gain: f64| {
             if gain <= 1e-6 {
                 "−∞ dB".to_owned()
@@ -6145,23 +6154,23 @@ impl MixEditor {
                     changes.iter().take_while(|c| c.0 <= at).last().map(|c| c.1)
                 });
                 let how = match locked {
-                    Some(true) => " · MT",
-                    _ => "",
+                    Some(true) => keep!(" · MT"),
+                    _ => keep!(""),
                 };
                 match self.bpm_at(deck, at) {
                     // The track's own BPM is in its title.
                     // Where it lands, not how far it is off the track's own.
-                    Some(bpm) => format!("{:.2} BPM{how}", bpm * value),
-                    None => format!("{}{how}", setting.display(value)),
+                    Some(bpm) => keep!("{:.2} BPM{how}", bpm * value),
+                    None => keep!("{}{how}", setting.display(value)),
                 }
             }
             Setting::Volume(_) => match session {
-                Some(s) => format!("{:.0}% · {}", value * 100.0, db(s.fader_gain(value))),
-                None => setting.display(value),
+                Some(s) => keep!("{:.0}% · {}", value * 100.0, db(s.fader_gain(value))),
+                None => data(setting.display(value)),
             },
             Setting::Master => match session {
-                Some(s) => format!("{:.0}% · {}", value * 100.0, db(s.master_gain(value))),
-                None => setting.display(value),
+                Some(s) => keep!("{:.0}% · {}", value * 100.0, db(s.master_gain(value))),
+                None => data(setting.display(value)),
             },
             Setting::ColorFx(_, ColorFxKind::Filter) => {
                 let amount = ((value.abs() - 0.02) / 0.98).max(0.0);
@@ -6173,26 +6182,26 @@ impl MixEditor {
                     }
                 };
                 if value.abs() <= 0.02 {
-                    "off".to_owned()
+                    tr("off")
                 } else if value < 0.0 {
-                    format!("low-pass {}", hz(20_000.0 * (60.0f64 / 20_000.0).powf(amount)))
+                    fill(tr("low-pass {}"), &[&data(hz(20_000.0 * (60.0f64 / 20_000.0).powf(amount)))])
                 } else {
-                    format!("high-pass {}", hz(20.0 * (8_000.0f64 / 20.0).powf(amount)))
+                    fill(tr("high-pass {}"), &[&data(hz(20.0 * (8_000.0f64 / 20.0).powf(amount)))])
                 }
             }
             Setting::ColorFx(_, ColorFxKind::Pitch) if value != 0.0 => {
-                format!("{:+.1} semitones", value * 12.0)
+                fill(tr("{} semitones"), &[&keep!("{:+.1}", value * 12.0)])
             }
-            Setting::ColorFx(..) if value == 0.0 => "off".to_owned(),
+            Setting::ColorFx(..) if value == 0.0 => tr("off"),
             Setting::ColorFx(..) => {
-                let side = if value < 0.0 { "dark" } else { "bright" };
-                format!("{:.0}% · {side}", value.abs() * 100.0)
+                let side = if value < 0.0 { tr("dark") } else { tr("bright") };
+                keep!("{:.0}% · {side}", value.abs() * 100.0)
             }
-            Setting::Crossfader if value.abs() < 0.005 => "centre".to_owned(),
-            Setting::Crossfader if value < 0.0 => format!("A side {:.0}%", -value * 100.0),
-            Setting::Crossfader => format!("B side {:.0}%", value * 100.0),
-            Setting::Eq(..) if value <= f64::from(rofloxbox_audio::EQ_MIN_DB) => "kill".to_owned(),
-            _ => setting.display(value),
+            Setting::Crossfader if value.abs() < 0.005 => tr("centre"),
+            Setting::Crossfader if value < 0.0 => fill(tr("A side {}%"), &[&keep!("{:.0}", -value * 100.0)]),
+            Setting::Crossfader => fill(tr("B side {}%"), &[&keep!("{:.0}", value * 100.0)]),
+            Setting::Eq(..) if value <= f64::from(rofloxbox_audio::EQ_MIN_DB) => tr("kill"),
+            _ => data(setting.display(value)),
         }
     }
 
@@ -6254,11 +6263,11 @@ impl MixEditor {
     fn lane(&mut self, ui: &Ui, row: Rect, response: &egui::Response, setting: Setting) {
         let visuals = ui.visuals().clone();
         // Under its deck's row, so the name alone.
-        let label = setting.label();
+        let label = lane_name(setting);
         let color = setting
             .deck()
             .map_or(visuals.strong_text_color(), |d| DECK_COLORS[d % DECK_COLORS.len()]);
-        ui.painter().text(
+        ui.painter().write(
             pos2(row.left() + 4.0, row.top() + 4.0),
             egui::Align2::LEFT_TOP,
             label,
@@ -6277,7 +6286,7 @@ impl MixEditor {
         };
         let shown = dragged.or_else(|| self.hover.map(|at| (at, self.value_at(setting, at))));
         if let Some((at, value)) = shown {
-            ui.painter().text(
+            ui.painter().write(
                 pos2(row.left() + 4.0, row.top() + 22.0),
                 egui::Align2::LEFT_TOP,
                 self.describe(setting, at, value),
@@ -6376,10 +6385,10 @@ impl MixEditor {
                 } else {
                     (egui::Align2::LEFT_BOTTOM, h.pos.x + 6.0)
                 };
-                painter.text(
+                painter.write(
                     pos2(x, h.pos.y - 3.0),
                     anchor,
-                    format!("{bpm:.2}"),
+                    keep!("{bpm:.2}"),
                     egui::FontId::monospace(10.0),
                     color,
                 );
@@ -6440,10 +6449,10 @@ impl MixEditor {
             let at = self.at_of(area, pos.x);
             let value = self.value_at(setting, at);
             let secs = at as f64 / self.rate;
-            painter.text(
+            painter.write(
                 pos2(area.right() - 4.0, area.top() + 2.0),
                 egui::Align2::RIGHT_TOP,
-                format!(
+                keep!(
                     "{}:{:05.2}  {}",
                     (secs / 60.0) as u64,
                     secs % 60.0,
@@ -6468,7 +6477,7 @@ impl MixEditor {
                     }
                     None => (at, value),
                 };
-                value_tag(&painter, area, pos, &self.describe(setting, at, value));
+                value_tag(&painter, area, pos, self.describe(setting, at, value).clone());
             }
         }
         if !editable || self.panning {
@@ -6570,11 +6579,11 @@ impl MixEditor {
         if response.drag_stopped() {
             match self.drag.take() {
                 Some(Drag::Point { setting: s, before, .. }) if s == setting => {
-                    self.commit(setting, before, "move point")
+                    self.commit(setting, before, tr("move point"))
                 }
                 Some(Drag::Points { before, .. }) => {
                     let picked = self.picked_points.clone();
-                    self.commit_lanes(before, "move points");
+                    self.commit_lanes(before, tr("move points"));
                     self.picked_points = picked;
                 }
                 Some(Drag::Marquee { .. }) => {}
@@ -6639,7 +6648,7 @@ impl MixEditor {
             let lane = self.lanes.get_mut(&setting).expect("every setting has a lane");
             let index = lane.partition_point(|p| p.at <= point.at);
             lane.insert(index, point);
-            self.commit(setting, before, "add point");
+            self.commit(setting, before, tr("add point"));
         }
         let on_point = pointer.and_then(near);
         if response.secondary_clicked()
@@ -6647,7 +6656,7 @@ impl MixEditor {
         {
             let before = self.lanes[&setting].clone();
             remove_point(self.lanes.get_mut(&setting).expect("every setting has a lane"), index);
-            self.commit(setting, before, "delete point");
+            self.commit(setting, before, tr("delete point"));
         }
         // Right click away from points: back to the recording, and more.
         if on_point.is_none() {
@@ -6700,7 +6709,7 @@ impl MixEditor {
         std::thread::spawn(move || {
             let result = session
                 .lock()
-                .map_err(|_| anyhow::anyhow!("the session is broken"))
+                .map_err(|_| anyhow::anyhow!(tr("the session is broken")))
                 .and_then(|s| {
                     let progress = |f| progress.store(f, Ordering::Relaxed);
                     match range {
@@ -6709,10 +6718,7 @@ impl MixEditor {
                     }
                 })
                 .map(|_| {
-                    format!(
-                        "Rendered into {}",
-                        out.file_name().unwrap_or_default().to_string_lossy()
-                    )
+                    fill(tr("Rendered into {}"), &[&data(out.file_name().unwrap_or_default().to_string_lossy())])
                 });
             let _ = tx.send(result);
         });
@@ -6729,30 +6735,26 @@ impl MixEditor {
         let (tx, rx) = std::sync::mpsc::channel();
         let out = dir.clone();
         std::thread::spawn(move || {
-            let result = (|| -> anyhow::Result<String> {
+            let result = (|| -> anyhow::Result<Text> {
                 let tracks: Vec<PathBuf> = {
                     let session =
-                        session.lock().map_err(|_| anyhow::anyhow!("the session is broken"))?;
+                        session.lock().map_err(|_| anyhow::anyhow!(tr("the session is broken")))?;
                     session.track_files().into_iter().map(|(path, _)| path).collect()
                 };
                 let done = rofloxbox_audio::export_files(&out, &tracks, None)?;
-                let mut note = format!(
-                    "Copied {} songs ({:.0} MB) into the recording's tracks folder",
-                    done.tracks,
-                    done.bytes as f64 / 1e6,
-                );
+                let mut note = fill(tr("Copied {} songs ({} MB) into the recording's tracks folder"), &[&done.tracks, &keep!("{:.0}", done.bytes as f64 / 1e6)]);
                 if done.already > 0 {
-                    note.push_str(&format!("; {} were there already", done.already));
+                    note += fill(tr("; {} were there already"), &[&done.already]);
                 }
                 if !done.missing.is_empty() {
-                    note.push_str(&format!("; {} not found to copy", done.missing.len()));
+                    note += fill(tr("; {} not found to copy"), &[&done.missing.len()]);
                 }
                 Ok(note)
             })();
             let _ = tx.send((result, out.join("tracks")));
         });
         self.export = Some(rx);
-        self.note = Some("Copying the songs…".into());
+        self.note = Some(tr("Copying the songs…"));
     }
 
     /// Writes the edit over its file (⌘S). A recording there is kept
@@ -6787,15 +6789,15 @@ impl MixEditor {
     /// Writes what is needed to rebuild what happened in a folder beside
     /// the session: the edit now and as opened, every state the history
     /// holds, the trace and the editor's state. Says where, or what failed.
-    fn debug_report(&mut self) -> String {
+    fn debug_report(&mut self) -> Text {
         let dir = self.path.parent().map(Path::to_path_buf).unwrap_or_default().join(format!(
             "{} debug {}",
             self.name,
             chrono::Local::now().format("%Y-%m-%d %H-%M-%S")
         ));
         match self.write_report(&dir) {
-            Ok(()) => format!("Debug report in {} — zip that folder and send it", dir.display()),
-            Err(err) => format!("Debug report not written: {err:#}"),
+            Ok(()) => fill(tr("Debug report in {} — zip that folder and send it"), &[&dir.display()]),
+            Err(err) => fill(tr("Debug report not written: {}"), &[&crate::lang::why(&err)]),
         }
     }
 
@@ -6804,9 +6806,9 @@ impl MixEditor {
         let history = dir.join("history");
         std::fs::create_dir_all(&history)?;
         let (now, warnings) = {
-            let session = self.session.lock().map_err(|_| anyhow::anyhow!("the session is broken"))?;
+            let session = self.session.lock().map_err(|_| anyhow::anyhow!(tr("the session is broken")))?;
             if let Err(err) = session.write(&dir.join("now.session")) {
-                std::fs::write(dir.join("now.session.error.txt"), format!("{err:#}"))?;
+                std::fs::write(dir.join("now.session.error.txt"), &*crate::lang::why(&err))?;
             }
             (session.backup()?, session.warnings().to_vec())
         };
@@ -6872,34 +6874,34 @@ impl MixEditor {
         Ok(())
     }
 
-    fn save(&mut self) -> String {
+    fn save(&mut self) -> Text {
         let path = self.path.clone();
         self.write_to(path)
     }
 
     /// Writes the edit where the user picks (⇧⌘S): the next version of
     /// its name, unless changed.
-    fn save_as(&mut self) -> Option<String> {
+    fn save_as(&mut self) -> Option<Text> {
         let dir = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
         let path = rfd::FileDialog::new()
-            .set_title("Save the edit as")
+            .set_title(tr("Save the edit as"))
             .set_directory(&dir)
             .set_file_name(format!("{}.session", next_version(&dir, &self.name)))
-            .add_filter("Session", &["session"])
+            .add_filter(tr("Session"), &["session"])
             .save_file()?;
         Some(self.write_to(path))
     }
 
-    fn write_to(&mut self, path: PathBuf) -> String {
-        let written = self.session.lock().map_err(|_| anyhow::anyhow!("the session is broken"));
+    fn write_to(&mut self, path: PathBuf) -> Text {
+        let written = self.session.lock().map_err(|_| anyhow::anyhow!(tr("the session is broken")));
         match written.and_then(|s| s.write(&path)) {
             Ok(()) => {
                 self.edited = false;
                 self.name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                 self.path = path;
-                format!("Saved {}", self.name)
+                fill(tr("Saved {}"), &[&data(&self.name)])
             }
-            Err(err) => format!("Not saved: {err:#}"),
+            Err(err) => fill(tr("Not saved: {}"), &[&crate::lang::why(&err)]),
         }
     }
 }
@@ -6921,10 +6923,10 @@ fn next_version(dir: &Path, name: &str) -> String {
 
 /// A tool's button: its pointer drawn (an arrow for Normal, an I-beam for
 /// Select) before its name.
-fn tool_button(ui: &mut Ui, tool: Tool, label: &str, on: bool) -> egui::Response {
+fn tool_button(ui: &mut Ui, tool: Tool, label: Text, on: bool) -> egui::Response {
     let font = egui::TextStyle::Button.resolve(ui.style());
     // Its colour comes when painted (hovered, chosen, theme).
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let galley = ui.painter().one_line(label.clone(), font, Color32::PLACEHOLDER);
     let icon = 12.0;
     let size = vec2(icon + 6.0 + galley.size().x + 12.0, ui.spacing().interact_size.y);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -6983,13 +6985,13 @@ fn remove_point(lane: &mut Vec<Point>, index: usize) {
 }
 
 /// A value next to the cursor, on a dark tag, kept inside `area`.
-fn value_tag(painter: &egui::Painter, area: Rect, pos: Pos2, text: &str) {
+fn value_tag(painter: &egui::Painter, area: Rect, pos: Pos2, text: Text) {
     // Above everything, so rows drawn later or the row's edge don't hide it.
     let painter = painter
         .ctx()
         .layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("value tag")));
     let galley =
-        painter.layout_no_wrap(text.to_owned(), egui::FontId::monospace(11.0), Color32::WHITE);
+        painter.one_line(text.clone(), egui::FontId::monospace(11.0), Color32::WHITE);
     let size = galley.size() + vec2(8.0, 4.0);
     // Up and right of the pointer; flipped where it would leave the area.
     let mut at = pos + vec2(12.0, -size.y - 6.0);
@@ -7057,9 +7059,9 @@ impl RofLoxBoxApp {
                 .tour(crate::tour::Target::EditOpen)
                 .clicked()
                 && let Some(path) = rfd::FileDialog::new()
-                    .set_title("Session to edit")
+                    .set_title(tr("Session to edit"))
                     .set_directory(self.recordings_dir())
-                    .add_filter("Session", &["session"])
+                    .add_filter(tr("Session"), &["session"])
                     .pick_file()
             {
                 self.open_session(path, ui.ctx());
@@ -7068,7 +7070,7 @@ impl RofLoxBoxApp {
             ui.add_enabled_ui(!opening, |ui| {
                 ui.menu_button(tr("Recent"), |ui| {
                     ui.label(RichText::new(tr("Newest first")).small().weak());
-                    egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(480.0).show_in(ui, |ui| {
                         recent = self.project_list(ui, 40);
                     });
                     if recent.is_some() {
@@ -7083,7 +7085,7 @@ impl RofLoxBoxApp {
             }
             if let Some((name, _)) = &self.edit_view.opening {
                 ui.spinner();
-                ui.label(fill(tr("Opening {}…"), &[&name]));
+                ui.label(fill(tr("Opening {}…"), &[&data(name)]));
             }
             let Some(editor) = self.edit_view.editor.as_mut() else { return };
             let idle = !editor.busy();
@@ -7125,14 +7127,12 @@ impl RofLoxBoxApp {
             }
             let (label, hint) = match editor.range {
                 Some(_) => (
-                    "Render range",
-                    "Plays the range marked on the ruler into a new WAV next to the session \
-                     (Select tool: drag along the ruler; click it to let go)",
+                    tr("Render range"),
+                    tr("Plays the range marked on the ruler into a new WAV next to the session (Select tool: drag along the ruler; click it to let go)"),
                 ),
                 None => (
-                    "Render",
-                    "Plays the edited set into a new WAV next to the session. To render a part, \
-                     mark it on the ruler with the Select tool",
+                    tr("Render"),
+                    tr("Plays the edited set into a new WAV next to the session. To render a part, mark it on the ruler with the Select tool"),
                 ),
             };
             if ui
@@ -7151,11 +7151,11 @@ impl RofLoxBoxApp {
                 ui.set_max_size(size);
                 let busy = if let Some(render) = &editor.render {
                     let done = render.done_frames.load(Ordering::Relaxed);
-                    Some(format!("Rendering… {}%", done * 100 / render.total.max(1)))
+                    Some(fill(tr("Rendering… {}%"), &[&(done * 100 / render.total.max(1))]))
                 } else if editor.resync.is_some() {
-                    Some("Syncing again…".to_owned())
+                    Some(tr("Syncing again…"))
                 } else if editor.playing_out.is_some() {
-                    Some("Drawing the waveforms…".to_owned())
+                    Some(tr("Drawing the waveforms…"))
                 } else {
                     None
                 };
@@ -7199,9 +7199,9 @@ impl RofLoxBoxApp {
             ui.vertical_centered(|ui| {
                 ui.set_max_width(520.0);
                 ui.label(RichText::new(tr("Sessions, newest first")).strong());
-                ui.label(RichText::new(folder.display().to_string()).small().weak());
+                ui.label(RichText::new(data(folder.display().to_string())).small().weak());
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical().show_in(ui, |ui| {
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                         picked = self.project_list(ui, usize::MAX);
                     });
@@ -7316,12 +7316,12 @@ impl RofLoxBoxApp {
         }
         for project in projects.iter().take(limit) {
             let here = open.as_ref() == Some(&project.path);
-            let text = RichText::new(&project.name);
+            let text = RichText::new(data(&project.name));
             let text = if here { text.strong() } else { text };
             ui.horizontal(|ui| {
                 if ui
                     .selectable_label(here, text)
-                    .on_hover_text(project.path.display().to_string())
+                    .on_hover_text(data(project.path.display().to_string()))
                     .clicked()
                 {
                     picked = Some(project.path.clone());
@@ -7346,7 +7346,7 @@ impl RofLoxBoxApp {
         let name = editor.name.clone();
         drop(editor);
         self.edit_view.separator = None;
-        self.status = Some(fill(tr("Closed {}; what it loaded is freed"), &[&name]));
+        self.status = Some(fill(tr("Closed {}; what it loaded is freed"), &[&data(name)]));
     }
 
     /// "Close without saving?" for a session with changes.
@@ -7363,8 +7363,8 @@ impl RofLoxBoxApp {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.label(fill(tr("\"{}\" has changes that aren't saved."), &[&name]));
+            .show_in(ctx, |ui| {
+                ui.label(fill(tr("\"{}\" has changes that aren't saved."), &[&data(name)]));
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new(tr("Save and close")).strong()).clicked() {
                         answer = Some(Some(true));
@@ -7432,7 +7432,7 @@ impl RofLoxBoxApp {
                             session.add_grid(file, rofloxbox_audio::Grid { bpm, beats, bars });
                         }
                     }
-                    let warnings = session.warnings().join("; ");
+                    let warnings = Text::join(session.warnings().iter().cloned(), "; ");
                     if !warnings.is_empty() {
                         self.status = Some(fill(tr("Opened with differences: {}"), &[&warnings]));
                     }
@@ -7443,7 +7443,7 @@ impl RofLoxBoxApp {
                     // Edited as clips and lanes from now on; the recording
                     // itself is never written.
                     if let Err(err) = session.make_editable(&path) {
-                        self.status = Some(fill(tr("Could not open the session to edit: {}"), &[&format!("{:#}", err)]));
+                        self.status = Some(fill(tr("Could not open the session to edit: {}"), &[&crate::lang::why(&err)]));
                         return;
                     }
                     let mut editor = MixEditor::new(path, session);
@@ -7460,7 +7460,7 @@ impl RofLoxBoxApp {
                     }
                     self.edit_view.editor = Some(editor);
                 }
-                Err(err) => self.status = Some(fill(tr("Could not open the session: {}"), &[&format!("{:#}", err)])),
+                Err(err) => self.status = Some(fill(tr("Could not open the session: {}"), &[&crate::lang::why(&err)])),
             }
         }
         self.poll_stem_jobs(ctx);
@@ -7474,7 +7474,7 @@ impl RofLoxBoxApp {
                             editor.synced();
                             editor.played_stale = true;
                         }
-                        Err(err) => self.status = Some(fill(tr("Not synced again: {}"), &[&format!("{:#}", err)])),
+                        Err(err) => self.status = Some(fill(tr("Not synced again: {}"), &[&crate::lang::why(&err)])),
                     }
                 }
                 Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
@@ -7491,7 +7491,7 @@ impl RofLoxBoxApp {
                             self.status = Some(note);
                             super::collection_view::reveal(&dir);
                         }
-                        Err(err) => self.status = Some(fill(tr("Export failed: {}"), &[&format!("{:#}", err)])),
+                        Err(err) => self.status = Some(fill(tr("Export failed: {}"), &[&crate::lang::why(&err)])),
                     }
                 }
                 Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
@@ -7500,7 +7500,7 @@ impl RofLoxBoxApp {
         if let Some(render) = &editor.render {
             match render.done.try_recv() {
                 Ok(result) => {
-                    self.status = Some(result.unwrap_or_else(|e| format!("Render failed: {e:#}")));
+                    self.status = Some(result.unwrap_or_else(|e| fill(tr("Render failed: {}"), &[&crate::lang::why(&e)])));
                     editor.render = None;
                 }
                 Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
@@ -7674,7 +7674,7 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| editor.timeline(ui));
+                egui::CentralPanel::default().show_in(ctx, |ui| editor.timeline(ui));
             });
         };
         frame(&mut editor);
@@ -7752,7 +7752,7 @@ mod tests {
             };
             let t = Instant::now();
             let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| editor.timeline(ui));
+                egui::CentralPanel::default().show_in(ctx, |ui| editor.timeline(ui));
             });
             t.elapsed()
         };
@@ -7887,7 +7887,7 @@ mod tests {
         assert_eq!(editor.lanes[&setting][index].at, from);
         let raised = editor.lanes[&setting][index].value * 1.02;
         editor.lanes.get_mut(&setting).unwrap()[index].value = raised;
-        editor.commit(setting, before, "move point");
+        editor.commit(setting, before, keep!("move point"));
         let now = |at: u64| editor.value_at(setting, at);
         println!("clip {from}..{to}: start {:.4} → mid {:.4} → end {:.4}; after {:.4} (was {after:.4})", now(from), now((from + to) / 2), now(to - 4096), now(to));
         assert!((now(from) - raised).abs() < 1e-6, "the start raised");
@@ -7929,7 +7929,7 @@ mod tests {
         let by = (2.0 * editor.rate) as u64;
         let old = (span.from, end);
         let changes = move_fx(&editor.fx, &span, span.from + by, span.to + by);
-        editor.set_fx(changes, "move");
+        editor.set_fx(changes, keep!("move"));
         editor.move_clip_depth(old, span.from + by, end + by);
         let lane = &editor.lanes[&Setting::BeatFxDepth];
         assert!((lane_value(lane, span.from + by + 10) - 0.75).abs() < 1e-9, "{lane:?}");
@@ -8007,7 +8007,7 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+                egui::CentralPanel::default().show_in(ctx, |ui| {
                     area_width = ui.available_width() - LABELS;
                     editor.timeline(ui);
                 });
@@ -8057,7 +8057,7 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+                egui::CentralPanel::default().show_in(ctx, |ui| {
                     area_width = ui.available_width() - LABELS;
                     editor.timeline(ui);
                 });
@@ -8219,7 +8219,7 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| editor.timeline(ui));
+                egui::CentralPanel::default().show_in(ctx, |ui| editor.timeline(ui));
             });
         }
     }
@@ -8255,7 +8255,7 @@ mod tests {
         let second = editor.span_pieces(&spans[1]);
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].0, spans[1].from);
-        let labels: Vec<_> = editor.undo.iter().map(|c| c.label.as_str()).collect();
+        let labels: Vec<_> = editor.undo.iter().map(|c| &*c.label).collect();
         // The right click was on a play: just that play went.
         assert_eq!(labels, ["Deck 1 shrink", "Deck 1 split", "Deck 1 cut out play"]);
         for _ in 0..3 {

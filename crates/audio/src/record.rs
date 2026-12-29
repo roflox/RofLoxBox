@@ -5,6 +5,7 @@
 //! falls behind by more than the buffer, samples are counted as dropped
 //! rather than holding up the audio.
 
+use rofloxbox_lang::{fill, tr};
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -58,9 +59,9 @@ impl Recording {
     /// Creates the file and the writer; hand the tap to the engine.
     pub(crate) fn start(path: &Path, rate: u32) -> Result<(Self, RecordTap)> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            std::fs::create_dir_all(dir).with_context(|| fill(tr("creating {}"), &[&dir.display()]))?;
         }
-        let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+        let file = File::create(path).with_context(|| fill(tr("creating {}"), &[&path.display()]))?;
         let (producer, consumer) = rtrb::RingBuffer::new(rate as usize * 2 * BUFFER_SECS);
         let frames = Arc::new(AtomicU64::new(0));
         let dropped = Arc::new(AtomicU64::new(0));
@@ -104,13 +105,13 @@ impl Recording {
     /// of the tap.
     pub(crate) fn finish(mut self) -> Result<PathBuf> {
         if let Some(writer) = self.writer.take() {
-            writer.join().map_err(|_| anyhow::anyhow!("the recorder stopped unexpectedly"))??;
+            writer.join().map_err(|_| anyhow::anyhow!(tr("the recorder stopped unexpectedly")))??;
         }
         if let Some(writer) = self.session.take() {
             writer
                 .join()
-                .map_err(|_| anyhow::anyhow!("the session writer stopped unexpectedly"))?
-                .context("writing the session")?;
+                .map_err(|_| anyhow::anyhow!(tr("the session writer stopped unexpectedly")))?
+                .context(tr("writing the session"))?;
         }
         Ok(self.path.clone())
     }
@@ -156,14 +157,14 @@ fn write_wav(
 
 /// Writes interleaved stereo `samples` to a 24-bit WAV file at `path`.
 pub fn write_wav_file(path: &Path, rate: u32, samples: &[f32]) -> Result<()> {
-    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let file = File::create(path).with_context(|| fill(tr("creating {}"), &[&path.display()]))?;
     let mut out = BufWriter::with_capacity(1 << 16, file);
     write_header(&mut out, rate, samples.len() as u64 / 2)?;
     for &s in &samples[..samples.len() - samples.len() % 2] {
         let v = to_24_bit(s);
         out.write_all(&v.to_le_bytes()[..3])?;
     }
-    out.flush().with_context(|| format!("writing {}", path.display()))?;
+    out.flush().with_context(|| fill(tr("writing {}"), &[&path.display()]))?;
     Ok(())
 }
 
@@ -172,7 +173,7 @@ pub fn write_wav_file(path: &Path, rate: u32, samples: &[f32]) -> Result<()> {
 pub fn write_float_wav_file(path: &Path, rate: u32, samples: &[f32]) -> Result<()> {
     const CHANNELS: u16 = 2;
     const BYTES: u16 = 4;
-    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let file = File::create(path).with_context(|| fill(tr("creating {}"), &[&path.display()]))?;
     let mut out = BufWriter::with_capacity(1 << 16, file);
     let samples = &samples[..samples.len() - samples.len() % 2];
     let data = (samples.len() as u64 * u64::from(BYTES)).min(u64::from(u32::MAX - 50)) as u32;
@@ -196,7 +197,7 @@ pub fn write_float_wav_file(path: &Path, rate: u32, samples: &[f32]) -> Result<(
     for &s in samples {
         out.write_all(&s.to_le_bytes())?;
     }
-    out.flush().with_context(|| format!("writing {}", path.display()))?;
+    out.flush().with_context(|| fill(tr("writing {}"), &[&path.display()]))?;
     Ok(())
 }
 

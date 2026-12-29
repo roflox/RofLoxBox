@@ -1,5 +1,6 @@
 //! MIDI input ports.
 
+use rofloxbox_lang::{data, fill, tr};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use anyhow::{Result, anyhow};
@@ -72,7 +73,7 @@ impl MidiInput {
             .ports()
             .into_iter()
             .find(|port| input.port_name(port).is_ok_and(|name| name == port_name))
-            .ok_or_else(|| anyhow!("MIDI port {port_name} not found"))?;
+            .ok_or_else(|| anyhow!(fill(tr("MIDI port {} not found"), &[&data(port_name.to_owned())])))?;
         let (tx, messages) = channel();
         let fast: std::sync::Arc<std::sync::Mutex<Option<FastPath>>> = Default::default();
         let hook = fast.clone();
@@ -95,7 +96,7 @@ impl MidiInput {
                 },
                 tx,
             )
-            .map_err(|err| anyhow!("connecting to {port_name}: {err}"))?;
+            .map_err(|err| anyhow!(fill(tr("connecting to {}: {}"), &[&data(port_name.to_owned()), &data(err.to_string())])))?;
         Ok(Self { port: port_name.to_owned(), fast, messages, _connection: connection })
     }
 
@@ -166,11 +167,11 @@ impl MidiOutput {
                     output.port_name(p).is_ok_and(|n| n.contains(name) || name.contains(&n))
                 })
             })
-            .ok_or_else(|| anyhow!("no MIDI output for {name}"))?
+            .ok_or_else(|| anyhow!(fill(tr("no MIDI output for {}"), &[&data(name.to_owned())])))?
             .clone();
         let connection = output
             .connect(&port, "rofloxbox-out")
-            .map_err(|err| anyhow!("connecting to {name}: {err}"))?;
+            .map_err(|err| anyhow!(fill(tr("connecting to {}: {}"), &[&data(name.to_owned()), &data(err.to_string())])))?;
         Ok(Self { connection })
     }
 

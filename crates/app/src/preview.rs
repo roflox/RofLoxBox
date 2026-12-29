@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use rofloxbox_formats::anlz::{AnlzFile, CueListKind};
-use eframe::egui::{self, Color32, Painter, Rect, Stroke, pos2};
+use crate::gui::{self as egui, Color32, Painter, Rect, Stroke, pos2};
 
 use crate::waveform::{Column, WaveformData};
 

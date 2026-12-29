@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use eframe::egui;
+use crate::gui as egui;
 
 use crate::browser::TrackDrag;
 

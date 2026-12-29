@@ -1,5 +1,6 @@
 //! Decoding audio files into memory.
 
+use rofloxbox_lang::{fill, tr};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
@@ -214,7 +215,7 @@ impl Frames for TrackAudio {
 /// Decodes a whole file. Mono is duplicated to both channels; channels beyond
 /// the first two are dropped.
 pub fn decode_file(path: &Path) -> Result<TrackAudio> {
-    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let file = std::fs::File::open(path).with_context(|| fill(tr("opening {}"), &[&path.display()]))?;
     let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
     let mut hint = Hint::new();
     if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
@@ -222,18 +223,18 @@ pub fn decode_file(path: &Path) -> Result<TrackAudio> {
     }
     let mut format = symphonia::default::get_probe()
         .probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())
-        .with_context(|| format!("unsupported audio file {}", path.display()))?;
+        .with_context(|| fill(tr("unsupported audio file {}"), &[&path.display()]))?;
 
     let track = format
         .first_track_known_codec(TrackType::Audio)
-        .ok_or_else(|| anyhow!("no audio track in {}", path.display()))?;
+        .ok_or_else(|| anyhow!(fill(tr("no audio track in {}"), &[&path.display()])))?;
     let track_id = track.id;
     let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else {
-        return Err(anyhow!("no audio codec parameters in {}", path.display()));
+        return Err(anyhow!(fill(tr("no audio codec parameters in {}"), &[&path.display()])));
     };
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(&params, &decoder_options())
-        .context("no decoder for this codec")?;
+        .context(tr("no decoder for this codec"))?;
 
     let depth = depth_of(&params);
     let mut sample_rate = params.sample_rate.unwrap_or(44_100);
@@ -252,7 +253,7 @@ pub fn decode_file(path: &Path) -> Result<TrackAudio> {
             {
                 break;
             }
-            Err(err) => return Err(err).context("reading audio"),
+            Err(err) => return Err(err).context(tr("reading audio")),
         };
         if packet.track_id != track_id {
             continue;
@@ -261,7 +262,7 @@ pub fn decode_file(path: &Path) -> Result<TrackAudio> {
             Ok(buffer) => buffer,
             // A damaged packet is skipped rather than ending the track.
             Err(SymphoniaError::DecodeError(_)) => continue,
-            Err(err) => return Err(err).context("decoding audio"),
+            Err(err) => return Err(err).context(tr("decoding audio")),
         };
         sample_rate = buffer.spec().rate();
         let channels = buffer.spec().channels().count().max(1);

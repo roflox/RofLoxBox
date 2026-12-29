@@ -13,7 +13,7 @@ mod session;
 mod stems;
 mod stretch;
 
-pub use decode::{
+pub use decode::{Depth, 
     BandSplit, Frames, TrackAudio, band_waveform, band_waveform_at, decode_file, peak_waveform,
     peak_waveform_at,
 };

@@ -7,6 +7,7 @@
 //! written last, so a model shows up only once everything it needs is
 //! there.
 
+use crate::lang::{Msg, Text, data, fill, keep, msg, tr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -39,7 +40,7 @@ pub struct BuiltIn {
     pub name: &'static str,
     pub stems: &'static [&'static str],
     /// Shown beside it before it is downloaded.
-    pub about: &'static str,
+    pub about: Option<Msg>,
     /// Meta's checkpoints, one per network.
     networks: &'static [Remote],
     toml: &'static str,
@@ -56,12 +57,12 @@ const fn ft(name: &'static str, sha256: &'static str) -> Remote {
     Remote { name, bytes: 84_141_271, sha256 }
 }
 
-pub const BUILT_IN: [BuiltIn; 3] = [
+pub static BUILT_IN: [BuiltIn; 3] = [
     BuiltIn {
         id: "built-in-htdemucs",
         name: "Demucs htdemucs",
         stems: &["drums", "bass", "other", "vocals"],
-        about: "",
+        about: None,
         networks: &[Remote {
             name: "955717e8-8726e21a.th",
             bytes: 84_141_911,
@@ -77,7 +78,7 @@ networks = [{ file = "955717e8-8726e21a.th" }]
         id: "built-in-htdemucs-6s",
         name: "Demucs htdemucs_6s",
         stems: &["drums", "bass", "other", "vocals", "guitar", "piano"],
-        about: "",
+        about: None,
         networks: &[Remote {
             name: "5c90dfd2-34c22ccb.th",
             bytes: 54_996_327,
@@ -93,7 +94,7 @@ networks = [{ file = "5c90dfd2-34c22ccb.th" }]
         id: "built-in-htdemucs-ft",
         name: "Demucs htdemucs_ft",
         stems: &["drums", "bass", "other", "vocals"],
-        about: "better, 4× slower",
+        about: Some(msg("better, 4× slower")),
         networks: &[
             ft(
                 "f7e0c4bc-ba3fe64a.th",
@@ -132,7 +133,7 @@ pub struct Download {
     done: Arc<AtomicU64>,
     total: u64,
     stop: Arc<AtomicBool>,
-    result: Arc<Mutex<Option<Result<(), String>>>>,
+    result: Arc<Mutex<Option<Result<(), Text>>>>,
 }
 
 impl Download {
@@ -146,7 +147,7 @@ impl Download {
         std::thread::Builder::new()
             .name("stems download".into())
             .spawn(move || {
-                let outcome = install(model, &models, &d, &s).map_err(|e| format!("{e:#}"));
+                let outcome = install(model, &models, &d, &s).map_err(|e| crate::lang::why(&e));
                 if let Ok(mut r) = r.lock() {
                     *r = Some(outcome);
                 }
@@ -161,7 +162,7 @@ impl Download {
     }
 
     /// `Some` once finished: done, or why not.
-    pub fn finished(&self) -> Option<Result<(), String>> {
+    pub fn finished(&self) -> Option<Result<(), Text>> {
         self.result.lock().ok()?.clone()
     }
 
@@ -172,7 +173,7 @@ impl Download {
 
 fn install(model: &BuiltIn, models: &Path, done: &AtomicU64, stop: &AtomicBool) -> Result<()> {
     let dir = models.join(model.id);
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::create_dir_all(&dir).with_context(|| fill(tr("creating {}"), &[&dir.display()]))?;
     for network in model.networks {
         let file = dir.join(network.name);
         let before = done.load(Ordering::Relaxed);
@@ -183,7 +184,7 @@ fn install(model: &BuiltIn, models: &Path, done: &AtomicU64, stop: &AtomicBool) 
         done.store(before + network.bytes, Ordering::Relaxed);
     }
     let toml = dir.join(MODEL_FILE);
-    std::fs::write(&toml, model.toml).with_context(|| format!("writing {}", toml.display()))
+    std::fs::write(&toml, model.toml).with_context(|| fill(tr("writing {}"), &[&toml.display()]))
 }
 
 /// Downloads `url` to `to` (by way of a `.part` file), counting its bytes
@@ -200,7 +201,7 @@ fn fetch(url: &str, remote: &Remote, to: &Path, done: &AtomicU64, stop: &AtomicB
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .context("downloading needs curl")?;
+        .context(tr("downloading needs curl"))?;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -209,7 +210,7 @@ fn fetch(url: &str, remote: &Remote, to: &Path, done: &AtomicU64, stop: &AtomicB
             let _ = child.kill();
             let _ = child.wait();
             let _ = std::fs::remove_file(&part);
-            bail!("stopped");
+            bail!(keep!("stopped"));
         }
         let bytes = std::fs::metadata(&part).map_or(0, |m| m.len());
         done.store(start + bytes.min(remote.bytes), Ordering::Relaxed);
@@ -223,16 +224,16 @@ fn fetch(url: &str, remote: &Remote, to: &Path, done: &AtomicU64, stop: &AtomicB
         }
         let _ = std::fs::remove_file(&part);
         if error.contains("404") {
-            bail!("{} is no longer where it was published ({url})", remote.name);
+            bail!(fill(tr("{} is no longer where it was published ({})"), &[&keep!("{}", remote.name), &data(url.to_owned())]));
         }
-        bail!("downloading {}: {}", remote.name, error.trim());
+        bail!(fill(tr("downloading {}: {}"), &[&keep!("{}", remote.name), &data(error.trim().to_owned())]));
     }
     let hash = sha256_file(&part)?;
     if hash != remote.sha256 {
         let _ = std::fs::remove_file(&part);
-        bail!("{} did not arrive whole (its checksum is wrong); try again", remote.name);
+        bail!(fill(tr("{} did not arrive whole (its checksum is wrong); try again"), &[&keep!("{}", remote.name)]));
     }
-    std::fs::rename(&part, to).with_context(|| format!("keeping {}", to.display()))?;
+    std::fs::rename(&part, to).with_context(|| fill(tr("keeping {}"), &[&to.display()]))?;
     done.store(start + remote.bytes, Ordering::Relaxed);
     Ok(())
 }
@@ -241,7 +242,7 @@ fn fetch(url: &str, remote: &Remote, to: &Path, done: &AtomicU64, stop: &AtomicB
 fn sha256_file(path: &Path) -> Result<String> {
     use std::io::Read;
     let mut file =
-        std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        std::fs::File::open(path).with_context(|| fill(tr("opening {}"), &[&path.display()]))?;
     let mut hasher = Sha256::default();
     let mut buffer = vec![0u8; 1 << 20];
     loop {

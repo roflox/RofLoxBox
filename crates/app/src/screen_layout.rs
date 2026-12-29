@@ -2,7 +2,7 @@
 //! vertical waveforms and the mixer, as columns of stacked blocks. Saved in
 //! the config; rearranged by dragging in layout-editing mode.
 
-use crate::lang::tr;
+use crate::lang::{Text, tr};
 use serde::{Deserialize, Serialize};
 
 /// One piece of the main screen.
@@ -23,7 +23,7 @@ impl ScreenBlock {
     pub const ALL: [ScreenBlock; 5] =
         [Self::LeftDecks, Self::LeftWaves, Self::Mixer, Self::RightWaves, Self::RightDecks];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
             Self::LeftDecks => tr("Left decks"),
             Self::LeftWaves => tr("Left waveforms"),
@@ -68,7 +68,7 @@ impl Default for ScreenLayout {
 
 impl ScreenLayout {
     /// Ready-made arrangements: (name, layout).
-    pub fn built_in() -> [(&'static str, ScreenLayout); 3] {
+    pub fn built_in() -> [(Text, ScreenLayout); 3] {
         use ScreenBlock as B;
         [
             (tr("Mixer in the middle"), Self::default()),

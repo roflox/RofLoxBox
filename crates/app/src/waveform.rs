@@ -2,9 +2,10 @@
 //! computed from the audio, and drawn into egui with cue markers and the
 //! deck's EQ applied.
 
-use crate::lang::tr;
+use crate::gui::{Write as _};
+use crate::lang::{Text, data, keep, tr};
 use rofloxbox_formats::anlz::{AnlzFile, Waveform as AnlzWaveform, WaveformKind};
-use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
+use crate::gui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 
 /// Columns per second in rekordbox's detail waveforms.
 pub const COLUMNS_PER_SECOND: f64 = 150.0;
@@ -59,7 +60,7 @@ pub enum WaveformDrawing {
 impl WaveformDrawing {
     pub const ALL: [Self; 4] = [Self::Soft, Self::Classic, Self::Simple, Self::Simplest];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
             Self::Soft => tr("Soft"),
             Self::Classic => tr("Classic"),
@@ -69,7 +70,7 @@ impl WaveformDrawing {
     }
 
     /// What it is, for Preferences.
-    pub fn description(self) -> &'static str {
+    pub fn description(self) -> Text {
         match self {
             Self::Soft => tr("The waveform's top and bottom, a lighter core, soft tips"),
             Self::Classic => tr("The waveform's top and bottom in plain colours"),
@@ -533,7 +534,7 @@ pub fn draw_detail(
     }
 
     let use_bands = style == WaveformStyle::ThreeBand && data.has_bands();
-    let mut mesh = eframe::egui::Mesh::default();
+    let mut mesh = crate::gui::Mesh::default();
     // RGB pixel columns: where along, extent up and down, colour.
     let mut rgb: Vec<(f32, f32, f32, Color32)> = Vec::with_capacity(length as usize);
     let drawing = drawing.shape();
@@ -663,7 +664,7 @@ pub fn draw_detail(
             let a = along_of(start).max(2.0);
             if a < length - 30.0 {
                 let pos = axes.at(a + 3.0, breadth - 2.0);
-                painter.text(pos, Align2::LEFT_BOTTOM, "LOOP", FontId::proportional(11.0), color);
+                painter.write(pos, Align2::LEFT_BOTTOM, keep!("LOOP"), FontId::proportional(11.0), color);
             }
         }
     }
@@ -708,7 +709,7 @@ pub fn draw_detail(
             axes.line(painter, a, 0.0, breadth, Stroke::new(2.0_f32, SLIP_NEEDLE));
             let pos = axes.at(a + 3.0, 2.0);
             let font = FontId::proportional(10.0);
-            painter.text(pos, Align2::LEFT_TOP, "SLIP", font, SLIP_NEEDLE);
+            painter.write(pos, Align2::LEFT_TOP, keep!("SLIP"), font, SLIP_NEEDLE);
         }
     }
     axes.line(painter, center, 0.0, breadth, Stroke::new(2.0_f32, Color32::from_rgb(255, 60, 60)));
@@ -755,7 +756,7 @@ fn draw_sections(
             let stroke = Stroke::new(2.0_f32, color.gamma_multiply(0.75));
             axes.line(painter, from, 0.0, breadth - strip, stroke);
             let at = axes.at(from + 3.0, breadth - strip - 2.0);
-            let galley = painter.layout_no_wrap(section.kind.label(), font.clone(), color);
+            let galley = painter.one_line(section.kind.label(), font.clone(), color);
             let size = galley.size();
             let back = Rect::from_min_size(at - vec2(1.0, size.y), size + vec2(2.0, 0.0));
             painter.rect_filled(back, 2.0, Color32::from_black_alpha(150));
@@ -773,7 +774,7 @@ fn draw_sections(
     if let Some((index, bar, bars)) = current {
         let section = markers.sections[index];
         let text = format!("{} \u{2212}{}", section.kind.label(), bars + 1 - bar);
-        let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
+        let galley = painter.one_line(data(text), font, Color32::WHITE);
         let at = axes.at(length / 2.0 + 6.0, breadth - strip - 2.0);
         let size = galley.size();
         let back = Rect::from_min_size(at - vec2(2.0, size.y), size + vec2(4.0, 0.0));
@@ -814,7 +815,7 @@ pub fn draw_overview(
             span,
             0.0,
             Stroke::new(1.5_f32, color),
-            eframe::egui::StrokeKind::Inside,
+            crate::gui::StrokeKind::Inside,
         );
     }
     let n = data.overview.len() as f32;
@@ -871,7 +872,7 @@ pub fn draw_overview(
 /// middle out to both tips.
 #[allow(clippy::too_many_arguments)]
 fn gradient_column(
-    mesh: &mut eframe::egui::Mesh,
+    mesh: &mut crate::gui::Mesh,
     axes: Axes,
     along: f32,
     mid: f32,
@@ -899,7 +900,7 @@ const MAX_STOPS: usize = 8;
 
 /// A one-point-wide strip at `along` through `stops` (across, colour),
 /// shaded between them; neighbouring pieces share their vertices.
-fn column_strip(mesh: &mut eframe::egui::Mesh, axes: Axes, along: f32, stops: &[(f32, Color32)]) {
+fn column_strip(mesh: &mut crate::gui::Mesh, axes: Axes, along: f32, stops: &[(f32, Color32)]) {
     let first = mesh.vertices.len() as u32;
     for &(across, color) in stops {
         mesh.colored_vertex(axes.at(along, across), color);
@@ -935,10 +936,10 @@ fn flag(painter: &Painter, top_left: Pos2, letter: char, color: Color32, size: f
     } else {
         Color32::WHITE
     };
-    painter.text(
+    painter.write(
         rect.center(),
         Align2::CENTER_CENTER,
-        letter,
+        data(letter),
         FontId::proportional(size * 0.8),
         text,
     );

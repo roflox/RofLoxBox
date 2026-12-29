@@ -1,5 +1,6 @@
 //! What controls can do, and what controllers can show.
 
+use rofloxbox_lang::{Text, fill, keep, tr};
 use std::fmt;
 use std::str::FromStr;
 
@@ -44,16 +45,16 @@ impl PadMode {
         Self::KeyShift,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            Self::HotCue => "HOT CUE",
-            Self::Keyboard => "KEYBOARD",
-            Self::Stems => "STEMS",
-            Self::PadFx => "PAD FX",
-            Self::BeatJump => "BEAT JUMP",
-            Self::BeatLoop => "BEAT LOOP",
-            Self::Sampler => "SAMPLER",
-            Self::KeyShift => "KEY SHIFT",
+            Self::HotCue => keep!("HOT CUE"),
+            Self::Keyboard => keep!("KEYBOARD"),
+            Self::Stems => keep!("STEMS"),
+            Self::PadFx => keep!("PAD FX"),
+            Self::BeatJump => keep!("BEAT JUMP"),
+            Self::BeatLoop => keep!("BEAT LOOP"),
+            Self::Sampler => keep!("SAMPLER"),
+            Self::KeyShift => keep!("KEY SHIFT"),
         }
     }
 
@@ -189,6 +190,8 @@ pub enum DeckAction {
     /// Always halve / double the active loop (for a button of its own).
     LoopResizeHalf,
     LoopResizeDouble,
+    /// The same with a knob: a step halves or doubles it.
+    LoopSizeTurn,
     /// Beat-jump pads 0–7: back/forward pairs of 1, 2, 4 and 8 beats,
     /// scaled by the deck's jump range.
     BeatJump(u8),
@@ -265,6 +268,11 @@ pub enum DeckAction {
 
 /// The stem parts, as rekordbox names them on the controllers.
 pub const STEM_PARTS: [&str; 4] = ["VOCAL", "INST", "BASS", "DRUMS"];
+
+/// A part's name as shown, the same in every language.
+pub fn stem_part(part: usize) -> Text {
+    keep!("{}", STEM_PARTS.get(part).unwrap_or(&""))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GlobalAction {
@@ -361,6 +369,7 @@ impl DeckAction {
             LoopDouble,
             LoopResizeHalf,
             LoopResizeDouble,
+            LoopSizeTurn,
         ]);
         all.extend((0..8).map(BeatJump));
         all.extend([BeatJumpBack, BeatJumpForward, BeatJumpRangeHalf, BeatJumpRangeDouble]);
@@ -436,6 +445,7 @@ impl DeckAction {
             LoopDouble => "loop_double".into(),
             LoopResizeHalf => "loop_resize_half".into(),
             LoopResizeDouble => "loop_resize_double".into(),
+            LoopSizeTurn => "loop_size_turn".into(),
             BeatJump(n) => format!("beat_jump_{}", n + 1),
             BeatJumpBack => "beat_jump_back".into(),
             BeatJumpForward => "beat_jump_forward".into(),
@@ -491,7 +501,7 @@ impl DeckAction {
             TempoFader | Volume | Trim | EqLow | EqMid | EqHigh | Filter | PartLevel(_) => {
                 ActionKind::Absolute
             }
-            JogTurn | JogScratch | JogSearch => ActionKind::Relative,
+            JogTurn | JogScratch | JogSearch | LoopSizeTurn => ActionKind::Relative,
             _ => ActionKind::Button,
         }
     }
@@ -702,13 +712,13 @@ impl fmt::Display for Action {
 }
 
 impl FromStr for Action {
-    type Err = String;
+    type Err = Text;
 
-    fn from_str(text: &str) -> Result<Self, String> {
+    fn from_str(text: &str) -> Result<Self, Text> {
         Action::all()
             .into_iter()
             .find(|action| action.to_string() == text)
-            .ok_or_else(|| format!("unknown action {text:?}"))
+            .ok_or_else(|| fill(tr("unknown action {}"), &[&keep!("{:?}", text)]))
     }
 }
 
@@ -915,16 +925,16 @@ impl fmt::Display for Feedback {
 }
 
 impl FromStr for Feedback {
-    type Err = String;
+    type Err = Text;
 
-    fn from_str(text: &str) -> Result<Self, String> {
+    fn from_str(text: &str) -> Result<Self, Text> {
         (0..DECKS)
             .flat_map(|deck| {
                 DeckFeedback::all().into_iter().map(move |what| Feedback::Deck(deck, what))
             })
             .chain(GlobalFeedback::all().into_iter().map(Feedback::Global))
             .find(|f| f.to_string() == text)
-            .ok_or_else(|| format!("unknown feedback {text:?}"))
+            .ok_or_else(|| fill(tr("unknown feedback {}"), &[&keep!("{:?}", text)]))
     }
 }
 

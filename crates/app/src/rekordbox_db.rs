@@ -10,6 +10,7 @@
 //! the passphrase: it is fetched from the pyrekordbox project, which
 //! publishes it (or entered in Preferences), and kept in the settings.
 
+use crate::lang::{data, fill, keep, tr};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -57,7 +58,7 @@ pub fn open_any(path: &Path, saved: &str) -> Result<Opened> {
         Err(err) => return Err(first.unwrap_or(err)),
     };
     if fetched == saved {
-        return Err(first.unwrap_or_else(|| anyhow::anyhow!("the key doesn't fit")));
+        return Err(first.unwrap_or_else(|| anyhow::anyhow!(tr("the key doesn't fit"))));
     }
     open(path, &fetched)
 }
@@ -77,9 +78,9 @@ pub fn fetch_key() -> Result<String> {
             .args(["-fsSL", "--max-time", "15", url])
             .stdin(std::process::Stdio::null())
             .output()
-            .context("downloading the rekordbox key needs curl")?;
+            .context(tr("downloading the rekordbox key needs curl"))?;
         if !output.status.success() {
-            bail!("couldn't download {url}: {}", String::from_utf8_lossy(&output.stderr).trim());
+            bail!(fill(tr("couldn't download {}: {}"), &[&data(url.to_owned()), &data(String::from_utf8_lossy(&output.stderr).trim().to_owned())]));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     };
@@ -90,19 +91,19 @@ pub fn fetch_key() -> Result<String> {
         Some(line[start..start + line[start..].find('"')?].to_owned())
     };
     let (Some(blob), Some(mask)) = (quoted("BLOB = "), quoted("BLOB_KEY = ")) else {
-        bail!("pyrekordbox no longer publishes the rekordbox key where RofLoxBox looks");
+        bail!(tr("pyrekordbox no longer publishes the rekordbox key where RofLoxBox looks"));
     };
     deobfuscate(&blob, mask.as_bytes())
 }
 
 fn deobfuscate(blob: &str, mask: &[u8]) -> Result<String> {
     use std::io::Read;
-    let data = base85(blob).context("pyrekordbox's key isn't readable")?;
+    let data = base85(blob).context(tr("pyrekordbox's key isn't readable"))?;
     let xored: Vec<u8> = data.iter().zip(mask.iter().cycle()).map(|(b, m)| b ^ m).collect();
     let mut key = String::new();
     flate2::read::ZlibDecoder::new(xored.as_slice())
         .read_to_string(&mut key)
-        .context("pyrekordbox's key isn't readable")?;
+        .context(tr("pyrekordbox's key isn't readable"))?;
     Ok(key)
 }
 
@@ -132,18 +133,18 @@ fn base85(text: &str) -> Option<Vec<u8>> {
 /// its write-ahead log are seen too).
 pub(crate) fn connect(path: &Path, key: &str, write: bool) -> Result<rusqlite::Connection> {
     if !path.is_file() {
-        bail!("no rekordbox library at {}", path.display());
+        bail!(fill(tr("no rekordbox library at {}"), &[&path.display()]));
     }
     // Opened to write even to read: a read-only connection leaves the
     // write-ahead log's files behind, while rekordbox and SQLite tidy them
     // up on closing. Reading, SQLite refuses any change.
     let db =
-        rusqlite::Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        rusqlite::Connection::open(path).with_context(|| fill(tr("opening {}"), &[&path.display()]))?;
     db.pragma_update(None, "key", key.trim())?;
     db.busy_timeout(std::time::Duration::from_secs(3))?;
     // The key is only tried with the first read.
     db.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
-        .map_err(|_| anyhow::anyhow!("the key doesn't open this rekordbox library"))?;
+        .map_err(|_| anyhow::anyhow!(tr("the key doesn't open this rekordbox library")))?;
     if !write {
         db.pragma_update(None, "query_only", true)?;
     }
@@ -154,7 +155,7 @@ pub(crate) fn connect(path: &Path, key: &str, write: bool) -> Result<rusqlite::C
 fn open(path: &Path, key: &str) -> Result<Opened> {
     let db = connect(path, key, false)?;
     let share = path.parent().unwrap_or(Path::new("")).join("share");
-    let library = read(&db, &share).with_context(|| format!("reading {}", path.display()))?;
+    let library = read(&db, &share).with_context(|| fill(tr("reading {}"), &[&path.display()]))?;
     Ok(Opened { library, key: key.to_owned(), count: change_count(&db)? })
 }
 
@@ -167,12 +168,12 @@ const DEFAULTS: &str = include_str!("library_defaults.sql");
 /// Refuses a library already there. Returns its change count.
 pub fn create(path: &Path, key: &str) -> Result<i64> {
     if path.exists() {
-        bail!("there is a library at {} already", path.display());
+        bail!(fill(tr("there is a library at {} already"), &[&path.display()]));
     }
-    let dir = path.parent().context("a library needs a folder")?;
+    let dir = path.parent().context(tr("a library needs a folder"))?;
     std::fs::create_dir_all(dir.join("share"))?;
     let db =
-        rusqlite::Connection::open(path).with_context(|| format!("creating {}", path.display()))?;
+        rusqlite::Connection::open(path).with_context(|| fill(tr("creating {}"), &[&path.display()]))?;
     db.pragma_update(None, "key", key.trim())?;
     let made = (|| -> Result<i64> {
         let now = now();
@@ -180,7 +181,7 @@ pub fn create(path: &Path, key: &str) -> Result<i64> {
         db.execute_batch(&DEFAULTS.replace("{now}", &now))?;
         let random = |n: usize| -> Result<Vec<u8>> {
             let mut b = vec![0u8; n];
-            getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no random numbers: {e}"))?;
+            getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!(keep!("no random numbers: {e}")))?;
             Ok(b)
         };
         let uuid = || -> Result<String> {
@@ -331,7 +332,7 @@ impl Backup {
             std::fs::create_dir_all(dir)?;
         }
         std::fs::copy(original, &copy)
-            .with_context(|| format!("backing up {}", original.display()))?;
+            .with_context(|| fill(tr("backing up {}"), &[&original.display()]))?;
         Ok(())
     }
 }
@@ -361,14 +362,14 @@ pub(crate) fn write<T>(
     let mut db = connect(path, passphrase, true)?;
     let backup =
         backups.join(format!("master-{}", chrono::Local::now().format("%Y%m%d-%H%M%S-%3f")));
-    std::fs::create_dir_all(&backup).with_context(|| format!("creating {}", backup.display()))?;
+    std::fs::create_dir_all(&backup).with_context(|| fill(tr("creating {}"), &[&backup.display()]))?;
     // The library as it is, write-ahead log and all (nothing writes it now).
     for (from, name) in
         [(path.to_path_buf(), "master.db"), (path.with_extension("db-wal"), "master.db-wal")]
     {
         if from.is_file() {
             std::fs::copy(&from, backup.join(name))
-                .with_context(|| format!("backing up to {}", backup.display()))?;
+                .with_context(|| fill(tr("backing up to {}"), &[&backup.display()]))?;
         }
     }
     let tx = db.transaction()?;
@@ -386,7 +387,7 @@ pub(crate) fn write<T>(
     )?;
     let integrity: String = tx.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
     if integrity != "ok" {
-        bail!("the changed library didn't check out ({integrity}); nothing was written");
+        bail!(fill(tr("the changed library didn't check out ({}); nothing was written"), &[&data(integrity)]));
     }
     tx.commit()?;
     // Closing moves the write-ahead log into the file, as rekordbox does.

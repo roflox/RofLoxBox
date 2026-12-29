@@ -1,6 +1,7 @@
 //! Listening to a session (EDIT mode): the mixer plays it offline, ahead
 //! of time, into a queue that an output stream of its own plays from.
 
+use rofloxbox_lang::{data, fill, keep, tr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,7 +33,7 @@ struct Shared {
     rendered: AtomicBool,
     /// …and heard.
     drained: AtomicBool,
-    error: Mutex<Option<String>>,
+    error: Mutex<Option<rofloxbox_lang::Text>>,
 }
 
 impl SessionPlayer {
@@ -44,7 +45,7 @@ impl SessionPlayer {
         let rate = session.sample_rate();
         let device = Engine::find_device(device)?;
         let default =
-            device.default_output_config().context("reading the device's output format")?;
+            device.default_output_config().context(tr("reading the device's output format"))?;
         let usable = |f: SampleFormat| {
             matches!(f, SampleFormat::F32 | SampleFormat::I16 | SampleFormat::I32)
         };
@@ -73,7 +74,7 @@ impl SessionPlayer {
             SampleFormat::F32 => build::<f32>(&device, config, output)?,
             SampleFormat::I16 => build::<i16>(&device, config, output)?,
             SampleFormat::I32 => build::<i32>(&device, config, output)?,
-            other => bail!("unsupported sample format {other}"),
+            other => bail!(fill(tr("unsupported sample format {}"), &[&data(other.to_string())])),
         };
         let mixing = shared.clone();
         std::thread::Builder::new()
@@ -83,11 +84,11 @@ impl SessionPlayer {
                     && !mixing.stop.load(Ordering::Relaxed)
                 {
                     *mixing.error.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(format!("{err:#}"));
+                        Some(rofloxbox_lang::why(&err));
                 }
                 mixing.rendered.store(true, Ordering::Relaxed);
             })
-            .context("starting the session player")?;
+            .context(tr("starting the session player"))?;
         stream.play()?;
         Ok(Self { shared, _stream: stream })
     }
@@ -108,7 +109,7 @@ impl SessionPlayer {
         rendered && (!self.ready() || self.shared.drained.load(Ordering::Relaxed))
     }
 
-    pub fn error(&self) -> Option<String> {
+    pub fn error(&self) -> Option<rofloxbox_lang::Text> {
         self.shared.error.lock().ok()?.clone()
     }
 }
@@ -127,7 +128,7 @@ fn play_into(
     shared: &Shared,
 ) -> Result<()> {
     let mut clock = 0u64;
-    let stopped = || anyhow!("stopped");
+    let stopped = || anyhow!(keep!("stopped"));
     session.render_from(from, |buffer| {
         if shared.stop.load(Ordering::Relaxed) {
             return Err(stopped());
