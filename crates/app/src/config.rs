@@ -513,6 +513,8 @@ pub struct Preferences {
     /// How far scrolling over a knob turns it: 1.0 turns it fully in about
     /// 4 wheel notches' worth (200 points); 0 doesn't turn knobs.
     pub knob_scroll: f32,
+    /// The same for the faders and the crossfader; 0 doesn't move them.
+    pub fader_scroll: f32,
     /// EQ mode: low shelf, mid peak and high shelf in Hz.
     pub eq_low_hz: f32,
     pub eq_mid_hz: f32,
@@ -613,6 +615,7 @@ impl Default for Preferences {
             scroll_zoom: true,
             check_updates: true,
             knob_scroll: 1.0,
+            fader_scroll: 0.4,
             eq_low_hz: 70.0,
             eq_mid_hz: 1_000.0,
             eq_high_hz: 13_000.0,

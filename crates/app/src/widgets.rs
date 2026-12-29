@@ -23,10 +23,17 @@ const START: f32 = 0.75 * PI;
 /// `f32` bits; 1.0 turns a knob through its whole range in 200 points of
 /// scrolling, about four wheel notches.
 static KNOB_SCROLL: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
+/// The same for faders (Preferences → Mixer): 0.4 by default.
+static FADER_SCROLL: AtomicU32 = AtomicU32::new(0x3ecc_cccd); // 0.4
 
 /// Sets how far scrolling over a knob turns it; 0 turns scrolling off.
 pub fn set_knob_scroll(sensitivity: f32) {
     KNOB_SCROLL.store(sensitivity.max(0.0).to_bits(), Ordering::Relaxed);
+}
+
+/// Sets how far scrolling over a fader moves it; 0 turns scrolling off.
+pub fn set_fader_scroll(sensitivity: f32) {
+    FADER_SCROLL.store(sensitivity.max(0.0).to_bits(), Ordering::Relaxed);
 }
 
 /// A rotary knob. Drag up/down or scroll over it to turn (hold Shift for
@@ -115,6 +122,46 @@ pub fn knob(
     response
 }
 
+/// macOS "natural" scrolling hands over the wheel the other way round; faders
+/// should still go up when you scroll up, like rekordbox's. Asked of the system
+/// once (on if the setting was never changed).
+fn natural_scrolling() -> bool {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        static NATURAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *NATURAL.get_or_init(|| {
+            std::process::Command::new("defaults")
+                .args(["read", "-g", "com.apple.swipescrolldirection"])
+                .output()
+                .map_or(true, |out| String::from_utf8_lossy(&out.stdout).trim() != "0")
+        })
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    false
+}
+
+/// The mouse wheel over a fader as a share of its whole range (the fader
+/// sensitivity in Preferences; Shift for fine). The widget takes the scroll, so a list or
+/// panel around it stays put. 0.0 when the pointer is elsewhere.
+fn wheel_share(ui: &Ui, response: &Response) -> f32 {
+    let sensitivity = f32::from_bits(FADER_SCROLL.load(Ordering::Relaxed));
+    if !response.hovered() || sensitivity <= 0.0 {
+        return 0.0;
+    }
+    let (delta, fine) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers.shift));
+    // Shift turns a wheel's vertical scroll into horizontal on some systems.
+    let delta = if delta.y != 0.0 { delta.y } else { delta.x };
+    if delta == 0.0 {
+        return 0.0;
+    }
+    ui.input_mut(|i| {
+        i.smooth_scroll_delta = Vec2::ZERO;
+        i.raw_scroll_delta = Vec2::ZERO;
+    });
+    let share = delta * sensitivity / if fine { 800.0 } else { 200.0 };
+    if natural_scrolling() { -share } else { share }
+}
+
 /// A vertical fader with a cap, 0.0 (bottom) … 1.0 (top).
 pub fn fader(ui: &mut Ui, value: &mut f32, height: f32) -> Response {
     let (rect, mut response) = ui.allocate_exact_size(vec2(26.0, height), Sense::click_and_drag());
@@ -128,6 +175,11 @@ pub fn fader(ui: &mut Ui, value: &mut f32, height: f32) -> Response {
             *value = new;
             response.mark_changed();
         }
+    }
+    let new = (*value + wheel_share(ui, &response)).clamp(0.0, 1.0);
+    if new != *value {
+        *value = new;
+        response.mark_changed();
     }
     let painter = ui.painter_at(rect.expand(1.0));
     let slot = Rect::from_center_size(rect.center(), vec2(4.0, travel));
@@ -174,6 +226,11 @@ pub fn crossfader(ui: &mut Ui, value: &mut f32, width: f32) -> Response {
     }
     if response.double_clicked() && *value != 0.0 {
         *value = 0.0;
+        response.mark_changed();
+    }
+    let new = (*value + 2.0 * wheel_share(ui, &response)).clamp(-1.0, 1.0);
+    if new != *value {
+        *value = new;
         response.mark_changed();
     }
     let painter = ui.painter_at(rect.expand(1.0));
@@ -643,4 +700,49 @@ pub fn dropped<P: std::any::Any + Send + Sync>(
     crate::gui::DragAndDrop::has_payload_of_type::<P>(&response.ctx)
         .then(|| response.dnd_release_payload::<P>())
         .flatten()
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+    use crate::gui as egui;
+    use crate::gui::ShowOn as _;
+
+    /// Scrolling over a fader and the crossfader moves them; elsewhere nothing moves.
+    #[test]
+    fn wheel_moves_faders_under_the_pointer() {
+        let ctx = egui::Context::default();
+        let (mut vol, mut cross) = (0.5_f32, 0.0_f32);
+        let run = |ctx: &egui::Context, pointer: egui::Pos2, scroll: f32, vol: &mut f32, cross: &mut f32| {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0)));
+            input.events.push(egui::Event::PointerMoved(pointer));
+            input.events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, scroll),
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show_in(ctx, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    fader(ui, vol, 100.0); // at (8, 8)..(34, 108)
+                    crossfader(ui, cross, 200.0); // below it
+                });
+            });
+        };
+        for _ in 0..5 {
+            run(&ctx, pos2(20.0, 50.0), 40.0, &mut vol, &mut cross);
+        }
+        assert!(vol > 0.5, "fader moved up: {vol}");
+        assert_eq!(cross, 0.0);
+        let before = vol;
+        for _ in 0..5 {
+            run(&ctx, pos2(300.0, 300.0), 40.0, &mut vol, &mut cross);
+        }
+        assert_eq!(vol, before, "pointer elsewhere");
+        for _ in 0..5 {
+            run(&ctx, pos2(100.0, 120.0), 40.0, &mut vol, &mut cross);
+        }
+        assert!(cross > 0.0, "crossfader moved: {cross}");
+    }
 }

@@ -656,6 +656,11 @@ pub fn mixer_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
                 .worded(tr("Scroll sensitivity"))
                 .custom_formatter(|v, _| if v == 0.0 { tr("Off").into() } else { format!("{v:.2}×") }),
         );
+        ui.add(
+            egui::Slider::new(&mut p.fader_scroll, 0.0..=4.0)
+                .worded(tr("Fader scroll sensitivity"))
+                .custom_formatter(|v, _| if v == 0.0 { tr("Off").into() } else { format!("{v:.2}×") }),
+        );
     });
     section(ui, tr("Master Limiter"), keep!(""), |ui| {
         ui.checkbox(&mut p.limiter, tr("Soften peaks before they clip"));
@@ -673,6 +678,7 @@ pub fn mixer_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
         p.iso_high_hz = defaults.iso_high_hz;
         p.limiter = defaults.limiter;
         p.knob_scroll = defaults.knob_scroll;
+        p.fader_scroll = defaults.fader_scroll;
     }
     *p != before
 }

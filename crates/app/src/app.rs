@@ -835,6 +835,7 @@ impl RofLoxBoxApp {
         let p = self.config.prefs.clone();
         let drawing = self.config.waveform_drawing;
         crate::widgets::set_knob_scroll(p.knob_scroll);
+        crate::widgets::set_fader_scroll(p.fader_scroll);
         self.effects.set_pad_slots(&p.pad_fx);
         // A range taken off the list: stopped decks move to the nearest one;
         // a playing deck keeps its range (and tempo) until changed.

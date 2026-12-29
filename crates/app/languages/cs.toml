@@ -514,6 +514,7 @@ numbers = ["1", "2-4"]
 "For preparing tracks: Space plays, C is CUE, M sets a memory cue. With Alt/Option, the right deck." = "Na přípravu skladeb: mezerník přehrává, C je CUE, M uloží paměťové cue. S Alt/Option pravý deck."
 "FX and sampler" = "FX a sampler"
 "Fader dead zones" = "Mrtvé zóny faderů"
+"Fader scroll sensitivity" = "Citlivost faderů na kolečko"
 "Fake drop" = "Fake drop"
 "Fast rise" = "Rychlý náběh"
 "Fewer / more beats on the jump pads" = "Méně / více dob na padech pro skoky"
