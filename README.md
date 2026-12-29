@@ -39,7 +39,8 @@ changes back to rekordbox**, make a backup of the library in rekordbox:
 ## Features
 
 **Tours** in the top bar walks you through the main features step by step:
-the first start, sections and queuing, stems, EDIT and controllers.
+the first start, sections and queuing, cues by sections, stems, EDIT and
+controllers.
 
 ### Decks
 
@@ -73,14 +74,23 @@ the first start, sections and queuing, stems, EDIT and controllers.
 - **Fix a section** by dragging its edge on the waveform: it snaps to the
   beat, Shift places it freely. Right-click to rename, split or join
   sections. Hot cues and memory cues drag the same way.
+- **Hot cue colors:** right-click a hot cue's flag on the waveform, or
+  Cmd/Ctrl-click its pad. Cue templates have a color for each hot cue too.
+  They are rekordbox's colors, so they stay the same there.
 - Sections go into the analysis files when saving into rekordbox's library
   and exporting to USB, so CDJs and rekordbox show them as phrases.
   **Preferences → Analysis → Sections** chooses between RofLoxBox's
   sections and the ones already in the analysis files; sections you set by
   hand always win.
+- Sections follow the beat grid: fix a track's grid and they are worked out
+  again on the new one. Sections set by hand move with the bar lines they
+  are on (right-click a section → **All sections to the nearest bar** does it
+  for ones left beside them), and the app asks whether to use the newly
+  analyzed ones instead. It also asks when a track is loaded whose
+  sections set by hand don't start on beats.
 - **Cues by template**: a template says where hot cues go by a track's
-  sections, like C at the start of the first drop, B 32 beats before it and
-  A 64. Right-click tracks → **Cues by template** to set them (it can be
+  sections, like C at the start of the first drop, B 64 beats before it and
+  A 128. Right-click tracks → **Cues by template** to set them (it can be
   undone), or to learn a template from tracks that have their cues. **Edit
   templates…** opens the window to make them: click a section to put a cue
   there, drag the cue to move it. Memory cues too, also one at every section
@@ -171,9 +181,11 @@ The screen is yours to arrange, all from the **View** menu:
   another computer.
 - **Preferences → View**: dark, light, or following the system, and
   the text size in percent.
-- **Preferences → View → Language**: English or Czech so far. **Open
+- The app asks for the **language** at its first start; later it is under
+  **Preferences → View → Language**. English or Czech so far. **Open
   languages folder** puts a copy of each in `built-in` there. To change one,
-  copy its file up into the languages folder, edit it and click **Reload**;
+  copy its file up into the languages folder, edit it and click **Reload**
+  (the guided tours' texts are in it too; nothing needs building);
   only the lines you change need to stay in it. To add one, do the same with
   `en.toml`, named by the language's code (`de.toml`); the top of the file
   explains numbers and word forms. Files in `crates/app/languages` are built

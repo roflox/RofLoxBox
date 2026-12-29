@@ -58,6 +58,9 @@ pub struct Config {
     /// The Preview column was added to saved column sets once.
     #[serde(default)]
     pub preview_column_added: bool,
+    /// The language was chosen, or the app was in use before it asked.
+    #[serde(default)]
+    pub language_chosen: bool,
     /// Tours (by id) finished or skipped; auto tours don't run again.
     #[serde(default)]
     pub tours_done: Vec<String>,
@@ -635,6 +638,7 @@ impl Default for Config {
             sort: None,
             number_column_added: true,
             preview_column_added: true,
+            language_chosen: false,
             tours_done: Vec::new(),
             prefs: Preferences::default(),
             recordings_dir: None,
@@ -678,10 +682,19 @@ pub fn mapping_path(port: &str) -> PathBuf {
 }
 
 impl Config {
+    fn read(text: &str) -> Option<Self> {
+        let mut config: Self = toml::from_str(text).ok()?;
+        // Settings from before the app asked for the language: not a first
+        // start.
+        let asks = text.lines().any(|l| l.starts_with("language_chosen"));
+        config.language_chosen |= !asks;
+        Some(config)
+    }
+
     pub fn load() -> Self {
-        let mut config: Config = std::fs::read_to_string(data_dir().join("config.toml"))
+        let mut config = std::fs::read_to_string(data_dir().join("config.toml"))
             .ok()
-            .and_then(|text| toml::from_str(&text).ok())
+            .and_then(|text| Self::read(&text))
             .unwrap_or_default();
         if !config.preview_column_added {
             config.preview_column_added = true;
@@ -766,6 +779,21 @@ mod tests {
         config.prefs.key_bindings.insert("Reset zoom".into(), String::new());
         let read: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
         assert_eq!(read.prefs.key_bindings, config.prefs.key_bindings);
+    }
+
+    /// The language is asked for at the first start, again if that one was
+    /// left without choosing, and not of those who had the app before.
+    #[test]
+    fn language_is_asked_for_once() {
+        let mut config = Config::default();
+        assert!(!config.language_chosen);
+        let again = |c: &Config| Config::read(&toml::to_string_pretty(c).unwrap()).unwrap();
+        assert!(!again(&config).language_chosen);
+        config.language_chosen = true;
+        assert!(again(&config).language_chosen);
+        let old = toml::to_string_pretty(&Config::default()).unwrap();
+        let old = old.replace("language_chosen = false\n", "");
+        assert!(Config::read(&old).unwrap().language_chosen);
     }
 
     #[test]

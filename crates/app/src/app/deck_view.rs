@@ -35,6 +35,8 @@ struct DeckOut {
     make_master_pressed: bool,
     key_sync: bool,
     pad_events: Vec<(DeckAction, bool)>,
+    /// Pick this hot cue's colour, in a menu there.
+    pick_color: Option<(usize, egui::Pos2)>,
     /// The track's title started being dragged.
     drag_track: bool,
     /// A Pad FX pad set to something else: (slot 0–15, what it does now).
@@ -404,6 +406,9 @@ impl RofLoxBoxApp {
         }
         if out.key_sync {
             self.key_sync(index);
+        }
+        if let Some((slot, at)) = out.pick_color {
+            self.cue_color = Some(super::cue_color::Picking { deck: index, slot, at });
         }
         if out.status.is_some() {
             self.status = out.status;
@@ -1671,6 +1676,17 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                                 queued_badge(ui, response.rect, times);
                             }
                             let held = &mut p.pad_held[slot];
+                            // Cmd/Ctrl-click: its colour, instead of playing it.
+                            if deck.pad_mode == PadMode::HotCue
+                                && held.is_none()
+                                && ui.input(|i| i.modifiers.command)
+                                && deck.hot_cue_color(slot).is_some()
+                            {
+                                if response.clicked() {
+                                    p.out.pick_color = Some((slot, response.rect.left_bottom()));
+                                }
+                                continue;
+                            }
                             hold_pad(ui, &response, deck.pad_mode, slot, shift_held, held, &mut p.out);
                         }
                     });

@@ -82,6 +82,9 @@ pub struct CollectionView {
     /// Tracks with a grid whose sections are to be worked out (and stored)
     /// once no other analysis runs; looked for once a session.
     sections_waiting: Vec<u32>,
+    /// Tracks whose grid was edited: they join those once off the decks,
+    /// unless a deck has worked their sections out by then.
+    regridded: Vec<u32>,
     sections_looked_for: bool,
     /// How many tracks that pass started with (for its progress).
     sections_total: usize,
@@ -101,6 +104,12 @@ pub struct CollectionView {
     confirm_delete: Option<(Vec<u32>, bool)>,
     /// Tracks waiting for "remove them from the collection?".
     confirm_forget: Option<Vec<u32>>,
+    /// Tracks to analyse again, some with sections set by hand, waiting for
+    /// "replace those?".
+    confirm_sections: Option<(Vec<u32>, crate::analyze::Parts)>,
+    /// Tracks whose sections beside the beats were kept: not asked about
+    /// again until the next start.
+    kept_off_grid: std::collections::HashSet<u32>,
     /// "Convert these tracks" being asked: the tracks, whether to replace
     /// the originals, and whether to remember that.
     pub(super) converting: Option<(Vec<u32>, bool, bool)>,
@@ -276,11 +285,32 @@ impl RofLoxBoxApp {
                 .tracks
                 .iter()
                 .filter(|t| !t.tempo.is_empty() && t.path.is_file())
-                .filter(|t| t.analysed_version != crate::sections::ANALYSIS_VERSION)
+                .filter(|t| {
+                    t.analysed_version != crate::sections::ANALYSIS_VERSION
+                        || !crate::sections::on_grid(
+                            &t.analysed_sections,
+                            &t.beats(t.duration.max(1.0) + 1.0),
+                        )
+                })
                 .map(|t| t.id)
                 .collect();
             view.sections_total = view.sections_waiting.len();
         }
+        let (decks, collection) = (&self.decks, &self.collection);
+        let mut off_decks = Vec::new();
+        self.collection_view.regridded.retain(|&id| {
+            let due = collection.track(id).is_some_and(|t| t.analysed_version == 0);
+            let on_deck = decks.iter().any(|d| {
+                d.sections_due() && d.track.as_ref().is_some_and(|t| t.from_collection && t.id == id)
+            });
+            if due && !on_deck {
+                off_decks.push(id);
+            }
+            due && on_deck
+        });
+        let view = &mut self.collection_view;
+        view.sections_total += off_decks.len();
+        view.sections_waiting.extend(off_decks);
         let view = &mut self.collection_view;
         if view.analysis.is_none() && !view.sections_waiting.is_empty() {
             // A few at a time: other analyses needn't wait for all of them.
@@ -410,9 +440,17 @@ impl RofLoxBoxApp {
                 if let Some(g) = r.grid
                     && (r.overwrite || t.tempo.is_empty())
                 {
+                    let length = t.duration.max(1.0) + 1.0;
+                    let old = t.beats(length);
                     t.bpm = Some(g.bpm);
                     t.tempo =
                         vec![TempoMarker { start: g.first_beat, bpm: g.bpm, beat: g.first_number }];
+                    // Sections set by hand go with their bar lines.
+                    if !old.is_empty() && !t.sections.is_empty() {
+                        let own = crate::sections::from_marks(&t.sections, length);
+                        let moved = crate::sections::follow_grid(&own, Some(&old), &t.beats(length));
+                        t.sections = crate::sections::to_marks(&moved);
+                    }
                     changed = true;
                 }
                 if let Some(k) = r.key
@@ -439,6 +477,10 @@ impl RofLoxBoxApp {
                     deck.track.as_mut().filter(|t| t.from_collection && t.id == r.id)
                 {
                     let had_grid = !loaded.beats.is_empty();
+                    if loaded.sections_edited && !stored.sections.is_empty() {
+                        loaded.sections =
+                            crate::sections::from_marks(&stored.sections, loaded.duration);
+                    }
                     loaded.beats = stored.beats(loaded.duration);
                     loaded.bpm = stored.bpm.unwrap_or(loaded.bpm);
                     loaded.key = stored.key.clone();
@@ -1168,7 +1210,7 @@ impl RofLoxBoxApp {
                     (saved.tracks, tr("track(s) retagged")),
                     (saved.cues, tr("with new cues")),
                     (saved.grids, tr("with new beat grids")),
-                    (saved.added, "added"),
+                    (saved.added, tr("added")),
                     (saved.moved.len(), tr("moved to converted files")),
                     (saved.analysed, tr("given RofLoxBox's waveforms")),
                     (saved.unanalysed, tr("without waveforms (audio unreadable)")),
@@ -1635,6 +1677,117 @@ impl RofLoxBoxApp {
         self.status = Some(fill(tr("Removed {} from the playlist"), &[&entries.len()]));
     }
 
+    /// How many of these tracks have sections set by hand.
+    fn with_own_sections(&self, ids: &[u32]) -> usize {
+        ids.iter()
+            .filter(|&&id| self.collection.track(id).is_some_and(|t| !t.sections.is_empty()))
+            .count()
+    }
+
+    /// Asks whether new sections replace the ones set by hand: before
+    /// analysing tracks again, and after a deck's grid was edited.
+    pub(super) fn own_sections_dialogs(&mut self, ctx: &egui::Context) {
+        if let Some((ids, _)) = &self.collection_view.confirm_sections {
+            let own = self.with_own_sections(ids);
+            let mut answer = None;
+            egui::Window::new(tr("Analyze sections again"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(fill(tr("{} of {} track(s) have sections set by hand."), &[&own, &ids.len()]));
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Analyze and replace them")).clicked() {
+                            answer = Some(Some(true));
+                        }
+                        if ui.button(tr("Keep those set by hand")).clicked() {
+                            answer = Some(Some(false));
+                        }
+                        if ui.button(tr("Cancel")).clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            answer = Some(None);
+                        }
+                    });
+                });
+            if let Some(answer) = answer
+                && let Some((ids, parts)) = self.collection_view.confirm_sections.take()
+                && let Some(replace) = answer
+            {
+                // Nothing goes when the analysis can't start.
+                if replace && self.collection_view.analysis.is_none() {
+                    self.drop_own_sections(&ids);
+                }
+                self.analyze(ids, parts, true);
+            }
+        }
+        for index in 0..self.decks.len() {
+            use crate::deck::AskSections;
+            let deck = &mut self.decks[index];
+            let Some(why) = deck.ask_sections else { continue };
+            let Some((id, title)) = deck.track.as_ref().map(|t| (t.id, t.title.clone())) else {
+                continue;
+            };
+            let off = why == AskSections::OffGrid;
+            let kept = &mut self.collection_view.kept_off_grid;
+            if off && kept.contains(&id) {
+                deck.ask_sections = None;
+                continue;
+            }
+            let (heading, text) = if off {
+                (
+                    tr("Deck {}: sections beside the beat grid"),
+                    tr("Some sections set by hand don't start on a beat."),
+                )
+            } else {
+                (
+                    tr("Deck {}: the beat grid changed"),
+                    tr("Its sections were set by hand and moved with the grid. Use the ones analyzed on the new grid instead?"),
+                )
+            };
+            egui::Window::new(fill(heading, &[&(index + 1)]))
+                .id(egui::Id::new(("sections after grid", index)))
+                .collapsible(false)
+                .resizable(false)
+                .default_pos(ctx.content_rect().center() - egui::vec2(200.0, 60.0))
+                .show(ctx, |ui| {
+                    ui.label(RichText::new(title).strong());
+                    ui.label(text);
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Use the analyzed sections")).clicked() {
+                            deck.revert_sections();
+                        }
+                        if off && ui.button(tr("Move mine to the nearest bars")).clicked() {
+                            deck.sections_to_bars();
+                        }
+                        if ui.button(tr("Keep mine")).clicked() {
+                            deck.ask_sections = None;
+                            if off {
+                                kept.insert(id);
+                            }
+                        }
+                    });
+                });
+        }
+    }
+
+    /// Takes the sections set by hand off these tracks, on the decks too.
+    fn drop_own_sections(&mut self, ids: &[u32]) {
+        self.save_track_edits();
+        for deck in &mut self.decks {
+            if deck.track.as_ref().is_some_and(|t| {
+                t.from_collection && t.sections_edited && ids.contains(&t.id)
+            }) {
+                deck.revert_sections();
+            }
+        }
+        for &id in ids {
+            if self.collection.track(id).is_some_and(|t| !t.sections.is_empty()) {
+                self.collection.update_track(id, |t| t.sections.clear());
+            }
+        }
+    }
+
     /// "Remove these tracks from the collection?"
     pub(super) fn forget_tracks_dialog(&mut self, ctx: &egui::Context) {
         let Some(ids) = &self.collection_view.confirm_forget else { return };
@@ -2022,6 +2175,21 @@ impl RofLoxBoxApp {
                 };
                 self.collection.update_track(loaded.id, |t| t.sections = marks);
             }
+            // Worked out on the deck, on the grid as it is now.
+            if std::mem::take(&mut deck.sections_found)
+                && let Some(loaded) = deck.track.as_ref().filter(|t| t.from_collection)
+            {
+                let marks = crate::sections::to_marks(&loaded.analysed_sections);
+                let version = crate::sections::ANALYSIS_VERSION;
+                let known = |t: &rofloxbox_library::Track| {
+                    t.analysed_sections == marks && t.analysed_version == version
+                };
+                if self.collection.track(loaded.id).is_some_and(|t| !known(t)) {
+                    self.collection.update_track(loaded.id, |t| {
+                        (t.analysed_sections, t.analysed_version) = (marks, version);
+                    });
+                }
+            }
             // Detected on load: fills in only what the collection lacks.
             if std::mem::take(&mut deck.analysed)
                 && let Some(loaded) = deck.track.as_ref().filter(|t| t.from_collection)
@@ -2094,9 +2262,14 @@ impl RofLoxBoxApp {
                 .then(|| loaded.beats.first().map(|&(start, beat)| (start, beat)))
                 .flatten();
             let bpm = loaded.bpm;
+            if tapped.is_some() && !self.collection_view.regridded.contains(&loaded.id) {
+                self.collection_view.regridded.push(loaded.id);
+            }
             self.collection.update_track(loaded.id, |t| {
                 t.cues = cues;
                 if let Some((start, beat)) = tapped {
+                    // Its sections are on the grid before.
+                    t.analysed_version = 0;
                     t.bpm = Some(bpm);
                     t.tempo = vec![TempoMarker { start, bpm, beat: beat.clamp(1, 4) as u8 }];
                 }
@@ -2526,7 +2699,7 @@ impl RofLoxBoxApp {
         ui.horizontal(|ui| {
             if let Some((songs, entries)) = counts {
                 let text = if songs == entries {
-                    format!("{songs} tracks")
+                    crate::lang::fill(tr("{} tracks"), &[&songs])
                 } else {
                     crate::lang::fill(tr("{} tracks ({} entries)"), &[&songs, &entries])
                 };
@@ -2722,9 +2895,9 @@ impl RofLoxBoxApp {
                             for (parts, name) in crate::analyze::Parts::CHOICES {
                                 let hint = if parts.grid {
                                     tr("Replaces the BPM and beat grid; the sections follow the new \
-                                     grid. Sections set by hand stay.")
+                                     grid. Asks first when some were set by hand.")
                                 } else if parts.sections {
-                                    tr("On the grid it has. Sections set by hand stay.")
+                                    tr("On the grid it has. Asks first when some were set by hand.")
                                 } else {
                                     tr("Replaces what it has")
                                 };
@@ -2916,7 +3089,13 @@ impl RofLoxBoxApp {
                 TrackAction::Duplicate(entries, playlist) => {
                     self.duplicate_entries(playlist, entries);
                 }
-                TrackAction::Analyze(ids, parts) => self.analyze(ids, parts, true),
+                TrackAction::Analyze(ids, parts) => {
+                    if parts.sections && self.with_own_sections(&ids) > 0 {
+                        self.collection_view.confirm_sections = Some((ids, parts));
+                    } else {
+                        self.analyze(ids, parts, true);
+                    }
+                }
                 TrackAction::Cues(request) => self.cue_request(request),
                 TrackAction::FindFiles(ids) => self.open_missing_files(&ids),
                 TrackAction::Convert(ids) => {
@@ -3084,8 +3263,8 @@ fn playlist_drag_hint(ctx: &egui::Context) {
         .interactable(false)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| match drag.0.len() {
-                1 => ui.label("1 playlist"),
-                n => ui.label(format!("{n} playlists and folders")),
+                1 => ui.label(tr("1 playlist")),
+                n => ui.label(crate::lang::fill(tr("{} playlists and folders"), &[&n])),
             });
         });
 }

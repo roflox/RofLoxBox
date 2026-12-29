@@ -552,7 +552,7 @@ fn rekordbox_analysis(
 /// A phrase on a downbeat goes to the nearest downbeat, so phrases follow a
 /// moved bar line. Returns `false` when nothing is left to keep (no grid, or
 /// every phrase fell outside it).
-fn regrid_phrases(structure: &mut SongStructure, old: &BeatGrid, new: &BeatGrid) -> bool {
+pub(crate) fn regrid_phrases(structure: &mut SongStructure, old: &BeatGrid, new: &BeatGrid) -> bool {
     if old.beats.is_empty() || new.beats.is_empty() {
         return false;
     }
@@ -653,8 +653,23 @@ pub(crate) fn collection_grid(track: &CollectionTrack) -> BeatGrid {
     BeatGrid { beats }
 }
 
+/// Whether a hot cue has another colour than the analysis has for it. One
+/// without a colour there shows in the default one.
+fn recolored(stored: Option<HotCueColor>, now: [u8; 3]) -> bool {
+    let default = crate::deck::HOT_CUE_DEFAULT;
+    let default = [default.r(), default.g(), default.b()];
+    let Some(stored) = stored else { return now != default };
+    // By its number where it has one; an unknown number shows as none.
+    let shown = match stored.code {
+        0 => stored.rgb,
+        code => crate::rekordbox_db::hot_cue_color(i64::from(code)).unwrap_or(default),
+    };
+    now != shown && now != stored.rgb
+}
+
 /// The collection's hot cues and memory cues/loops as extended cue lists;
-/// cues rekordbox analysed keep their stored details (color codes and all).
+/// cues rekordbox analysed keep their stored details (color codes and all,
+/// unless given another color since).
 fn collection_cues(track: &CollectionTrack, original: &[AnlzCue]) -> (CueList, CueList) {
     let mut hot = Vec::new();
     let mut memory = Vec::new();
@@ -687,6 +702,11 @@ fn collection_cues(track: &CollectionTrack, original: &[AnlzCue]) -> (CueList, C
             trailer: Vec::new(),
         });
         let mut entry = entry;
+        if let (Some(_), Some(rgb)) = (hot_cue, cue.color)
+            && recolored(entry.hot_cue_color, rgb)
+        {
+            entry.hot_cue_color = Some(HotCueColor { code: 0, rgb });
+        }
         // A beat loop's length in beats, as rekordbox keeps it (the
         // analysis's own stays where the collection doesn't know it).
         entry.loop_beats = loop_end_ms.and(cue.loop_beats.or(entry.loop_beats));
@@ -1105,6 +1125,50 @@ mod tests {
 
     /// The basic memory list holds the collection's memory cues and loops
     /// in order, the active loop flagged, entries rekordbox wrote kept.
+    #[test]
+    fn a_recolored_hot_cue_is_exported_in_its_new_color() {
+        let red = HotCueColor { code: 42, rgb: [255, 0, 0] };
+        let exported = |stored: Option<HotCueColor>, color: Option<[u8; 3]>| {
+            let mut track = rofloxbox_library::XmlTrack::default().to_track(1);
+            track.cues = vec![rofloxbox_library::Cue {
+                kind: CueKind::Hot(1),
+                start: 10.0,
+                end: None,
+                color,
+                name: String::new(),
+                active: false,
+                loop_beats: None,
+            }];
+            let original = AnlzCue {
+                hot_cue: Some(2),
+                kind: AnlzCueKind::Cue,
+                time_ms: 10_000,
+                loop_end_ms: None,
+                status: None,
+                color_id: None,
+                loop_beats: None,
+                comment: None,
+                hot_cue_color: stored,
+                order: None,
+                trailer: vec![1],
+            };
+            let cue = collection_cues(&track, &[original]).0.cues.remove(0);
+            assert_eq!(cue.trailer, [1], "its other details are kept");
+            cue.hot_cue_color
+        };
+        // Not changed: as it was, whether known by its number or its color.
+        assert_eq!(exported(Some(red), Some([230, 40, 40])), Some(red));
+        assert_eq!(exported(Some(red), Some([255, 0, 0])), Some(red));
+        assert_eq!(exported(Some(red), None), Some(red));
+        assert_eq!(exported(None, Some([40, 200, 80])), None, "the default one");
+        let blue = Some(HotCueColor { code: 0, rgb: [48, 90, 255] });
+        assert_eq!(exported(Some(red), Some([48, 90, 255])), blue);
+        assert_eq!(exported(None, Some([48, 90, 255])), blue);
+        // Back to the default one, after an export in blue.
+        let green = Some(HotCueColor { code: 0, rgb: [40, 200, 80] });
+        assert_eq!(exported(blue, Some([40, 200, 80])), green);
+    }
+
     #[test]
     fn basic_memory_list_flags_the_active_loop() {
         let cue = |start: f64, end: Option<f64>, active| rofloxbox_library::Cue {

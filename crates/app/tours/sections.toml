@@ -18,7 +18,7 @@ target = "section-labels"
 title = "Sections"
 text = """
 Each track is split into sections: intro, build-up, drop, break, outro. \
-Click one to play from its start."""
+Click one to play from its start. With GATE on, it plays while you hold it."""
 wait = ["performance", "sections-shown"]
 click-advances = false
 
@@ -43,7 +43,19 @@ Drag a section's edge on the deck's waveform to move it: it snaps to the \
 beat, or holding Shift places it freely. Hot and memory cues drag the same way.
 
 Right-click the waveform to change a section's name, split it or join it \
-with the one before."""
+with the one before.
+
+"Back to the analysis" in the same menu undoes your changes."""
+wait = ["performance", "sections-shown"]
+click-advances = false
+
+[[step]]
+target = "section-labels"
+title = "All sections off? Fix the beat grid"
+text = """
+Sections start on the bars of the beat grid. When they are all a bit early or late, the grid is: open GRID on the deck and move it, and the sections follow.
+
+If you set some by hand, RofLoxBox asks whether to keep yours or use the newly analyzed ones. "All sections to the nearest bar" in the right-click menu tidies up yours."""
 wait = ["performance", "sections-shown"]
 click-advances = false
 
@@ -66,6 +78,8 @@ title = "Where sections come from"
 text = """
 Preferences > Analysis > Sections: worked out by RofLoxBox for every \
 track, or read from the track's analysis files. Sections you set by hand \
-always win."""
+always win.
+
+"Cue templates…" on the same page sets hot and memory cues by sections, on as many tracks as you like."""
 wait = ["performance", "prefs-closed"]
 action = { label = "Open Analysis settings", open-prefs = "analysis" }

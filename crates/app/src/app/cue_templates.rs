@@ -4,6 +4,7 @@
 use super::RofLoxBoxApp;
 use crate::cue_template::{Edge, Example, Fit, Part, Pick, Rule, Template, MEMORY, beat_at, landing, learn};
 use crate::deck::{HOT_CUES, HotCue};
+use crate::tour::{Tag, Target};
 use crate::lang::{fill, tr};
 use crate::sections::{Section, SectionKind};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -22,6 +23,12 @@ pub(super) struct CueTemplates {
     preview: Option<(std::time::Instant, Preview)>,
     /// Tracks the last template changed: their cues before and after.
     undo: Vec<(u32, Vec<Cue>, Vec<Cue>)>,
+}
+
+impl CueTemplates {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
 }
 
 impl CueTemplates {
@@ -121,6 +128,7 @@ fn stored_sections(track: &Track, beats: &[(f64, u16)], from_files: bool) -> Vec
         && let (Ok(dat), Ok(ext)) =
             (AnlzFile::open(path), AnlzFile::open(path.with_extension("EXT")))
         && let (Some(grid), Some(structure)) = (dat.beat_grid(), ext.song_structure())
+        && crate::sections::file_grid_fits(grid, beats)
     {
         let phrases = crate::sections::from_file(structure, grid, beats, track.duration);
         if !phrases.is_empty() {
@@ -181,9 +189,14 @@ fn with_template(
             continue;
         };
         let there = cues.iter().position(|c| hot_slot(c) == Some(slot));
-        // One there already is kept, or makes room; the very same stays.
+        // One there already is kept, or makes room; in the very same place it
+        // stays, name and all, and takes the template's colour.
         if let Some(i) = there {
-            if !template.replace || (cues[i].start - placed.seconds).abs() < 0.001 {
+            if !template.replace {
+                continue;
+            }
+            if (cues[i].start - placed.seconds).abs() < 0.001 {
+                cues[i].color = Some(placed.color);
                 continue;
             }
             cues.remove(i);
@@ -455,12 +468,14 @@ impl RofLoxBoxApp {
                 if let Some(template) = templates.get_mut(view.shown) {
                     let fits = view.fits.as_ref().filter(|(i, _)| *i == view.shown).map(|(_, f)| f);
                     if let Some((_, preview)) = &view.preview {
-                        preview_strip(ui, template, preview);
+                        ui.vertical(|ui| preview_strip(ui, template, preview))
+                            .response
+                            .tour(Target::CueTemplatePreview);
                     }
                     template_editor(ui, template, fits.map_or(&[], Vec::as_slice));
                 }
                 ui.separator();
-                ui.horizontal_wrapped(|ui| {
+                let set = ui.horizontal_wrapped(|ui| {
                     let button = |text: &str| egui::Button::new(fill(text, &[&selected.len()]));
                     let can = !selected.is_empty();
                     if ui
@@ -477,7 +492,8 @@ impl RofLoxBoxApp {
                         request = Some(CueRequest::Undo);
                     }
                 });
-                ui.horizontal_wrapped(|ui| {
+                set.response.tour(Target::CueTemplateSet);
+                let learn = ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Learn a new template:"));
                     if ui
                         .add_enabled(
@@ -490,6 +506,7 @@ impl RofLoxBoxApp {
                     }
                     learn_all = ui.button(tr("from all tracks with cues")).clicked();
                 });
+                learn.response.tour(Target::CueTemplateLearn);
                 if let Some(note) = &view.note {
                     ui.label(note);
                 }
@@ -639,7 +656,7 @@ fn template_editor(ui: &mut Ui, template: &mut Template, fits: &[Fit]) {
         ui.add(egui::TextEdit::singleline(&mut template.name).desired_width(200.0));
     });
     let mut remove = None;
-    egui::Grid::new("cue rules").num_columns(9).spacing([8.0, 6.0]).show(ui, |ui| {
+    let rules = egui::Grid::new("cue rules").num_columns(9).spacing([8.0, 6.0]).show(ui, |ui| {
         for heading in [
             tr("Hot cue"),
             tr("Color"),
@@ -660,7 +677,7 @@ fn template_editor(ui: &mut Ui, template: &mut Template, fits: &[Fit]) {
             if memory {
                 ui.label("");
             } else {
-                ui.color_edit_button_srgb(&mut rule.color);
+                super::cue_color::color_button(ui, &mut rule.color);
                 // Only memory cues can be several.
                 if rule.pick == Pick::Every {
                     rule.pick = Pick::First;
@@ -691,10 +708,11 @@ fn template_editor(ui: &mut Ui, template: &mut Template, fits: &[Fit]) {
             ui.end_row();
         }
     });
+    rules.response.tour(Target::CueTemplateRules);
     if let Some(i) = remove {
         template.rules.remove(i);
     }
-    ui.horizontal(|ui| {
+    let options = ui.horizontal(|ui| {
         let free = (0..HOT_CUES as u8).find(|s| template.rules.iter().all(|r| r.slot != *s));
         if ui.add_enabled(free.is_some(), egui::Button::new(tr("Add hot cue"))).clicked() {
             template.rules.push(Rule { slot: free.unwrap_or(0), ..Rule::default() });
@@ -713,6 +731,7 @@ fn template_editor(ui: &mut Ui, template: &mut Template, fits: &[Fit]) {
             "Off: only empty pads get a hot cue, and memory cues are added to those there. On: the template's pads are replaced, and all memory cues if it sets any; loops stay",
         ));
     });
+    options.response.tour(Target::CueTemplateOptions);
 }
 
 #[cfg(test)]
@@ -737,7 +756,7 @@ mod tests {
             loop_beats: None,
         };
         let own = [cue(CueKind::Memory, 1.0), cue(CueKind::Hot(1), 5.0), cue(CueKind::Hot(2), 48.0)];
-        let mut template = Template::defaults().remove(0);
+        let mut template = Template::sample();
         let hot = |cues: &[Cue]| {
             let mut hot: Vec<_> =
                 cues.iter().filter_map(|c| Some((hot_slot(c)?, c.start, c.name.is_empty()))).collect();
@@ -750,6 +769,13 @@ mod tests {
         let replaced = with_template(&own, &template, &sections, &beats, 10).0;
         // C was there already: it stays, name and all.
         assert_eq!(hot(&replaced), [(0, 16.0, true), (1, 32.0, true), (2, 48.0, false), (4, 64.0, true)]);
+        // In the template's colour then; without replacing, in its own.
+        let color = |cues: &[Cue]| cues.iter().find(|c| hot_slot(c) == Some(2)).unwrap().color;
+        let c = template.rules.iter_mut().find(|r| r.slot == 2).unwrap();
+        c.color = [230, 40, 40];
+        assert_eq!((color(&kept), color(&replaced)), (None, Some(crate::cue_template::DEFAULT_COLOR)));
+        let replaced = with_template(&replaced, &template, &sections, &beats, 10).0;
+        assert_eq!(color(&replaced), Some([230, 40, 40]), "only the colour is new");
         // Memory cues aren't touched, and doing it again changes nothing.
         assert_eq!(replaced[0], own[0]);
         assert_eq!(with_template(&replaced, &template, &sections, &beats, 10).0, replaced);

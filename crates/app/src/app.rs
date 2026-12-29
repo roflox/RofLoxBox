@@ -2,6 +2,7 @@
 
 mod collection_view;
 mod convert_view;
+mod cue_color;
 mod cue_templates;
 mod deck_view;
 mod explorer_view;
@@ -20,7 +21,7 @@ mod stems_view;
 mod waveform_handles;
 
 pub(crate) use collection_view::open_folder;
-use crate::lang::{fill, tr};
+use crate::lang::{fill, msg, tr};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -237,6 +238,8 @@ pub struct RofLoxBoxApp {
     seconds_visible: f64,
     /// Sections and cues being moved by hand on a scrolling waveform.
     waveform_handles: waveform_handles::WaveformHandles,
+    /// A hot cue's colour is being picked.
+    cue_color: Option<cue_color::Picking>,
     status: Option<String>,
     screenshot: Option<Screenshot>,
     /// Test aid: the window asks to close at this time.
@@ -419,6 +422,7 @@ impl RofLoxBoxApp {
                 .and_then(|s| s.parse().ok())
                 .map(|s| Instant::now() + Duration::from_secs(s)),
             waveform_handles: waveform_handles::WaveformHandles::default(),
+            cue_color: None,
             screenshot: std::env::var_os("ROFLOXBOX_SCREENSHOT").map(|p| {
                 let delay = std::env::var("ROFLOXBOX_SCREENSHOT_DELAY")
                     .ok()
@@ -2075,6 +2079,8 @@ impl eframe::App for RofLoxBoxApp {
         self.delete_playlists_dialog(ctx);
         self.add_folder_dialog(ctx);
         self.forget_tracks_dialog(ctx);
+        self.own_sections_dialogs(ctx);
+        self.cue_color_menu(ctx);
         self.convert_dialog(ctx);
         self.cleanup_dialog(ctx);
         self.edit_dialog(ctx);
@@ -2094,8 +2100,12 @@ impl eframe::App for RofLoxBoxApp {
             self.moved_window = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
         }
-        self.start_tours_when_due();
-        self.run_tour(ctx);
+        if self.config.language_chosen {
+            self.start_tours_when_due();
+            self.run_tour(ctx);
+        } else {
+            self.first_language(ctx);
+        }
         if std::env::var_os("ROFLOXBOX_TARGETS").is_some() {
             crate::tour::show_targets(ctx);
         }
@@ -2141,6 +2151,47 @@ impl RofLoxBoxApp {
                 self.start_tour(&id);
             }
         }
+    }
+
+    /// Asks for the language, at the first start; tours wait for it.
+    fn first_language(&mut self, ctx: &egui::Context) {
+        // Each language with the title and a note in it: read once.
+        let id = egui::Id::new("first language");
+        let languages: std::sync::Arc<Vec<[String; 4]>> = ctx
+            .data(|d| d.get_temp(id))
+            .unwrap_or_else(|| {
+                let texts = |(code, name): (String, String)| {
+                    let title = crate::lang::text_in(&code, msg("Choose your language"));
+                    let note = msg("You can change it later in Preferences > View.");
+                    let note = crate::lang::text_in(&code, note);
+                    [code, name, title, note]
+                };
+                let all = std::sync::Arc::new(crate::lang::all().into_iter().map(texts).collect());
+                ctx.data_mut(|d| d.insert_temp(id, std::sync::Arc::clone(&all)));
+                all
+            });
+        egui::Modal::new(id.with("window")).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.vertical_centered(|ui| {
+                let mut titles: Vec<&str> = languages.iter().map(|l| l[2].as_str()).collect();
+                titles.dedup();
+                for title in titles {
+                    ui.label(RichText::new(title).strong().size(17.0));
+                }
+                for [code, name, _, note] in languages.iter() {
+                    ui.add_space(10.0);
+                    let button = egui::Button::new(RichText::new(name).size(16.0));
+                    if ui.add_sized([240.0, 34.0], button).clicked() {
+                        self.config.prefs.language = code.clone();
+                        self.config.language_chosen = true;
+                        crate::lang::set(code);
+                        self.config.save();
+                    }
+                    ui.label(RichText::new(note).small().weak());
+                }
+                ui.add_space(4.0);
+            });
+        });
     }
 
     /// Starts a tour whose moment has come (`start-when`), once: not while
@@ -2204,6 +2255,8 @@ impl RofLoxBoxApp {
                 .config
                 .deck_layout(self.config.four_decks)
                 .is_shown(crate::layout::DeckElement::QueueMode),
+            Condition::CueTemplatesOpen => self.cue_templates.is_open(),
+            Condition::HasCueTemplates => !self.config.prefs.cue_templates.is_empty(),
         }
     }
 
@@ -2261,6 +2314,11 @@ impl RofLoxBoxApp {
             | Target::EditLanes
             | Target::EditRuler
             | Target::EditSnap => self.mode = mix_editor::Mode::Edit,
+            Target::CueTemplatePreview
+            | Target::CueTemplateRules
+            | Target::CueTemplateOptions
+            | Target::CueTemplateLearn
+            | Target::CueTemplateSet => self.open_cue_templates(),
             Target::LibrarySearch => {
                 self.mode = mix_editor::Mode::Performance;
                 self.config.show_library = true;
@@ -4441,7 +4499,7 @@ fn pad_face(
             face(
                 char::from(b'A' + pad as u8).to_string(),
                 fill,
-                tr("Hot cue: set or jump; Shift / right-click deletes"),
+                tr("Hot cue: set or jump; Shift / right-click deletes, Cmd/Ctrl-click sets the color"),
             )
         }
         PadMode::Keyboard if shift && pad >= 6 => face(

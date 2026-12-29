@@ -6,8 +6,8 @@ use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
 use rofloxbox_control::{
-    Action, ControlEvent, DeckAction, Encoding, Feedback, Learner, Mapping, MessageType, MidiInput,
-    MidiMessage, MidiOutput, PadMode, ShiftControl, Translator, Value,
+    Action, ControlEvent, DeckAction, Encoding, Feedback, Learner, Lights, Mapping, MessageType,
+    MidiInput, MidiMessage, PadMode, ShiftControl, Translator, Value,
 };
 use rofloxbox_control::{numark, pioneer, rekordbox};
 use eframe::egui;
@@ -67,7 +67,7 @@ fn describe(events: &[ControlEvent]) -> String {
 #[derive(Default)]
 pub struct Controller {
     input: Option<MidiInput>,
-    output: Option<MidiOutput>,
+    output: Option<Lights>,
     translator: Translator,
     learner: Option<Learner>,
     /// The next button pressed becomes a Shift button.
@@ -79,6 +79,8 @@ pub struct Controller {
     jog_bypass: std::sync::Arc<std::sync::atomic::AtomicU8>,
     /// Last value sent per (status, number), so only changes are sent.
     sent: HashMap<(u8, u8), u8>,
+    /// Lights of what was just used: they go before the others.
+    touched: Vec<(u8, u8)>,
     /// The latest messages, the newest first.
     pub log: VecDeque<LogLine>,
     /// The MIDI monitor stands still.
@@ -113,7 +115,9 @@ impl Controller {
             }
         };
         self.input = Some(input);
-        self.output = MidiOutput::open(port).ok();
+        // Closed first: Windows opens a port only once at a time.
+        self.output = None;
+        self.output = Lights::open(port).ok();
         self.sent.clear();
         self.error = None;
         match Mapping::load(&mapping_path(port)) {
@@ -149,7 +153,7 @@ impl Controller {
         // Start from where the faders and knobs physically are; the answers
         // arrive as ordinary control messages.
         let request = pioneer::status_request(port).or_else(|| numark::status_request(port));
-        if let (Some(output), Some(request)) = (self.output.as_mut(), request)
+        if let (Some(output), Some(request)) = (self.output.as_ref(), request)
         {
             output.send(&request);
         }
@@ -352,7 +356,7 @@ impl Controller {
         let dark: Vec<(u8, u8)> = self.sent.keys().filter(|k| !kept.contains(k)).copied().collect();
         for key in dark {
             self.sent.remove(&key);
-            if let Some(output) = self.output.as_mut() {
+            if let Some(output) = self.output.as_ref() {
                 output.send(&[key.0, key.1, 0]);
             }
         }
@@ -444,6 +448,31 @@ impl Controller {
         }
     }
 
+    /// Forgets the lights `message` may have changed on the controller, so
+    /// that they are sent again; `did` is what it does here. A pressed button
+    /// may change any (a pad with Shift darkens, expecting its hot cue
+    /// deleted); a turned knob or touched jog wheel only its own.
+    fn lights_to_resend(&mut self, message: MidiMessage, did: &[ControlEvent]) {
+        let jog = !did.is_empty()
+            && did.iter().all(|e| matches!(e.action, Action::Deck(_, DeckAction::JogTouch)));
+        let own = match message {
+            MidiMessage::NoteOn { channel, note, .. } | MidiMessage::NoteOff { channel, note } => {
+                if !jog {
+                    self.sent.clear();
+                }
+                (0x90 | (channel & 0x0f), note)
+            }
+            MidiMessage::ControlChange { channel, control, .. } => {
+                (0xb0 | (channel & 0x0f), control)
+            }
+            MidiMessage::PitchBend { .. } => return,
+        };
+        self.sent.remove(&own);
+        if !self.touched.contains(&own) {
+            self.touched.push(own);
+        }
+    }
+
     /// Reads pending MIDI messages. While learning, a finished binding is
     /// saved; otherwise messages become control events.
     pub fn poll(&mut self) -> Vec<ControlEvent> {
@@ -495,17 +524,8 @@ impl Controller {
                 }
                 continue;
             }
-            // A pressed button may change lights itself (a pad with Shift
-            // darkens, expecting its hot cue deleted): every light is sent
-            // again, as it should be. A turned knob only its own.
-            match message {
-                MidiMessage::NoteOn { .. } | MidiMessage::NoteOff { .. } => self.sent.clear(),
-                MidiMessage::ControlChange { channel, control, .. } => {
-                    self.sent.remove(&(0xb0 | (channel & 0x0f), control));
-                }
-                _ => {}
-            }
             let did = self.translator.translate(message);
+            self.lights_to_resend(message, &did);
             let shift = match message {
                 MidiMessage::NoteOn { channel, note, .. } | MidiMessage::NoteOff { channel, note } => {
                     self.translator.shift_button(MessageType::Note, channel + 1, note)
@@ -535,7 +555,8 @@ impl Controller {
         pad_mode: impl Fn(usize) -> PadMode,
     ) {
         let shift_lights = self.port().is_some_and(numark::has_pad_steps);
-        let Some(output) = self.output.as_mut() else { return };
+        let touched = std::mem::take(&mut self.touched);
+        let Some(output) = self.output.as_ref() else { return };
         let shift = self.translator.shift_held();
         let lights = self.translator.mapping().lights(shift, pad_mode);
         for ((message, channel, number), shows) in lights {
@@ -558,8 +579,13 @@ impl Controller {
                 let switch_off = v == 0
                     && message == MessageType::Note
                     && self.translator.mapping().is_switch(message, channel, number);
-                let status = if switch_off { status & 0x8f } else { status };
-                output.send(&[status, number, v]);
+                let light = if switch_off { status & 0x8f } else { status };
+                let message = [light, number, v];
+                if touched.contains(&(status, number)) {
+                    output.send_first(&message);
+                } else {
+                    output.send(&message);
+                }
             }
         }
     }
@@ -613,6 +639,40 @@ fn read_exported(path: &Path) -> anyhow::Result<Mapping> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touching_the_jog_wheel_resends_no_lights() {
+        let mapping = numark::mapping_for("Party Mix").unwrap();
+        let note_of = |wanted: DeckAction| {
+            let is = |b: &&rofloxbox_control::Binding| {
+                b.message == MessageType::Note && !b.shift && b.action == Action::Deck(0, wanted)
+            };
+            mapping.bindings.iter().find(is).map(|b| (b.channel - 1, b.number))
+        };
+        let play = note_of(DeckAction::PlayPause).unwrap();
+        // One with a touch-sensitive wheel, on a note nothing else has.
+        let jog = (play.0, 0x7e);
+        let mut with_jog = mapping.clone();
+        let mut touch = with_jog.bindings.iter().find(|b| b.message == MessageType::Note).unwrap().clone();
+        (touch.channel, touch.number, touch.shift) = (jog.0 + 1, jog.1, false);
+        touch.action = Action::Deck(0, DeckAction::JogTouch);
+        with_jog.bindings.push(touch);
+        let mut controller = Controller::default();
+        controller.translator.set_mapping(with_jog);
+        let mut left_after = |(channel, note): (u8, u8), down: bool| {
+            controller.sent = [((0x90, 1), 127), ((0x90, 2), 0), ((0x90 | jog.0, jog.1), 127)].into();
+            let message = if down {
+                MidiMessage::NoteOn { channel, note, velocity: 127 }
+            } else {
+                MidiMessage::NoteOff { channel, note }
+            };
+            let did = controller.translator.translate(message);
+            controller.lights_to_resend(message, &did);
+            controller.sent.len()
+        };
+        assert_eq!((left_after(jog, true), left_after(jog, false)), (2, 2), "all but its own");
+        assert_eq!((left_after(play, true), left_after(play, false)), (0, 0), "a button: all again");
+    }
 
     #[test]
     fn an_exported_mapping_comes_back_whole() {

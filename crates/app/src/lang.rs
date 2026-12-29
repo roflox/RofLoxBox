@@ -211,6 +211,13 @@ pub fn all() -> Vec<(String, String)> {
     all
 }
 
+/// `text` in the language with `code`, whichever is chosen.
+pub fn text_in(code: &str, text: &str) -> String {
+    let language = LANGUAGES.read().ok().and_then(|l| l.get(code)?.1.read(code));
+    let translated = language.and_then(|mut l| l.text.remove(text)).filter(|t| !t.is_empty());
+    translated.unwrap_or_else(|| text.to_owned())
+}
+
 /// Looks for language files again, and reads the one with `code` anew.
 pub fn reload(code: &str) {
     if let Ok(mut languages) = LANGUAGES.write() {

@@ -562,20 +562,25 @@ impl<'a> Library<'a> {
             let dat = share.join(row.analysis.trim_start_matches('/'));
             let ext = dat.with_extension("EXT");
             let Ok(file) = AnlzFile::open(&ext) else { continue };
-            let grid = if grid_written {
-                Some(crate::usb_export::collection_grid(track))
-            } else {
-                AnlzFile::open(&dat).ok().and_then(|f| f.beat_grid().cloned())
+            let Some(old) = AnlzFile::open(&dat).ok().and_then(|f| f.beat_grid().cloned()) else {
+                continue;
             };
-            let Some(grid) = grid else { continue };
+            let grid =
+                if grid_written { crate::usb_export::collection_grid(track) } else { old.clone() };
             let existing = file.song_structure();
-            let own = self.own_phrases;
-            let Some(marks) = crate::sections::phrases_for(track, own, existing.is_some()) else {
-                continue;
+            // The file's phrases were made for its old grid.
+            let own = self.own_phrases || grid_written;
+            let marks = crate::sections::phrases_for(track, own, existing.is_some());
+            let wanted = match (marks, existing) {
+                (Some(marks), _) => crate::sections::song_structure(marks, &grid, existing),
+                // None of ours: the file's count beats of the new grid.
+                (None, Some(existing)) if grid_written => {
+                    let mut moved = existing.clone();
+                    crate::usb_export::regrid_phrases(&mut moved, &old, &grid).then_some(moved)
+                }
+                _ => None,
             };
-            let Some(wanted) = crate::sections::song_structure(marks, &grid, existing) else {
-                continue;
-            };
+            let Some(wanted) = wanted else { continue };
             if existing != Some(&wanted) {
                 self.db.execute(
                     "UPDATE djmdContent SET rb_local_usn = ?2, updated_at = ?3 WHERE ID = ?1",
@@ -1458,7 +1463,7 @@ fn grid_differs(analysis: &str, track: &Track, share: &Path) -> Grid {
 }
 
 /// rekordbox's colour number nearest to a hot cue's colour.
-fn nearest_hot_cue_color(rgb: [u8; 3]) -> i64 {
+pub(crate) fn nearest_hot_cue_color(rgb: [u8; 3]) -> i64 {
     let distance =
         |c: &[u8; 3]| -> i32 { (0..3).map(|i| (i32::from(c[i]) - i32::from(rgb[i])).pow(2)).sum() };
     HOT_CUE_COLORS.iter().min_by_key(|(_, c)| distance(c)).map_or(0, |(index, _)| *index)

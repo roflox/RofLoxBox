@@ -35,6 +35,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("controller.toml", include_str!("../tours/controller.toml")),
     ("no-audio.toml", include_str!("../tours/no-audio.toml")),
     ("sections.toml", include_str!("../tours/sections.toml")),
+    ("cue-templates.toml", include_str!("../tours/cue-templates.toml")),
 ];
 
 /// A UI element a tour step can point at.
@@ -81,6 +82,13 @@ pub enum Target {
     SectionLabels,
     /// A deck's QUEUE button (the first deck's).
     QueueMode,
+    /// Parts of the Cue templates window: the template on a track, its
+    /// lines, the options under them, learning one, and setting the cues.
+    CueTemplatePreview,
+    CueTemplateRules,
+    CueTemplateOptions,
+    CueTemplateLearn,
+    CueTemplateSet,
 }
 
 impl Target {
@@ -139,6 +147,10 @@ pub enum Condition {
     NoSectionsShown,
     /// The decks have a QUEUE button.
     QueueButtonShown,
+    /// The Cue templates window is open.
+    CueTemplatesOpen,
+    /// There is a cue template (they can all be deleted).
+    HasCueTemplates,
 }
 
 #[derive(Debug, Deserialize)]
@@ -218,7 +230,10 @@ pub fn texts() -> Vec<String> {
 
 /// Parses one tour file.
 pub fn parse(text: &str) -> Result<Tour, String> {
-    let tour: Tour = toml::from_str(text).map_err(|e| e.to_string())?;
+    // Windows line endings (from git or an editor there) would hide the blank
+    // lines between paragraphs, and the texts from the language files.
+    let text = text.replace("\r\n", "\n");
+    let tour: Tour = toml::from_str(&text).map_err(|e| e.to_string())?;
     if tour.steps.is_empty() {
         return Err("no [[step]]".into());
     }
@@ -508,6 +523,21 @@ fn spotlight(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Files with Windows line endings give the same texts, so that they
+    /// are found in the language files.
+    #[test]
+    fn line_endings_change_no_text() {
+        for (name, text) in BUILT_IN {
+            let windows = text.replace("\r\n", "\n").replace('\n', "\r\n");
+            let unix = text.replace("\r\n", "\n");
+            assert_eq!(
+                format!("{:?}", parse(&windows).unwrap()),
+                format!("{:?}", parse(&unix).unwrap()),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn built_in_tours_load() {

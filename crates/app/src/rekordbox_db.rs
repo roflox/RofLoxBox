@@ -470,7 +470,7 @@ pub(crate) const HOT_CUE_COLORS: [(i64, [u8; 3]); 14] = [
     (60, [170, 114, 255]),
 ];
 
-fn hot_cue_color(index: i64) -> Option<[u8; 3]> {
+pub(crate) fn hot_cue_color(index: i64) -> Option<[u8; 3]> {
     HOT_CUE_COLORS.iter().find(|(i, _)| *i == index).map(|(_, rgb)| *rgb)
 }
 

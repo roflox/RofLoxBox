@@ -285,7 +285,7 @@ impl RofLoxBoxApp {
             ui.label(RichText::new(model.stems.join(", ")).small().weak());
             let tag = match stems::tool(model) {
                 _ if model.built_in() => tr("built in").to_owned(),
-                Some(tool) => format!("uses {tool}"),
+                Some(tool) => crate::lang::fill(tr("uses {}"), &[&tool]),
                 None => String::new(),
             };
             ui.label(RichText::new(tag).small().italics().weak());
@@ -342,7 +342,7 @@ impl RofLoxBoxApp {
                     (crate::lang::fill(tr("{} (not there)"), &[&python.display()]), Some(WARN))
                 }
                 (Some(python), Some(_)) => (python.display().to_string(), None),
-                (Some(python), None) => (format!("{} (found)", python.display()), None),
+                (Some(python), None) => (crate::lang::fill(tr("{} (found)"), &[&python.display()]), None),
                 (None, _) if model.as_ref().is_some_and(stems::uses_demucs) => {
                     (tr("not found").to_owned(), Some(WARN))
                 }

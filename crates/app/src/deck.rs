@@ -226,6 +226,11 @@ pub struct LoadedTrack {
 }
 
 impl LoadedTrack {
+    /// Whether sections set by hand start beside the beats.
+    fn sections_off_grid(&self) -> bool {
+        self.sections_edited && !crate::sections::on_beats(&self.sections, &self.beats)
+    }
+
     /// The length in beats of the memory loop at `range`, if it was made as
     /// a beat loop.
     pub fn loop_beats_of(&self, range: (f64, f64)) -> Option<(u16, u16)> {
@@ -418,6 +423,18 @@ pub struct Deck {
     rewaving: Option<(PathBuf, Receiver<WaveformData>)>,
     /// Beat grid and key being detected for the loaded track.
     analysing: Option<Receiver<Detected>>,
+    /// When the grid was last edited: the sections are worked out on the new
+    /// one a moment later.
+    grid_moved: Option<Instant>,
+    /// The grid and sections before these edits: the sections follow from
+    /// there, so many small steps don't add up to a wrong bar.
+    before_grid_edits: Option<(Vec<(f64, u16)>, Vec<crate::sections::Section>)>,
+    /// The sections being worked out are for an edited grid.
+    following_grid: bool,
+    /// Whether to ask if the ones set by hand are still the ones to use.
+    pub ask_sections: Option<AskSections>,
+    /// Sections were worked out, for the collection to keep.
+    pub sections_found: bool,
     /// Detection filled in the grid or key; the collection should keep it.
     pub analysed: bool,
     pub error: Option<String>,
@@ -561,6 +578,11 @@ impl Deck {
             loading: None,
             rewaving: None,
             analysing: None,
+            grid_moved: None,
+            before_grid_edits: None,
+            following_grid: false,
+            ask_sections: None,
+            sections_found: false,
             analysed: false,
             error: None,
             notice: None,
@@ -680,6 +702,9 @@ impl Deck {
         self.loading = None;
         self.rewaving = None;
         (self.analysing, self.analysed) = (None, false);
+        (self.grid_moved, self.sections_found) = (None, false);
+        (self.following_grid, self.ask_sections) = (false, None);
+        self.before_grid_edits = None;
         self.error = None;
         self.edited = false;
         self.grid_edited = false;
@@ -769,6 +794,9 @@ impl Deck {
         let (tx, rx) = channel();
         self.loading = Some((request.title.clone(), rx));
         (self.analysing, self.analysed) = (None, false);
+        (self.grid_moved, self.sections_found) = (None, false);
+        (self.following_grid, self.ask_sections) = (false, None);
+        self.before_grid_edits = None;
         self.error = None;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -838,9 +866,62 @@ impl Deck {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let sections = crate::sections::analyse(&audio, &beats);
-            let _ = tx.send(Detected { grid: None, key: None, sections: Some(sections) });
+            let sections = Some(FoundSections { sections, grid: grid_ends(&beats) });
+            let _ = tx.send(Detected { grid: None, key: None, sections });
         });
         self.analysing = Some(rx);
+    }
+
+    /// After grid edits: once they rest for a moment, the sections are
+    /// worked out on the new grid. The old ones show until then.
+    fn follow_grid(&mut self) {
+        /// Grids are mostly moved in several small steps.
+        const REST: Duration = Duration::from_millis(800);
+        if self.analysing.is_some() || self.grid_moved.is_none_or(|at| at.elapsed() < REST) {
+            return;
+        }
+        (self.grid_moved, self.before_grid_edits) = (None, None);
+        self.following_grid = true;
+        let (Some(track), Some(audio)) = (&self.track, &self.audio) else { return };
+        let (audio, beats) = (audio.clone(), track.beats.clone());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let sections = crate::sections::analyse(&audio, &beats);
+            let sections = Some(FoundSections { sections, grid: grid_ends(&beats) });
+            let _ = tx.send(Detected { grid: None, key: None, sections });
+        });
+        self.analysing = Some(rx);
+    }
+
+    /// Whether the sections are still to be worked out on an edited grid.
+    pub fn sections_due(&self) -> bool {
+        self.grid_moved.is_some() || self.analysing.is_some() || self.sections_found
+    }
+
+    /// Takes in sections worked out in the background, unless the grid was
+    /// edited meanwhile. Ones set by hand stay on show.
+    fn take_sections(&mut self, found: FoundSections) {
+        let Some(track) = self.track.as_mut() else { return };
+        let (sections, ticks) = found.sections;
+        if found.grid != grid_ends(&track.beats) || sections.is_empty() {
+            return;
+        }
+        let after_edit = std::mem::take(&mut self.following_grid);
+        self.ask_sections = if !track.sections_edited || track.sections == sections {
+            None
+        } else if track.sections_off_grid() {
+            Some(AskSections::OffGrid)
+        } else {
+            after_edit.then_some(AskSections::GridChanged)
+        };
+        if !track.sections_edited && track.sections != sections {
+            track.sections = sections.clone();
+            // Queued by place in the list, which may have changed.
+            self.section_queue.clear();
+        }
+        track.analysed_sections = sections;
+        track.phrase_ticks = ticks;
+        self.sections_found = true;
     }
 
     /// Works the sections out again, after the analysis changed or the
@@ -967,6 +1048,7 @@ impl Deck {
                     self.analysing = self.audio.as_ref().and_then(|audio| {
                         detect_missing(&track, audio.clone(), self.prefs.analyze_on_load)
                     });
+                    self.ask_sections = track.sections_off_grid().then_some(AskSections::OffGrid);
                     self.track = Some(track);
                     // The engine forgot its queued jump with the old track.
                     (self.section_queue, self.sent_jump) = (Vec::new(), None);
@@ -995,22 +1077,16 @@ impl Deck {
                     );
                     self.analysed = true;
                 }
-                // Sections on the grid it has now (ones set by hand stay).
-                if let Some((sections, ticks)) = found.sections
-                    && track.analysed_sections.is_empty()
-                {
-                    if !track.sections_edited && track.sections.is_empty() {
-                        track.sections = sections.clone();
-                    }
-                    track.analysed_sections = sections;
-                    track.phrase_ticks = ticks;
-                }
                 if let Some(key) = found.key.filter(|_| track.key.is_none()) {
                     track.key = Some(key.camelot());
                     self.analysed = true;
                 }
             }
+            if let Some(sections) = found.sections {
+                self.take_sections(sections);
+            }
         }
+        self.follow_grid();
         self.follow_loop(engine);
         if self.wheel_grip.stopped(Instant::now()) {
             self.wheel_let_go(engine);
@@ -1393,6 +1469,21 @@ impl Deck {
             && (cue.seconds - seconds).abs() > 1e-6
         {
             cue.seconds = seconds;
+            self.edited = true;
+        }
+    }
+
+    /// Hot cue `slot`'s colour, if it is set.
+    pub fn hot_cue_color(&self, slot: usize) -> Option<Color32> {
+        self.track.as_ref()?.hot_cues.get(slot).copied().flatten().map(|c| c.color)
+    }
+
+    pub fn set_hot_cue_color(&mut self, slot: usize, color: Color32) {
+        let Some(track) = self.track.as_mut() else { return };
+        if let Some(cue) = track.hot_cues.get_mut(slot).and_then(Option::as_mut)
+            && cue.color != color
+        {
+            cue.color = color;
             self.edited = true;
         }
     }
@@ -1969,9 +2060,33 @@ impl Deck {
         let bpm = 60.0 * (self.taps.len() - 1) as f64 / span / self.tempo_ratio();
         let track = self.track.as_mut()?;
         let (anchor, number) = track.grid_anchor();
+        let old = track.beats.clone();
         track.set_straight_grid(anchor, number, bpm);
-        (self.edited, self.grid_edited) = (true, true);
+        self.grid_was_edited(old);
         Some(bpm)
+    }
+
+    /// Notes that the grid (`old` before) was edited, and moves the sections
+    /// with it at once, also those set by hand; the analysis follows.
+    fn grid_was_edited(&mut self, old: Vec<(f64, u16)>) {
+        (self.edited, self.grid_edited) = (true, true);
+        self.grid_moved = Some(Instant::now());
+        let Some(track) = &mut self.track else { return };
+        let (old, before) =
+            self.before_grid_edits.get_or_insert_with(|| (old, track.sections.clone()));
+        let moved = crate::sections::follow_grid(before, Some(old), &track.beats);
+        if track.sections != moved {
+            track.sections = moved;
+            self.sections_changed |= track.sections_edited;
+        }
+    }
+
+    /// Puts every section on the nearest bar line.
+    pub fn sections_to_bars(&mut self) {
+        self.edit_sections(|sections, beats| {
+            *sections = crate::sections::follow_grid(sections, None, beats);
+        });
+        self.ask_sections = None;
     }
 
     /// Applies a grid edit to a straight grid: `edit` gives the new anchor
@@ -1985,8 +2100,9 @@ impl Deck {
         else {
             return false;
         };
+        let old = track.beats.clone();
         track.set_straight_grid(anchor, number, bpm.clamp(20.0, 999.0));
-        (self.edited, self.grid_edited) = (true, true);
+        self.grid_was_edited(old);
         self.remember_grid();
         true
     }
@@ -2146,6 +2262,7 @@ impl Deck {
         if track.sections != before {
             track.sections_edited = true;
             self.sections_changed = true;
+            self.before_grid_edits = None;
             // Queued by place in the list, which may have changed.
             self.section_queue.clear();
         }
@@ -2156,8 +2273,12 @@ impl Deck {
         let Some(track) = &mut self.track else { return };
         track.sections = track.analysed_sections.clone();
         track.sections_edited = false;
+        self.ask_sections = None;
         self.sections_changed = true;
+        self.before_grid_edits = None;
         self.section_queue.clear();
+        // Not worked out yet: now.
+        self.analyse_sections();
     }
 
     pub fn set_track_gain(&mut self, db: f32, engine: &mut Engine) {
@@ -2518,8 +2639,31 @@ struct Detected {
     grid: Option<rofloxbox_analysis::beats::Grid>,
     key: Option<rofloxbox_analysis::key::Key>,
     /// Sections worked out on the grid found, or on the track's own (with
-    /// the phrase starts in them), for a track loaded without them.
-    sections: Option<(Vec<crate::sections::Section>, Vec<f64>)>,
+    /// the phrase starts in them), for a track loaded without them or whose
+    /// grid was edited.
+    sections: Option<FoundSections>,
+}
+
+/// Why to ask about the sections set by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskSections {
+    /// The grid was edited, and the analysis found others on the new one.
+    GridChanged,
+    /// Some start beside the beats.
+    OffGrid,
+}
+
+/// Sections (with the phrase starts in them) and the grid they are on.
+struct FoundSections {
+    sections: (Vec<crate::sections::Section>, Vec<f64>),
+    grid: GridEnds,
+}
+
+/// A grid's first and last beat, which tell it from an edited one.
+type GridEnds = Option<((f64, u16), (f64, u16))>;
+
+fn grid_ends(beats: &[(f64, u16)]) -> GridEnds {
+    Some((*beats.first()?, *beats.last()?))
 }
 
 /// Detects the beat grid and/or key `track` lacks, in the background;
@@ -2549,9 +2693,15 @@ fn detect_missing(
             (Some(g), _) => {
                 let duration = audio.duration_secs();
                 let beats = straight_beats(g.first_beat, u16::from(g.first_number), g.bpm, duration);
-                Some(crate::sections::analyse(&audio, &beats))
+                Some(FoundSections {
+                    sections: crate::sections::analyse(&audio, &beats),
+                    grid: grid_ends(&beats),
+                })
             }
-            (None, Some(beats)) => Some(crate::sections::analyse(&audio, &beats)),
+            (None, Some(beats)) => Some(FoundSections {
+                sections: crate::sections::analyse(&audio, &beats),
+                grid: grid_ends(&beats),
+            }),
             (None, None) => None,
         };
         let found = Detected {
@@ -2912,11 +3062,12 @@ impl LoadRequest {
             }
 
             // Phrases: the analysis file's (on the grid stored with them) when
-            // they are wanted, otherwise worked out on the track's grid.
+            // they are wanted and that grid is still the track's, otherwise
+            // worked out on the track's grid.
             let structure =
                 ext.as_ref().and_then(AnlzFile::song_structure).filter(|_| self.file_sections);
             let from_file = match (structure, dat.as_ref().and_then(AnlzFile::beat_grid)) {
-                (Some(structure), Some(grid)) => {
+                (Some(structure), Some(grid)) if crate::sections::file_grid_fits(grid, &beats) => {
                     crate::sections::from_file(structure, grid, &beats, audio.duration_secs())
                 }
                 _ => Vec::new(),
@@ -3365,6 +3516,176 @@ mod tests {
         assert!(deck.shift_grid(0.45));
         assert_eq!(first_beats(&deck), [(0.0, 4), (0.5, 1), (1.0, 2)]);
         assert!(deck.track.as_ref().unwrap().beats.last().unwrap().0 < 300.0);
+    }
+
+    /// Editing the grid brings sections on the new one; a result for the
+    /// grid before is dropped, and sections set by hand stay.
+    #[test]
+    fn sections_follow_an_edited_grid() {
+        use crate::sections::{Section, SectionKind};
+        let mut deck = grid_deck();
+        let list = |start: f64| {
+            vec![
+                Section { start: 0.0, end: start, kind: SectionKind::Intro },
+                Section { start, end: 300.0, kind: SectionKind::Drop },
+            ]
+        };
+        let found = |deck: &Deck, start| FoundSections {
+            sections: (list(start), Vec::new()),
+            grid: grid_ends(&deck.track.as_ref().unwrap().beats),
+        };
+        let shown = |deck: &Deck| deck.track.as_ref().unwrap().sections.clone();
+        let first = found(&deck, 16.1);
+        deck.take_sections(first);
+        assert_eq!(shown(&deck), list(16.1));
+        assert!(std::mem::take(&mut deck.sections_found) && !deck.sections_due());
+
+        let late = found(&deck, 32.1);
+        assert!(deck.shift_grid(0.25));
+        assert!(deck.sections_due());
+        deck.take_sections(late);
+        assert_eq!(shown(&deck), list(16.35), "with the grid; not the old grid's result");
+        assert!(!deck.sections_found);
+        let new = found(&deck, 16.35);
+        deck.take_sections(new);
+        assert_eq!(shown(&deck), list(16.35));
+
+        deck.edit_sections(|s, _| s[1].kind = SectionKind::Break);
+        let by_hand = shown(&deck);
+        let again = found(&deck, 48.35);
+        deck.take_sections(again);
+        assert_eq!(deck.ask_sections, None, "the grid wasn't edited");
+        // After a grid edit: asked, and either is there to choose.
+        deck.following_grid = true;
+        let again = found(&deck, 48.35);
+        deck.take_sections(again);
+        assert_eq!(deck.ask_sections, Some(AskSections::GridChanged));
+        assert_eq!(shown(&deck), by_hand);
+        // Beside the beats: asked without an edit too.
+        deck.edit_sections(|s, _| (s[0].end, s[1].start) = (16.6, 16.6));
+        let again = found(&deck, 48.35);
+        deck.take_sections(again);
+        assert_eq!(deck.ask_sections, Some(AskSections::OffGrid));
+        let track = deck.track.as_mut().unwrap();
+        assert!(track.sections_off_grid(), "asked on loading as well");
+        let beats = std::mem::take(&mut track.beats);
+        assert!(!track.sections_off_grid(), "no grid to be beside of");
+        track.beats = beats;
+        deck.sections_to_bars();
+        assert_eq!((shown(&deck)[1].start, deck.ask_sections), (16.35, None));
+        assert_eq!(deck.track.as_ref().unwrap().analysed_sections, list(48.35));
+        deck.revert_sections();
+        assert_eq!(shown(&deck), list(48.35));
+        assert!(deck.ask_sections.is_none() && !deck.track.as_ref().unwrap().sections_edited);
+    }
+
+    #[test]
+    fn a_hot_cue_takes_a_color() {
+        let mut deck = grid_deck();
+        let red = Color32::from_rgb(230, 40, 40);
+        deck.edited = false;
+        deck.set_hot_cue_color(2, red);
+        assert_eq!((deck.hot_cue_color(2), deck.edited), (None, false), "no cue there");
+        let cue = HotCue { seconds: 4.0, color: HOT_CUE_DEFAULT };
+        deck.track.as_mut().unwrap().hot_cues[2] = Some(cue);
+        deck.set_hot_cue_color(2, HOT_CUE_DEFAULT);
+        assert!(!deck.edited, "the same colour changes nothing");
+        deck.set_hot_cue_color(2, red);
+        assert_eq!((deck.hot_cue_color(2), deck.edited), (Some(red), true));
+        // Moved, it keeps it.
+        deck.move_hot_cue(2, 8.0);
+        assert_eq!(deck.hot_cue_color(2), Some(red));
+        deck.track = None;
+        assert_eq!(deck.hot_cue_color(2), None);
+    }
+
+    /// A grid one beat late, with the drop put right by hand: fixing the
+    /// grid moves the other sections back a beat and leaves the drop.
+    #[test]
+    fn sections_set_by_hand_follow_the_grid_too() {
+        use crate::sections::{Section, SectionKind as K, Snap, move_start};
+        let mut deck = grid_deck();
+        assert!(deck.renumber_here(0.6));
+        let at = [0.0, 16.6, 32.6, 64.6];
+        deck.track.as_mut().unwrap().sections = [K::Intro, K::BuildUp, K::Drop, K::Outro]
+            .into_iter()
+            .enumerate()
+            .map(|(i, kind)| Section { start: at[i], end: *at.get(i + 1).unwrap_or(&300.0), kind })
+            .collect();
+        deck.before_grid_edits = None;
+        let starts = |deck: &Deck| -> Vec<f64> {
+            let sections = &deck.track.as_ref().unwrap().sections;
+            assert!(sections.windows(2).all(|s| s[0].end == s[1].start));
+            sections.iter().map(|s| (s.start * 1000.0).round() / 1000.0).collect()
+        };
+        deck.edit_sections(|s, beats| move_start(s, beats, 2, 32.1, Snap::Beat));
+        assert_eq!(starts(&deck), [0.0, 16.6, 32.1, 64.6]);
+        deck.sections_changed = false;
+        let wrong = deck.track.as_ref().unwrap().sections.clone();
+
+        assert!(deck.renumber_here(0.1));
+        assert_eq!(starts(&deck), [0.0, 16.1, 32.1, 64.1]);
+        assert!(deck.sections_changed, "kept in the collection");
+        // In many small steps: no drifting into another bar.
+        for _ in 0..10 {
+            assert!(deck.shift_grid(0.05));
+        }
+        // (The drop was on no bar line before: it keeps to the beats.)
+        assert_eq!(starts(&deck), [0.0, 16.6, 32.1, 64.6]);
+        assert!(deck.shift_grid(0.01));
+        assert_eq!(starts(&deck), [0.0, 16.61, 32.11, 64.61]);
+        assert!(deck.shift_grid(-0.01));
+        for _ in 0..10 {
+            assert!(deck.shift_grid(-0.05));
+        }
+        assert_eq!(starts(&deck), [0.0, 16.1, 32.1, 64.1]);
+
+        // The grid fixed before sections followed it: put right in one go.
+        let track = deck.track.as_mut().unwrap();
+        track.sections = wrong;
+        track.beats = (0..600).map(|i| (0.1 + f64::from(i) * 0.5, (i % 4 + 1) as u16)).collect();
+        deck.sections_to_bars();
+        assert_eq!(starts(&deck), [0.0, 16.1, 32.1, 64.1]);
+    }
+
+    /// The whole way with sound: a quiet and a loud half, the bars starting
+    /// at 0.1 s, on a grid that has beat 1 elsewhere until it is fixed.
+    #[test]
+    fn fixing_the_grid_moves_the_sections_onto_it() {
+        let rate = 11_025u32;
+        let drop = 32.1;
+        let samples = (0..rate * 64)
+            .flat_map(|i| {
+                let t = f64::from(i) / f64::from(rate);
+                let since = (t - 0.1).rem_euclid(0.5);
+                let kick = (-since * 25.0).exp() * (since * 55.0 * std::f64::consts::TAU).sin();
+                let hum = (t * 440.0 * std::f64::consts::TAU).sin() * 0.05;
+                let v = if t < drop { hum } else { kick * 0.8 + hum * 2.0 } as f32;
+                [v, v]
+            })
+            .collect();
+        let mut deck = Deck::new(0);
+        let mut loaded = track(straight_beats(0.1, 3, 120.0, 64.0), 120.0);
+        loaded.duration = 64.0;
+        deck.track = Some(loaded);
+        deck.audio = Some(Arc::new(TrackAudio::new(rate, samples)));
+        let settle = |deck: &mut Deck| {
+            deck.grid_moved = Instant::now().checked_sub(Duration::from_secs(1));
+            deck.follow_grid();
+            let found = deck.analysing.take().unwrap().recv().unwrap();
+            deck.take_sections(found.sections.unwrap());
+            assert!(!deck.sections_due() || deck.sections_found);
+            let track = deck.track.as_ref().unwrap();
+            let marks = crate::sections::to_marks(&track.sections);
+            assert!(crate::sections::on_grid(&marks, &track.beats));
+            marks.iter().any(|m| (m.start - drop).abs() < 0.01)
+        };
+        assert!(!settle(&mut deck), "beat 1 is elsewhere");
+        assert!(deck.renumber_here(0.1));
+        // Not while the grid is still being moved.
+        deck.follow_grid();
+        assert!(deck.analysing.is_none() && deck.sections_due());
+        assert!(settle(&mut deck), "{:?}", deck.track.as_ref().unwrap().sections);
     }
 
     #[test]

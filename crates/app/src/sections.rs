@@ -156,6 +156,28 @@ pub fn to_marks(sections: &[Section]) -> Vec<rofloxbox_library::SectionMark> {
         .collect()
 }
 
+/// Whether sections worked out earlier are on the downbeats of `beats`:
+/// if not, the grid was changed since.
+pub fn on_grid(marks: &[rofloxbox_library::SectionMark], beats: &[(f64, u16)]) -> bool {
+    // The first starts with the track.
+    marks.iter().skip(1).all(|m| (nearest_downbeat(beats, m.start) - m.start).abs() < 0.015)
+}
+
+/// Whether `grid`, the one in a track's analysis file, is still the
+/// track's (`beats`): the file's phrases were made for that one.
+pub fn file_grid_fits(grid: &BeatGrid, beats: &[(f64, u16)]) -> bool {
+    let step = (grid.beats.len() / 16).max(1);
+    grid.beats.iter().step_by(step).all(|b| {
+        let time = f64::from(b.time_ms) / 1000.0;
+        let after = beats.partition_point(|b| b.0 < time);
+        let near = [after.checked_sub(1).and_then(|i| beats.get(i)), beats.get(after)];
+        // Beats past either grid's end tell nothing.
+        let outside = beats.first().is_none_or(|b| time < b.0) || beats.last().is_none_or(|b| time > b.0);
+        let same = |n: &&(f64, u16)| (n.0 - time).abs() < 0.02 && n.1 == b.bar_position;
+        outside || near.iter().flatten().any(same)
+    })
+}
+
 /// The downbeat nearest `seconds`, or `seconds` itself without a grid.
 pub fn nearest_downbeat(beats: &[(f64, u16)], seconds: f64) -> f64 {
     beats
@@ -164,6 +186,41 @@ pub fn nearest_downbeat(beats: &[(f64, u16)], seconds: f64) -> f64 {
         .map(|b| b.0)
         .min_by(|a, b| (a - seconds).abs().total_cmp(&(b - seconds).abs()))
         .unwrap_or(seconds)
+}
+
+/// Whether every section starts on a beat (the first, with the track).
+pub fn on_beats(sections: &[Section], beats: &[(f64, u16)]) -> bool {
+    let off = |s: &Section| (snap_time(beats, s.start, Snap::Beat) - s.start).abs();
+    sections.iter().skip(1).all(|s| off(s) < 0.015)
+}
+
+/// `sections` after the grid changed from `old` to `new`: each goes to the
+/// nearest bar line of the new one. Only those that were on a beat inside a
+/// bar of the old one, so put there on purpose, go to the nearest beat.
+pub fn follow_grid(
+    sections: &[Section],
+    old: Option<&[(f64, u16)]>,
+    new: &[(f64, u16)],
+) -> Vec<Section> {
+    let mut moved = sections.to_vec();
+    for i in 1..moved.len() {
+        let start = sections[i].start;
+        let at = |place: f64| (place - start).abs() < 0.015;
+        let to = match old {
+            Some(old)
+                if !at(nearest_downbeat(old, start)) && at(snap_time(old, start, Snap::Beat)) =>
+            {
+                snap_time(new, start, Snap::Beat)
+            }
+            _ => nearest_downbeat(new, start),
+        };
+        // Never onto or past a neighbour.
+        if to > moved[i - 1].start + 0.01 && to < moved[i].end - 0.01 {
+            moved[i - 1].end = to;
+            moved[i].start = to;
+        }
+    }
+    moved
 }
 
 /// Shortest section splitting leaves (seconds).
@@ -689,5 +746,56 @@ mod tests {
         };
         let sections = from_file(&early, &grid, &beats, 120.0);
         assert_eq!((sections[1].start, sections[2].start), (16.1, 32.1));
+    }
+
+    /// However far off the grid was, sections end up on the new one.
+    #[test]
+    fn sections_never_stay_beside_the_grid() {
+        let grid = |first: f64| crate::deck::straight_beats(first, 1, 120.0, 200.0);
+        let new = grid(0.1);
+        let list = |by: f64| -> Vec<Section> {
+            let at = [0.0, 16.1 + by, 48.1 + by, 64.1 + by, 200.0];
+            at.windows(2).map(|w| Section { start: w[0], end: w[1], kind: SectionKind::Drop }).collect()
+        };
+        assert!(on_beats(&list(0.0), &new));
+        // Fractions of a beat (0.5 s) and whole ones, early and late.
+        for by in [0.02, 0.1, 0.25, -0.25, 0.37, 0.5, -0.5, 0.8] {
+            let old = grid(2.1 + by);
+            assert_eq!(on_beats(&list(by), &new), (by % 0.5).abs() < 0.001, "{by}");
+            assert_eq!(follow_grid(&list(by), Some(&old), &new), list(0.0), "with the grid, {by}");
+            // Beside the old grid too, or no telling what that was.
+            assert_eq!(follow_grid(&list(by), None, &new), list(0.0), "to the bars, {by}");
+        }
+        assert_eq!(follow_grid(&list(0.25), Some(&new), &new), list(0.0));
+        // On beat 2 on purpose: stays on that beat.
+        assert_eq!(follow_grid(&list(0.5), Some(&new), &new), list(0.5));
+    }
+
+    #[test]
+    fn a_changed_grid_is_told() {
+        let beats = |first: f64, number: u16, bpm: f64| {
+            crate::deck::straight_beats(first, number, bpm, 200.0)
+        };
+        let own = beats(0.1, 1, 120.0);
+        let mark = |start: f64| rofloxbox_library::SectionMark { start, kind: "Drop".into() };
+        let marks = [mark(0.0), mark(16.1), mark(48.1)];
+        assert!(on_grid(&marks, &own));
+        assert!(!on_grid(&marks, &beats(0.2, 1, 120.0)), "moved");
+        assert!(!on_grid(&marks, &beats(0.1, 2, 120.0)), "another beat 1");
+        assert!(!on_grid(&marks, &beats(0.1, 1, 121.0)), "another tempo");
+        assert!(on_grid(&[], &own));
+
+        let grid = |beats: &[(f64, u16)]| BeatGrid {
+            beats: beats
+                .iter()
+                .map(|b| Beat { bar_position: b.1, tempo: 12000, time_ms: (b.0 * 1000.0) as u32 })
+                .collect(),
+        };
+        assert!(file_grid_fits(&grid(&own), &own));
+        // The file's may end earlier or start later.
+        assert!(file_grid_fits(&grid(&own[8..300]), &own));
+        for other in [beats(0.2, 1, 120.0), beats(0.1, 2, 120.0), beats(0.1, 1, 121.0)] {
+            assert!(!file_grid_fits(&grid(&own), &other));
+        }
     }
 }

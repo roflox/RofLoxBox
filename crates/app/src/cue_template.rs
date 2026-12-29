@@ -186,22 +186,37 @@ pub struct Placed {
 }
 
 impl Template {
-    /// What there is before any is made: up to the first drop in steps of
-    /// 32 beats, then the last drop.
+    /// What there is before any is made: 128 and 64 beats before the first
+    /// drop, the drop (with a Build/Drop leading into it), and 64 beats
+    /// before its end.
     pub fn defaults() -> Vec<Self> {
-        let rule = |slot, beats, pick, edge| Rule { slot, beats, pick, edge, ..Rule::default() };
+        let rule = |slot, beats, edge| Rule { slot, beats, edge, ..Rule::default() };
         vec![Self {
-            name: "Drop".into(),
+            name: "DnB from drop".into(),
             replace: false,
-            build_drop: false,
+            build_drop: true,
             rules: vec![
-                rule(0, -64, Pick::First, Edge::Start),
-                rule(1, -32, Pick::First, Edge::Start),
-                rule(2, 0, Pick::First, Edge::Start),
-                rule(3, 0, Pick::Last, Edge::Start),
-                rule(4, -32, Pick::Last, Edge::End),
+                rule(0, -128, Edge::Start),
+                rule(1, -64, Edge::Start),
+                rule(2, 0, Edge::Start),
+                rule(3, -64, Edge::End),
             ],
         }]
+    }
+
+    /// One to try things on: up to the first drop in steps of 32 beats, then
+    /// the last drop.
+    #[cfg(test)]
+    pub fn sample() -> Self {
+        let rule = |slot, beats, pick, edge| Rule { slot, beats, pick, edge, ..Rule::default() };
+        let rules = vec![
+            rule(0, -64, Pick::First, Edge::Start),
+            rule(1, -32, Pick::First, Edge::Start),
+            rule(2, 0, Pick::First, Edge::Start),
+            rule(3, 0, Pick::Last, Edge::Start),
+            rule(4, -32, Pick::Last, Edge::End),
+        ];
+        Self { name: "Sample".into(), rules, ..Self::default() }
     }
 
     /// The sections its rules go by.
@@ -722,8 +737,21 @@ mod tests {
     }
 
     #[test]
-    fn cues_go_by_the_sections() {
+    fn the_default_leads_into_the_first_drop() {
         let template = &Template::defaults()[0];
+        let long = [(0, K::Intro), (128, K::BuildUp), (192, K::Drop), (320, K::Outro)];
+        assert_eq!(placed(template, &track(400, &long)), "A64 B128 C192 D256");
+        // A Build/Drop is where the drop starts.
+        let built = [(0, K::Intro), (128, K::BuildDrop), (192, K::Drop), (320, K::Outro)];
+        assert_eq!(placed(template, &track(400, &built)), "A0 B64 C128 D256");
+        // A drop of 64 beats: D would be on top of C.
+        let short = [(0, K::Intro), (128, K::Drop), (192, K::Outro)];
+        assert_eq!(placed(template, &track(400, &short)), "A0 B64 C128");
+    }
+
+    #[test]
+    fn cues_go_by_the_sections() {
+        let template = &Template::sample();
         let two_drops = track(
             512,
             &[(0, K::Intro), (64, K::BuildUp), (96, K::Drop), (160, K::Break), (256, K::BuildUp),

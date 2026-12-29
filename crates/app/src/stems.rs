@@ -31,6 +31,7 @@
 //! start on the same sample as the original plays here and copied cues land
 //! where they were.
 
+use crate::lang::tr;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -313,9 +314,9 @@ pub fn add_preset(dir: &Path, preset: &Preset) -> Result<()> {
 /// What to make from a track's stems.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recipe {
-    /// In the menu.
+    /// In the menu, in the chosen language.
     pub label: String,
-    /// After the title: "Song (Acapella)".
+    /// After the title, the same in every language: "Song (Acapella)".
     pub suffix: String,
     /// The stems mixed into the new track.
     pub keep: Vec<String>,
@@ -347,15 +348,23 @@ pub fn recipes(model: &StemModel) -> Vec<Recipe> {
         }
     };
     if let Some(vocals) = stems.iter().find(|s| is_vocals(s)) {
-        add("Make acapella".into(), "Acapella".into(), vec![vocals.clone()]);
-        add("Make instrumental".into(), "Instrumental".into(), but(&|s| is_vocals(s)));
+        add(tr("Make acapella").into(), "Acapella".into(), vec![vocals.clone()]);
+        add(tr("Make instrumental").into(), "Instrumental".into(), but(&|s| is_vocals(s)));
     }
     if stems.iter().any(|s| s.eq_ignore_ascii_case("drums")) {
-        add("Without drums".into(), "No Drums".into(), but(&|s| s.eq_ignore_ascii_case("drums")));
+        add(tr("Without drums").into(), "No Drums".into(), but(&|s| s.eq_ignore_ascii_case("drums")));
     }
     for stem in stems {
         let name = capitalized(stem);
-        add(format!("{name} only"), name, vec![stem.clone()]);
+        let label = match name.as_str() {
+            "Drums" => tr("Drums only").to_owned(),
+            "Bass" => tr("Bass only").to_owned(),
+            "Other" => tr("Other only").to_owned(),
+            "Guitar" => tr("Guitar only").to_owned(),
+            "Piano" => tr("Piano only").to_owned(),
+            _ => crate::lang::fill(tr("{} only"), &[&name]),
+        };
+        add(label, name, vec![stem.clone()]);
     }
     all
 }

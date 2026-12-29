@@ -1,0 +1,63 @@
+# Cue templates: hot and memory cues set by a track's sections. Shown once,
+# the first time the Cue templates window opens. See crates/app/src/tour.rs
+# for the format.
+id = "cue-templates"
+name = "Cues by sections"
+start-when = ["cue-templates-open"]
+
+[[step]]
+target = "cue-template-preview"
+title = "Cues by sections"
+text = """
+A template says where a track's cues go, counted from its sections. This is \
+what it does on the track selected in the library.
+
+Click a section to put the next free hot cue at its start; Cmd/Ctrl-click for \
+a memory cue. Drag a cue to move it by bars, with Shift by single beats."""
+when = ["has-cue-templates"]
+wait = ["cue-templates-open"]
+click-advances = false
+
+[[step]]
+target = "cue-template-rules"
+title = "One line, one cue"
+text = """
+Read a line like a sentence: A, -128 beats from the start of the first drop. \
+Minus is before, 0 is right there.
+
+A memory cue can also go to every section of a kind: choose "every", and \
+"Any section" for all of them."""
+when = ["has-cue-templates"]
+wait = ["cue-templates-open"]
+click-advances = false
+
+[[step]]
+target = "cue-template-options"
+title = "How it counts and what it replaces"
+text = """
+"Build/Drop + drop as one" starts the drop at the Build/Drop that leads into it.
+
+Cues a track already has are kept, unless "Replace cues already there" is on."""
+when = ["has-cue-templates"]
+wait = ["cue-templates-open"]
+click-advances = false
+
+[[step]]
+target = "cue-template-learn"
+title = "Learn from your own cues"
+text = """
+Already have tracks with cues set your way? Select them in the library, and \
+RofLoxBox works out the pattern and makes a template of it."""
+wait = ["cue-templates-open"]
+click-advances = false
+
+[[step]]
+target = "cue-template-set"
+title = "Set the cues"
+text = """
+Select tracks in the library and set their cues here. It can be undone.
+
+Without this window: right-click tracks in the library, or a section on a \
+deck's waveform, and choose Cues by template."""
+wait = ["cue-templates-open"]
+click-advances = false

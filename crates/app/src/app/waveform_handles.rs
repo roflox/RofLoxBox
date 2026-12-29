@@ -46,6 +46,8 @@ enum Change {
     Kind(SectionKind),
     Split(f64),
     Join,
+    /// Every section to its nearest bar line.
+    ToBars,
     Revert,
 }
 
@@ -115,8 +117,13 @@ impl RofLoxBoxApp {
         let mut jump = None;
         for &(handle, time, area, what) in &handles {
             let id = ui.id().with(("waveform handle", index, format!("{handle:?}")));
-            let response = ui.interact(area, id, Sense::click_and_drag()).on_hover_text(fill(tr("Drag to move this {} (a beat at a time; hold Shift to place it freely), \
+            let response = ui.interact(area, id, Sense::click_and_drag()).on_hover_ui(|ui| {
+                ui.label(fill(tr("Drag to move this {} (a beat at a time; hold Shift to place it freely), \
                  click to jump to it"), &[&tr(what)]));
+                if matches!(handle, Handle::HotCue(_)) {
+                    ui.label(tr("Right-click: its color"));
+                }
+            });
             if response.hovered() {
                 hovered = Some(handle);
             }
@@ -126,6 +133,11 @@ impl RofLoxBoxApp {
             }
             if response.clicked() {
                 jump = Some(time);
+            }
+            if response.secondary_clicked()
+                && let (Handle::HotCue(slot), Some(at)) = (handle, pointer)
+            {
+                self.cue_color = Some(super::cue_color::Picking { deck: index, slot, at });
             }
         }
 
@@ -292,6 +304,15 @@ impl RofLoxBoxApp {
         if ui.add_enabled(i > 0, Button::new(tr("Join with the section before"))).clicked() {
             change = Some(Change::Join);
         }
+        let marks = sections::to_marks(&track.sections);
+        let off = !track.beats.is_empty() && !sections::on_grid(&marks, &track.beats);
+        if ui
+            .add_enabled(off, Button::new(tr("All sections to the nearest bar")))
+            .on_hover_text(tr("Puts sections that are beside the beat grid's bar lines on them"))
+            .clicked()
+        {
+            change = Some(Change::ToBars);
+        }
         if ui.add_enabled(edited, Button::new(tr("Back to the analysis"))).clicked() {
             change = Some(Change::Revert);
         }
@@ -318,6 +339,7 @@ impl RofLoxBoxApp {
             Change::Kind(kind) => deck.edit_sections(|s, _| s[i].kind = kind),
             Change::Split(t) => deck.edit_sections(|s, beats| sections::split(s, beats, t)),
             Change::Join => deck.edit_sections(|s, _| sections::merge_with_previous(s, i)),
+            Change::ToBars => deck.sections_to_bars(),
             Change::Revert => deck.revert_sections(),
         }
         self.waveform_handles.menu = None;
