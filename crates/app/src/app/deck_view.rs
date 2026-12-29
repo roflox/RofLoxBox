@@ -55,6 +55,8 @@ struct Parts<'a> {
     pad_held: &'a mut [Option<DeckAction>; 8],
     index: usize,
     is_master: bool,
+    /// What has played is greyed out in the whole-track strip.
+    grey_played: bool,
     needle_lock: bool,
     /// Track End Warning, seconds (0 = off).
     end_warning: f64,
@@ -208,6 +210,7 @@ impl RofLoxBoxApp {
             pad_held: &mut self.pad_held[index],
             index,
             is_master: self.master == Some(index),
+            grey_played: self.config.prefs.overview_grey_played,
             needle_lock: self.config.prefs.needle_lock,
             end_warning: f64::from(self.config.prefs.track_end_warning),
             load_lock: self.config.prefs.load_lock,
@@ -1170,6 +1173,18 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             if !track.sections.is_empty() && labels_height > 0.0 {
                 let target = crate::tour::Target::SectionLabels;
                 crate::tour::mark_first(ui.ctx(), labels, target, false);
+            }
+            if p.grey_played {
+                // The sections too, and a line through both that stands out
+                // on any waveform.
+                let both = rect.union(labels);
+                let x = rect.left() + (shown / track.duration).clamp(0.0, 1.0) as f32 * rect.width();
+                let painter = ui.painter_at(both.expand(1.0));
+                let played = egui::Rect::from_x_y_ranges(both.left()..=x, both.y_range());
+                painter.rect_filled(played, 0.0, Color32::from_rgba_unmultiplied(48, 48, 48, 185));
+                let line = [egui::pos2(x, both.top()), egui::pos2(x, both.bottom())];
+                painter.line_segment(line, Stroke::new(7.0_f32, Color32::BLACK));
+                painter.line_segment(line, Stroke::new(3.0_f32, Color32::WHITE));
             }
             if let Some((layers, h)) = &strip {
                 let under = egui::Rect::from_min_size(

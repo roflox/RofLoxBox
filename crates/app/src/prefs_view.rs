@@ -405,6 +405,8 @@ pub fn waveform_prefs(ui: &mut Ui, p: &mut Preferences, drawing: &mut crate::wav
         ui.checkbox(&mut p.scroll_zoom, tr("Scroll over a waveform to zoom")).on_hover_text(
             tr("Wheel, scroll or pinch"),
         );
+        ui.checkbox(&mut p.overview_grey_played, tr("Grey out what has played"))
+            .on_hover_text(tr("In the whole-track strip and its sections, with a thicker line where you are"));
     });
     section(ui, tr("Look"), tr("Gradients of each drawing and colours."), |ui| {
         crate::waveform_look::look_prefs(ui, &mut p.waveform_look);
