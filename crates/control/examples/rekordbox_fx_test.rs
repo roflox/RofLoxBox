@@ -172,7 +172,7 @@ fn main() -> anyhow::Result<()> {
     if handle_rec && shown.recording != Some(true) {
         anyhow::bail!(
             "rekordbox's REC lamp didn't come on: recording didn't start (is a folder to save \
-             recordings in set in its Preferences?)"
+             recordings in set in its Settings?)"
         );
     }
     // Play, and the next effect in the silence before each pass. With

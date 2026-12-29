@@ -127,7 +127,7 @@ fn default_language() {
 
 /// Fails the build when a guided tour (`tours/*.toml`) would not work: a
 /// step pointing at a target no widget carries (`.tour(Target::…)`), an
-/// unknown condition or Preferences page, a tour not shipped (missing from
+/// unknown condition or Settings page, a tour not shipped (missing from
 /// `tour.rs`'s list), no steps, or two tours with one id.
 fn check_tours() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -141,7 +141,7 @@ fn check_tours() {
     let targets = enum_variants(&tour_rs, "pub enum Target");
     let conditions = enum_variants(&tour_rs, "pub enum Condition");
     let pages = enum_variants(&prefs_rs, "pub enum PrefsTab");
-    // Targets some widget carries: named outside tour.rs; the Preferences
+    // Targets some widget carries: named outside tour.rs; the Settings
     // tabs all through `Target::prefs_tab`.
     let mut placed = std::collections::HashSet::new();
     let mut files = vec![src.clone()];
@@ -215,7 +215,7 @@ fn check_tours() {
                 if let Some(page) = page
                     && !pages.contains(&pascal(&page))
                 {
-                    problem(format!("{key}: no Preferences page \"{page}\""));
+                    problem(format!("{key}: no Settings page \"{page}\""));
                 }
             }
         };
@@ -238,7 +238,7 @@ fn check_tours() {
             if let Some(page) = step.get("action").and_then(|a| a.get("open-prefs")).and_then(|v| v.as_str())
                 && !pages.contains(&pascal(page))
             {
-                problem(format!("step {n}: no Preferences page \"{page}\" to open"));
+                problem(format!("step {n}: no Settings page \"{page}\" to open"));
             }
         }
     }

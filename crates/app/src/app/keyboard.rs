@@ -1,7 +1,7 @@
 //! Mixing from the computer keyboard, with the keys of rekordbox's
 //! "Performance 1" preset: left hand for the left deck, right hand for the
 //! right one. Keys go by position, so the layout is the same on any
-//! keyboard; in 4-deck mode they follow the side's active deck. Preferences
+//! keyboard; in 4-deck mode they follow the side's active deck. Settings
 //! can move them; only the changes are saved, so defaults stay here.
 
 use crate::gui::{Show as _};
@@ -64,7 +64,7 @@ struct Combo {
 }
 
 impl Combo {
-    /// As shown in Preferences.
+    /// As shown in Settings.
     fn label(self) -> Text {
         let (command, alt) =
             if cfg!(target_os = "macos") { ("Cmd", "Option") } else { ("Ctrl", "Alt") };
@@ -550,7 +550,7 @@ impl KeyboardMixer {
         })
     }
 
-    /// The Keyboard page of Preferences; returns whether anything changed
+    /// The Keyboard page of Settings; returns whether anything changed
     /// there. New keys arrive through `read`.
     pub(super) fn prefs_ui(&mut self, ui: &mut egui::Ui, prefs: &mut Preferences) -> bool {
         let mut changed = ui

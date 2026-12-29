@@ -529,7 +529,7 @@ impl RofLoxBoxApp {
         }
     }
 
-    /// The rekordbox library this computer has (or the one Preferences
+    /// The rekordbox library this computer has (or the one Settings
     /// name).
     pub(super) fn rekordbox_db(&self) -> Option<PathBuf> {
         self.config.prefs.rekordbox_db.clone().or_else(crate::rekordbox_db::default_path)
@@ -590,7 +590,7 @@ impl RofLoxBoxApp {
         self.status = Some(tr("Reading the rekordbox library…"));
     }
 
-    /// The Library page of Preferences; returns whether a setting changed.
+    /// The Library page of Settings; returns whether a setting changed.
     pub(super) fn library_prefs(&mut self, ui: &mut Ui) -> bool {
         let p = &self.config.prefs;
         let before = (
@@ -2491,7 +2491,7 @@ impl RofLoxBoxApp {
             {
                 ui.painter().rect_stroke(
                     response.rect,
-                    3.0,
+                    crate::skin::corner(3.0),
                     egui::Stroke::new(2.0_f32, ui.visuals().selection.bg_fill),
                     egui::StrokeKind::Inside,
                 );
@@ -2592,7 +2592,7 @@ impl RofLoxBoxApp {
         let row = ui.interact(rect, egui::Id::new("playlist drop top"), egui::Sense::hover());
         let Some(drag) = row.dnd_hover_payload::<PlaylistDrag>() else { return };
         let stroke = Stroke::new(2.0_f32, ui.visuals().selection.bg_fill);
-        ui.painter().rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, crate::skin::corner(3.0), stroke, egui::StrokeKind::Inside);
         if crate::widgets::dropped::<PlaylistDrag>(&row).is_some() {
             self.collection.move_nodes(&drag.0, Place::Into(None));
         }
@@ -2627,7 +2627,7 @@ impl RofLoxBoxApp {
         let painter = ui.painter();
         match place {
             Place::Into(_) => {
-                painter.rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
+                painter.rect_stroke(rect, crate::skin::corner(3.0), stroke, egui::StrokeKind::Inside);
             }
             Place::Before(_) => {
                 painter.hline(rect.x_range(), rect.top(), stroke);
@@ -2930,10 +2930,10 @@ impl RofLoxBoxApp {
                                 .on_hover_text(
                                     tr("Separated now, so decks have them at once. Kept until \
                                      RofLoxBox quits, or for good with Keep stems on disk \
-                                     (Preferences, Stems)"),
+                                     (Settings, Stems)"),
                                 )
                                 .on_disabled_hover_text(
-                                    tr("No stem model yet: add one on the Stems page of Preferences"),
+                                    tr("No stem model yet: add one on the Stems page of Settings"),
                                 );
                             if stems.clicked() {
                                 actions.push(TrackAction::PrepareStems(ids.clone()));
@@ -2958,7 +2958,7 @@ impl RofLoxBoxApp {
                         ui.menu_button(fill(tr("Make{}"), &[&many]), |ui| match &stem_model {
                             None => {
                                 ui.label(
-                                    tr("No stem model yet: add one on the Stems page of Preferences"),
+                                    tr("No stem model yet: add one on the Stems page of Settings"),
                                 );
                             }
                             Some(model) => {

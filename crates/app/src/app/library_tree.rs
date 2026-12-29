@@ -836,7 +836,7 @@ impl RofLoxBoxApp {
                 if !folder && response.dnd_hover_payload::<crate::browser::TrackDrag>().is_some() {
                     ui.painter().rect_stroke(
                         response.rect,
-                        3.0,
+                        crate::skin::corner(3.0),
                         egui::Stroke::new(2.0_f32, ui.visuals().selection.bg_fill),
                         egui::StrokeKind::Inside,
                     );

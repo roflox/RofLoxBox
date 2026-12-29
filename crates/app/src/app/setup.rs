@@ -1,12 +1,12 @@
 //! The setup page of the first start (and again from the View menu): the
 //! language; the view, each choice shown on the app itself, made smaller, with
-//! example tracks loaded; stems, with a model to download; and the libraries of
+//! example tracks loaded, and the skin; stems, with a model to download; and the libraries of
 //! other DJ apps found on this computer.
 
 use std::path::PathBuf;
 
 use crate::gui::{Show as _, ShowOn as _};
-use super::{ACTIVE, RofLoxBoxApp, WARN};
+use super::{RofLoxBoxApp, WARN};
 use crate::lang::{Text, data, fill, keep, msg, tr};
 use crate::layout::LayoutPreset;
 use crate::gui::{self as egui, Align, Color32, Layout, RichText, Sense, Stroke, emath::TSTransform, pos2, vec2};
@@ -101,6 +101,7 @@ impl RofLoxBoxApp {
     fn cancel_setup(&mut self, ctx: &egui::Context) {
         self.config.cancel_setup();
         crate::lang::set(&self.config.prefs.language);
+        crate::widgets::apply_theme(ctx, &self.config.prefs);
         self.close_setup(ctx);
     }
 
@@ -152,10 +153,10 @@ impl RofLoxBoxApp {
                     ] {
                         ui.painter().rect_filled(side, 0.0, fill);
                     }
-                    let frame = Stroke::new(1.0_f32, Color32::from_gray(90));
-                    ui.painter().rect_stroke(rect, 2.0, frame, egui::StrokeKind::Outside);
+                    let frame = Stroke::new(1.0_f32, crate::skin::gray(90));
+                    ui.painter().rect_stroke(rect, crate::skin::corner(2.0), frame, egui::StrokeKind::Outside);
                     // Level with the preview, if that leaves room for them.
-                    let top = rect.top().min(screen.bottom() - 560.0).max(screen.top() + MARGIN);
+                    let top = rect.top().min(screen.bottom() - 800.0).max(screen.top() + MARGIN);
                     egui::Rect::from_min_max(
                         pos2(rect.right() + MARGIN, top),
                         screen.max - vec2(MARGIN, MARGIN),
@@ -229,7 +230,7 @@ impl RofLoxBoxApp {
 
     fn setup_view(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new(tr("Choose how it looks")).strong().size(22.0));
-        ui.label(RichText::new(tr("You can change it any time in View > View presets.")).weak());
+        ui.label(RichText::new(tr("You can change it any time in the View menu and in Settings > View.")).weak());
         ui.add_space(12.0);
         let four = self.config.four_decks;
         // What was clicked: the view, and for how many decks.
@@ -239,9 +240,9 @@ impl RofLoxBoxApp {
             // The card's click is sensed under its buttons, which take theirs.
             let card = ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
                 egui::Frame::new()
-                    .fill(if on { ACTIVE.gamma_multiply(0.35) } else { ui.visuals().faint_bg_color })
-                    .stroke(Stroke::new(1.0_f32, if on { ACTIVE } else { Color32::from_gray(70) }))
-                    .corner_radius(6)
+                    .fill(if on { crate::skin::accent().gamma_multiply(0.35) } else { ui.visuals().faint_bg_color })
+                    .stroke(Stroke::new(1.0_f32, if on { crate::skin::accent() } else { crate::skin::gray(70) }))
+                    .corner_radius(crate::skin::corner(6.0))
                     .inner_margin(12.0)
                     .show_in(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -267,6 +268,16 @@ impl RofLoxBoxApp {
             self.config.four_decks = four;
             self.setup.view = i;
             self.show_setup_view(i);
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new(tr("Pick your colors")).strong().size(16.0));
+        let prefs = &mut self.config.prefs;
+        let before = (prefs.skin, prefs.corners);
+        crate::prefs_view::skin_cards(ui, prefs);
+        ui.add_space(4.0);
+        crate::prefs_view::corner_choice(ui, prefs);
+        if (prefs.skin, prefs.corners) != before {
+            crate::widgets::apply_theme(ui.ctx(), prefs);
         }
         self.setup_buttons(ui, Page::Language, Some(Page::Stems));
     }
@@ -307,7 +318,7 @@ impl RofLoxBoxApp {
                 self.stem_download =
                     Some(crate::stems::download::Download::start(offer, crate::stems::models_dir()));
             }
-            ui.label(RichText::new(tr("Without it everything else works the same. You can also get it later, in Preferences > Stems.")).weak());
+            ui.label(RichText::new(tr("Without it everything else works the same. You can also get it later, in Settings > Stems.")).weak());
         }
         self.setup_error(ui);
         self.setup_buttons(ui, Page::View, Some(Page::Libraries));
@@ -373,8 +384,8 @@ impl RofLoxBoxApp {
         let start = first && !read && !reading && !self.setup.rekordbox_tried;
         egui::Frame::new()
             .fill(ui.visuals().faint_bg_color)
-            .stroke(Stroke::new(1.0_f32, Color32::from_gray(70)))
-            .corner_radius(6)
+            .stroke(Stroke::new(1.0_f32, crate::skin::gray(70)))
+            .corner_radius(crate::skin::corner(6.0))
             .inner_margin(12.0)
             .show_in(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -427,7 +438,7 @@ impl RofLoxBoxApp {
                 self.turn_to(back);
             }
             let label = if next.is_some() { tr("Next") } else { tr("Start") };
-            let on = egui::Button::new(RichText::new(label).strong().size(16.0)).fill(ACTIVE);
+            let on = egui::Button::new(RichText::new(label).strong().size(16.0)).fill(crate::skin::accent());
             if ui.add_sized([ui.available_width(), 40.0], on).clicked() {
                 match next {
                     Some(page) => self.turn_to(page),

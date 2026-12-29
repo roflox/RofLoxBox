@@ -69,7 +69,7 @@ impl WaveformDrawing {
         }
     }
 
-    /// What it is, for Preferences.
+    /// What it is, for Settings.
     pub fn description(self) -> Text {
         match self {
             Self::Soft => tr("The waveform's top and bottom, a lighter core, soft tips"),
@@ -759,7 +759,7 @@ fn draw_sections(
             let galley = painter.one_line(section.kind.label(), font.clone(), color);
             let size = galley.size();
             let back = Rect::from_min_size(at - vec2(1.0, size.y), size + vec2(2.0, 0.0));
-            painter.rect_filled(back, 2.0, Color32::from_black_alpha(150));
+            painter.rect_filled(back, crate::skin::corner(2.0), Color32::from_black_alpha(150));
             painter.galley(back.min + vec2(1.0, 0.0), galley, color);
         }
     }
@@ -778,7 +778,7 @@ fn draw_sections(
         let at = axes.at(length / 2.0 + 6.0, breadth - strip - 2.0);
         let size = galley.size();
         let back = Rect::from_min_size(at - vec2(2.0, size.y), size + vec2(4.0, 0.0));
-        painter.rect_filled(back, 2.0, section.kind.color().gamma_multiply(0.85));
+        painter.rect_filled(back, crate::skin::corner(2.0), section.kind.color().gamma_multiply(0.85));
         painter.galley(back.min + vec2(2.0, 0.0), galley, Color32::BLACK);
     }
 }
@@ -792,7 +792,7 @@ pub fn draw_overview(
     duration: f64,
     markers: &Markers<'_>,
 ) {
-    painter.rect_filled(rect, 2.0, Color32::from_gray(18));
+    painter.rect_filled(rect, crate::skin::corner(2.0), Color32::from_gray(18));
     // Just loaded, the waveform isn't there yet: the markers already show.
     if duration <= 0.0 {
         return;
@@ -929,8 +929,8 @@ fn pointer(painter: &Painter, base: Pos2, size: f32, direction: Vec2, color: Col
 /// A hot cue flag: a colored tab with the cue letter, hanging right of the line.
 fn flag(painter: &Painter, top_left: Pos2, letter: char, color: Color32, size: f32) {
     let rect = Rect::from_min_size(top_left, vec2(size, size + 1.0));
-    painter.rect_filled(rect.expand(1.0), 3.0, Color32::from_black_alpha(170));
-    painter.rect_filled(rect, 2.0, color);
+    painter.rect_filled(rect.expand(1.0), crate::skin::corner(3.0), Color32::from_black_alpha(170));
+    painter.rect_filled(rect, crate::skin::corner(2.0), color);
     let text = if color.r() as u16 + color.g() as u16 + color.b() as u16 > 380 {
         Color32::BLACK
     } else {

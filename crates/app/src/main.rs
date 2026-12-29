@@ -31,6 +31,7 @@ mod rekordbox_db;
 mod rekordbox_save;
 mod screen_layout;
 mod sections;
+mod skin;
 mod stems;
 mod tour;
 mod update;
@@ -55,7 +56,7 @@ fn engine_trial() -> std::path::PathBuf {
     config::data_dir().join("draw-engine-trial")
 }
 
-/// The drawing engine for this run: `ROFLOXBOX_RENDERER`, else Preferences'
+/// The drawing engine for this run: `ROFLOXBOX_RENDERER`, else Settings'
 /// choice. Automatic is Metal on a Mac (OpenGL there is translated to Metal
 /// on the processor) and OpenGL elsewhere. A chosen engine that didn't open
 /// the window last time is given up for Automatic.

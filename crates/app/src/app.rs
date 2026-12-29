@@ -70,17 +70,10 @@ use crate::waveform::{
 };
 use crate::widgets::{crossfader, fader, knob, meter};
 
-const DECK_COLORS: [Color32; DECKS] = [
-    Color32::from_rgb(60, 140, 255),
-    Color32::from_rgb(255, 150, 40),
-    Color32::from_rgb(80, 210, 160),
-    Color32::from_rgb(230, 90, 200),
-];
 const CUE_COLOR: Color32 = Color32::from_rgb(255, 170, 0);
 /// How much of the track (seconds) the scrolling waveforms can show.
 const ZOOM_SECONDS: std::ops::RangeInclusive<f64> = 0.5..=60.0;
 const PLAY_COLOR: Color32 = Color32::from_rgb(40, 190, 90);
-const ACTIVE: Color32 = Color32::from_rgb(60, 120, 220);
 const WARN: Color32 = Color32::from_rgb(255, 120, 90);
 /// Mixer sizes: a channel strip's narrowest width, the gap between strips,
 /// and the master/phones column with its gap.
@@ -206,7 +199,7 @@ pub struct RofLoxBoxApp {
     /// Separates loaded tracks for live stems, apart from the queue of
     /// tracks being made.
     live_stems: crate::stems::LiveSeparator,
-    /// The stem cache's size, and when it was measured (for Preferences).
+    /// The stem cache's size, and when it was measured (for Settings).
     stem_cache_size: Option<(Instant, u64)>,
     /// Each deck's position for its live separation (see `LiveJob::playhead`).
     stem_playheads: [std::sync::Arc<std::sync::atomic::AtomicU64>; DECKS],
@@ -249,7 +242,7 @@ pub struct RofLoxBoxApp {
     close_at: Option<Instant>,
     /// What each held controller pad (deck, pad) started.
     pads_held: HashMap<(usize, u8), DeckAction>,
-    /// Quitting starts the app again (Preferences' "Restart now").
+    /// Quitting starts the app again (Settings' "Restart now").
     restart: bool,
     /// What the restart before this start left, applied on the first frame.
     restart_state: Option<session::RestartState>,
@@ -285,7 +278,7 @@ impl RofLoxBoxApp {
             crate::stems::clear_cache();
         }
         crate::lang::set(&config.prefs.language);
-        crate::widgets::apply_theme(&cc.egui_ctx, config.prefs.theme, config.prefs.text_scale);
+        crate::widgets::apply_theme(&cc.egui_ctx, &config.prefs);
         // Test aid: everything this much larger, as in a smaller window.
         if let Some(zoom) = std::env::var("ROFLOXBOX_ZOOM").ok().and_then(|z| z.parse().ok()) {
             cc.egui_ctx.set_zoom_factor(zoom);
@@ -623,7 +616,7 @@ impl RofLoxBoxApp {
         }
     }
 
-    /// Plays the master on the chosen second output too (Preferences →
+    /// Plays the master on the chosen second output too (Settings →
     /// Audio), or not.
     fn start_mirror(&mut self) {
         let Some(engine) = self.engine.as_mut() else { return };
@@ -693,7 +686,7 @@ impl RofLoxBoxApp {
     fn load_blocked(&mut self, deck: usize) -> bool {
         let playing = self.engine.as_ref().is_some_and(|e| e.is_playing(deck));
         if playing && self.config.prefs.load_lock {
-            self.status = Some(fill(tr("Deck {} is playing — pause it first (or turn off Eject/Load Lock in Preferences)"), &[&(deck + 1)]));
+            self.status = Some(fill(tr("Deck {} is playing — pause it first (or turn off Eject/Load Lock in Settings)"), &[&(deck + 1)]));
         }
         playing && self.config.prefs.load_lock
     }
@@ -740,7 +733,7 @@ impl RofLoxBoxApp {
         }
     }
 
-    /// Hands the Preferences to the decks and the engine.
+    /// Hands the Settings to the decks and the engine.
     /// Tells the decks and the engine how many steps the connected
     /// controller's jog sends per turn, so a turn moves the same distance on
     /// every controller.
@@ -1919,7 +1912,7 @@ impl eframe::App for RofLoxBoxApp {
             self.edit_view.stop_playing();
         }
         // Before anything is drawn, so focused widgets don't take the arrows.
-        // Mixing keys only when performing; changing keys in Preferences
+        // Mixing keys only when performing; changing keys in Settings
         // works in EDIT mode too.
         self.mixing_keys(ctx, performing);
         self.poll_update(ctx);
@@ -2259,7 +2252,7 @@ impl RofLoxBoxApp {
     }
 
     /// Brings up the part of the app the current tour step points at: its
-    /// Preferences page, EDIT, or the library.
+    /// Settings page, EDIT, or the library.
     fn reveal_tour_step(&mut self) {
         // Revealing can make that step skip itself (its page now open):
         // then bring up the next one's too.
@@ -2419,7 +2412,7 @@ impl RofLoxBoxApp {
                     let info = engine.info();
                     ui.label(fill(tr("{} Hz · {} ch"), &[&info.sample_rate, &info.channels]));
                 }
-                ui.toggle_value(&mut self.show_prefs, tr("⚙ Preferences")).tour(Target::Preferences);
+                ui.toggle_value(&mut self.show_prefs, tr("⚙ Settings")).tour(Target::Preferences);
                 ui.toggle_value(&mut self.status_bar.log_open, tr("📜 Log"))
                     .on_hover_text(tr("All messages"))
                     .tour(Target::Log);
@@ -2476,7 +2469,7 @@ impl RofLoxBoxApp {
     }
 
     /// The View menu's contents: waveforms, what is shown, deck elements and
-    /// layout, presets, screen arrangement. Also on Preferences →
+    /// layout, presets, screen arrangement. Also on Settings →
     /// Appearance, so both are the same.
     fn view_menu(&mut self, ui: &mut Ui) {
         let before = (
@@ -2708,7 +2701,7 @@ impl RofLoxBoxApp {
             egui::Align2::LEFT_TOP,
             keep!("{}", index + 1),
             egui::FontId::proportional(14.0),
-            DECK_COLORS[index],
+            crate::skin::deck(index),
         );
         self.deck_drop_target(ui, rect, ui.id().with(("waveform drop", index)), index);
     }
@@ -2740,7 +2733,7 @@ impl RofLoxBoxApp {
                     .response
                     .on_hover_text(
                         tr("How the RGB waveform is drawn (Simplest: rekordbox's own detail, the \
-                         lightest); also in Preferences → Waveforms"),
+                         lightest); also in Settings → Waveforms"),
                     );
                 if self.config.waveform_drawing != before {
                     self.config.save();
@@ -2982,8 +2975,8 @@ impl RofLoxBoxApp {
                     let id = egui::Id::new(("screen block", block));
                     ui.dnd_drag_source(id, block, |ui| {
                         egui::Frame::new()
-                            .fill(Color32::from_gray(45))
-                            .corner_radius(3)
+                            .fill(crate::skin::gray(45))
+                            .corner_radius(crate::skin::corner(3.0))
                             .inner_margin(egui::Margin::symmetric(6, 2))
                             .show_in(ui, |ui| {
                                 ui.set_width(size.x - 12.0);
@@ -3039,7 +3032,7 @@ impl RofLoxBoxApp {
             (rect.bottom() - pos.y, Edge::Below),
         ];
         let edge = distances.iter().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(Edge::Right, |d| d.1);
-        let stroke = Stroke::new(4.0_f32, ACTIVE);
+        let stroke = Stroke::new(4.0_f32, crate::skin::accent());
         let painter = ui.painter();
         match edge {
             Edge::Left => painter.vline(rect.left(), rect.y_range(), stroke),
@@ -3097,13 +3090,13 @@ impl RofLoxBoxApp {
         // With four decks, the one each controller side drives is framed.
         let active = self.config.four_decks && self.active_decks[deck % 2] == deck;
         let stroke = if active {
-            Stroke::new(2.0_f32, DECK_COLORS[deck])
+            Stroke::new(2.0_f32, crate::skin::deck(deck))
         } else {
             Stroke::new(2.0_f32, Color32::TRANSPARENT)
         };
         let shown = egui::Frame::new()
             .stroke(stroke)
-            .corner_radius(4)
+            .corner_radius(crate::skin::corner(4.0))
             .inner_margin(3.0)
             .show_in(ui, |ui| self.deck_ui(ui, deck, compact, mirror));
         // Switched to on the controller: all of it in view.
@@ -3169,11 +3162,11 @@ impl RofLoxBoxApp {
             (ui.available_height() - knobs * (channel_knob + 16.0) - 125.0).clamp(60.0, 180.0);
         let panel = egui::Frame::new()
             .fill(if ui.visuals().dark_mode {
-                Color32::from_rgb(22, 22, 25)
+                crate::skin::tint(Color32::from_rgb(22, 22, 25))
             } else {
-                Color32::from_gray(226)
+                crate::skin::gray(226)
             })
-            .corner_radius(6)
+            .corner_radius(crate::skin::corner(6.0))
             .inner_margin(6.0);
         ui.with_layout(Layout::top_down(Align::Center), |ui| {
             panel.show_in(ui, |ui| {
@@ -3215,7 +3208,7 @@ impl RofLoxBoxApp {
                                 ui.label(
                                     RichText::new(keep!("{}", index + 1))
                                         .strong()
-                                        .color(DECK_COLORS[index]),
+                                        .color(crate::skin::deck(index)),
                                 );
                                 let mut changed = false;
                                 let [low, mid, high] = &mut deck.eq;
@@ -3561,7 +3554,7 @@ impl RofLoxBoxApp {
                     let label = (slot - first + 1).to_string();
                     let playing = engine.sampler_playing(slot);
                     let response =
-                        crate::widgets::lit_button_sized(ui, data(&label), playing, ACTIVE, 11.0, 6.0)
+                        crate::widgets::lit_button_sized(ui, data(&label), playing, crate::skin::accent(), 11.0, 6.0)
                             .on_hover_text(
                                 name.map_or_else(|| tr("Empty: add files to the samples folder"), data),
                             );
@@ -3607,7 +3600,7 @@ impl RofLoxBoxApp {
 
     fn library_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let focus_stroke =
-            |focused: bool| if focused { Stroke::new(1.0_f32, ACTIVE) } else { Stroke::NONE };
+            |focused: bool| if focused { Stroke::new(1.0_f32, crate::skin::accent()) } else { Stroke::NONE };
         let mut collection_load = None;
         ui.horizontal_top(|ui| {
             // The sidebar sits in a horizontal row; give it its own top-down layout.
@@ -3668,7 +3661,7 @@ impl RofLoxBoxApp {
             .collect();
         let free = self.free_deck(&loaded);
         let focus_stroke =
-            |focused: bool| if focused { Stroke::new(1.0_f32, ACTIVE) } else { Stroke::NONE };
+            |focused: bool| if focused { Stroke::new(1.0_f32, crate::skin::accent()) } else { Stroke::NONE };
         ui.horizontal(|ui| {
             ui.label(keep!("🔍"));
             ui.add(
@@ -3835,7 +3828,7 @@ impl RofLoxBoxApp {
     }
 
     fn prefs_window(&mut self, ctx: &egui::Context) {
-        /// The height of every Preferences page.
+        /// The height of every Settings page.
         const PREFS_PAGE_HEIGHT: f32 = 500.0;
         const BUFFERS: [u32; 8] = [32, 64, 128, 256, 512, 1024, 2048, 4096];
         let device = self.config.audio_device.clone();
@@ -3850,7 +3843,7 @@ impl RofLoxBoxApp {
         let mut restart = false;
         let mut prefs_changed = false;
         let decks = self.deck_count();
-        egui::Window::new(tr("Preferences")).open(&mut open).default_width(560.0).show_in(ctx, |ui| {
+        egui::Window::new(tr("Settings")).open(&mut open).default_width(560.0).show_in(ctx, |ui| {
                 // Wrapped: every page's tab stays in sight in a narrow window.
                 ui.horizontal_wrapped(|ui| {
                     for tab in PrefsTab::ALL {
@@ -4065,7 +4058,7 @@ impl RofLoxBoxApp {
         self.show_prefs = open && !self.setup_open();
         if prefs_changed {
             crate::lang::set(&self.config.prefs.language);
-            crate::widgets::apply_theme(ctx, self.config.prefs.theme, self.config.prefs.text_scale);
+            crate::widgets::apply_theme(ctx, &self.config.prefs);
             self.config.save();
             self.apply_preferences();
         }
@@ -4566,7 +4559,7 @@ fn pad_face(
     engine: &Engine,
     index: usize,
 ) -> PadFace {
-    let idle = Color32::from_gray(40);
+    let idle = crate::skin::gray(40);
     let lit = |c: Color32| c.gamma_multiply(0.75);
     let face = |label: Text, fill: Color32, hover: Text| PadFace {
         label,
@@ -4600,7 +4593,7 @@ fn pad_face(
             }
             Some(cue) => {
                 let semis = deck.keyboard_base + pad as i32;
-                let color = track.and_then(|t| t.hot_cues[cue]).map_or(ACTIVE, |c| c.color);
+                let color = track.and_then(|t| t.hot_cues[cue]).map_or(crate::skin::accent(), |c| c.color);
                 let fill =
                     if deck.key_shift == semis { color } else { lit(color).gamma_multiply(0.5) };
                 face(
@@ -4621,7 +4614,7 @@ fn pad_face(
             let held = fx.pad == Some((index, slot as u8));
             face(
                 fx.pad_slot(slot).short(),
-                if held { ACTIVE } else { Color32::from_rgb(70, 45, 95) },
+                if held { crate::skin::accent() } else { Color32::from_rgb(70, 45, 95) },
                 crate::lang::fill(tr("Hold for {}; Shift for the second set"), &[&fx.pad_slot(slot).label()]),
             )
         }
@@ -4654,7 +4647,7 @@ fn pad_face(
             let slot = fx.sampler_slot(index, pad as u8);
             let sample = fx.samples[slot].as_ref();
             let fill = if engine.sampler_playing(slot) {
-                ACTIVE
+                crate::skin::accent()
             } else if sample.is_some() {
                 Color32::from_rgb(40, 90, 70)
             } else {
@@ -4673,7 +4666,7 @@ fn pad_face(
         ),
         PadMode::KeyShift => {
             let semis = deck.key_shift_base + pad as i32;
-            let fill = if deck.key_shift == semis { ACTIVE } else { Color32::from_rgb(60, 50, 90) };
+            let fill = if deck.key_shift == semis { crate::skin::accent() } else { Color32::from_rgb(60, 50, 90) };
             face(
                 keep!("{semis:+}"),
                 fill,
@@ -4693,7 +4686,7 @@ fn sticky_menu<R>(ui: &mut Ui, label: Text, content: impl FnOnce(&mut Ui) -> R) 
 }
 
 fn toggle(ui: &mut Ui, on: bool, label: Text) -> egui::Response {
-    crate::widgets::lit_button(ui, label, on, ACTIVE)
+    crate::widgets::lit_button(ui, label, on, crate::skin::accent())
 }
 
 #[cfg(test)]

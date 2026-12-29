@@ -9,7 +9,7 @@ use rofloxbox_control::{DeckAction, PadMode, Value};
 use crate::gui::{self as egui, Color32, RichText, Sense, Slider, Stroke, Ui, UiBuilder, vec2};
 
 use super::{
-    ACTIVE, CUE_COLOR, DECK_COLORS, RofLoxBoxApp, PLAY_COLOR, WARN, beats_label, hot_cue_marks,
+    CUE_COLOR, RofLoxBoxApp, PLAY_COLOR, WARN, beats_label, hot_cue_marks,
     overview_time, pad_face, pad_mode_short, pad_parameter_caption,
 };
 use crate::widgets::{RoundIcon, round_button};
@@ -65,7 +65,7 @@ struct Parts<'a> {
     tempo_ranges: Vec<TempoRange>,
     /// A stem model is set up.
     stem_model: bool,
-    /// Stems on the decks are on in Preferences.
+    /// Stems on the decks are on in Settings.
     live_stems: bool,
     /// The pads are in the layout: GRID edits the grid in their place.
     pads_shown: bool,
@@ -99,7 +99,7 @@ const ROW_HEIGHT: f32 = 28.0;
 /// multiple of it, so the same control is the same size everywhere.
 const UNIT: f32 = 34.0;
 
-/// The deck controls' size (Preferences → View → Button size), as an
+/// The deck controls' size (Settings → View → Button size), as an
 /// f32's bits: every size above is multiplied by it.
 static BUTTON_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
 
@@ -195,7 +195,7 @@ fn side_width() -> f32 {
 
 /// A deck button lit while `on`, as wide as the section is stretched.
 fn toggle(ui: &mut Ui, on: bool, label: Text) -> egui::Response {
-    toggle_in(ui, on, label, ACTIVE)
+    toggle_in(ui, on, label, crate::skin::accent())
 }
 
 fn toggle_in(ui: &mut Ui, on: bool, label: Text, accent: Color32) -> egui::Response {
@@ -470,13 +470,13 @@ fn tempo_display(
     let painter = ui.painter_at(rect.expand(2.0));
     let center = rect.center();
     let radius = size / 2.0 - 2.0;
-    let color = DECK_COLORS[index % DECK_COLORS.len()];
-    painter.circle_stroke(center, radius, Stroke::new(3.0_f32, Color32::from_gray(70)));
+    let color = crate::skin::deck(index);
+    painter.circle_stroke(center, radius, Stroke::new(3.0_f32, crate::skin::gray(70)));
     painter.circle_stroke(center, radius - 5.0, Stroke::new(2.0_f32, color));
     // The mark, turning as a record at 33⅓ does (one turn in 1.8 s).
     let turn = (position / 1.8).fract() as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
     let mark = center + vec2(turn.cos(), turn.sin()) * (radius - 1.0);
-    painter.circle_filled(mark, 4.0, if playing { Color32::WHITE } else { Color32::from_gray(150) });
+    painter.circle_filled(mark, 4.0, if playing { Color32::WHITE } else { crate::skin::gray(150) });
     let weak = ui.visuals().weak_text_color();
     let strong = ui.visuals().strong_text_color();
     painter.write(center - vec2(0.0, size * 0.25), egui::Align2::CENTER_CENTER, keep!("BPM"), egui::FontId::proportional(10.0), weak);
@@ -533,7 +533,7 @@ fn tempo_display(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tr("Click: the next tempo range"));
     if cycle.hovered() {
-        painter.rect_stroke(line_rect, 3.0, Stroke::new(1.0_f32, Color32::from_gray(90)), egui::StrokeKind::Inside);
+        painter.rect_stroke(line_rect, crate::skin::corner(3.0), Stroke::new(1.0_f32, crate::skin::gray(90)), egui::StrokeKind::Inside);
     }
     if cycle.clicked() && !ranges.is_empty() {
         let next = deck.tempo_range.next(ranges);
@@ -599,8 +599,8 @@ const PANEL_MARGIN: f32 = 8.0;
 fn panel(ui: &mut Ui, title: Text, contents: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(ui.visuals().faint_bg_color)
-        .stroke(Stroke::new(1.0_f32, Color32::from_gray(48)))
-        .corner_radius(6)
+        .stroke(Stroke::new(1.0_f32, crate::skin::gray(48)))
+        .corner_radius(crate::skin::corner(6.0))
         .inner_margin(egui::Margin::symmetric(s(PANEL_MARGIN) as i8, 6))
         .show_in(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(s(GAP), s(GAP));
@@ -834,8 +834,8 @@ fn place_section(
     let response = ui
         .dnd_drag_source(id, section, |ui| {
             egui::Frame::new()
-                .stroke(Stroke::new(1.0_f32, Color32::from_gray(110)))
-                .corner_radius(6)
+                .stroke(Stroke::new(1.0_f32, crate::skin::gray(110)))
+                .corner_radius(crate::skin::corner(6.0))
                 .inner_margin(2.0)
                 .show_in(ui, |ui| {
                     ui.add_enabled_ui(false, |ui| draw_section(ui, section, layout, p));
@@ -849,7 +849,7 @@ fn place_section(
     if response.dnd_hover_payload::<Section>().is_some() {
         // Show where it would land.
         let x = if after { response.rect.right() } else { response.rect.left() };
-        ui.painter().vline(x, response.rect.y_range(), Stroke::new(3.0_f32, ACTIVE));
+        ui.painter().vline(x, response.rect.y_range(), Stroke::new(3.0_f32, crate::skin::accent()));
     }
     if let Some(dragged) = crate::widgets::dropped::<Section>(&response) {
         *moved = Some((*dragged, Some(Place::Next { to: section, after })));
@@ -894,7 +894,7 @@ fn resize_edges(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Part
             .on_hover_cursor(cursor)
             .on_hover_text(fill(tr("Drag to make {} {} (double-click: 100 %)"), &[&section.label(), &what]));
         let hot = handle.hovered() || handle.dragged();
-        let color = if hot { ACTIVE } else { Color32::from_gray(110) };
+        let color = if hot { crate::skin::accent() } else { crate::skin::gray(110) };
         // A grip in the middle of the edge; the whole edge lit while held.
         let c = strip.center();
         let (grip, line) = if across {
@@ -910,7 +910,7 @@ fn resize_edges(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Part
         };
         ui.painter().line_segment(grip, Stroke::new(3.0_f32, color));
         if hot {
-            ui.painter().line_segment(line, Stroke::new(1.5_f32, ACTIVE));
+            ui.painter().line_segment(line, Stroke::new(1.5_f32, crate::skin::accent()));
         }
         let now = live_size(ui, p.index, section, layout);
         if handle.double_clicked() {
@@ -958,7 +958,7 @@ fn resize_corner(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Par
         .interact(corner, egui::Id::new(("section corner", p.index, section)), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
         .on_hover_text(fill(tr("Drag to make {} bigger or smaller (double-click: 100 %)"), &[&section.label()]));
-    let color = if handle.hovered() || handle.dragged() { ACTIVE } else { Color32::from_gray(140) };
+    let color = if handle.hovered() || handle.dragged() { crate::skin::accent() } else { crate::skin::gray(140) };
     for k in 1..=3 {
         let o = k as f32 * 3.5;
         ui.painter().line_segment(
@@ -996,12 +996,12 @@ fn resize_corner(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Par
 /// A white outline and, in the top corner, how many times it is queued.
 fn queued_badge(ui: &Ui, rect: egui::Rect, times: usize) {
     let painter = ui.painter();
-    painter.rect_stroke(rect, 4.0, Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, crate::skin::corner(4.0), Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Inside);
     let font = egui::FontId::proportional(12.0);
     let galley = painter.one_line(data(times.to_string()), font, Color32::BLACK);
     let size = galley.size() + vec2(6.0, 2.0);
     let corner = egui::Rect::from_min_size(rect.right_top() + vec2(-size.x - 3.0, 3.0), size);
-    painter.rect_filled(corner, 3.0, Color32::WHITE);
+    painter.rect_filled(corner, crate::skin::corner(3.0), Color32::WHITE);
     painter.galley(corner.min + vec2(3.0, 1.0), galley, Color32::BLACK);
 }
 
@@ -1019,7 +1019,7 @@ fn section_labels(
     gate: bool,
     id: egui::Id,
 ) -> (Option<(usize, egui::Modifiers)>, Option<usize>) {
-    ui.painter().rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+    ui.painter().rect_filled(rect, crate::skin::corner(2.0), ui.visuals().extreme_bg_color);
     if track.sections.is_empty() || track.duration <= 0.0 {
         return (None, None);
     }
@@ -1046,7 +1046,7 @@ fn section_labels(
             (false, false) => color.gamma_multiply(0.22),
         };
         let painter = ui.painter_at(rect);
-        painter.rect_filled(area, 3.0, fill);
+        painter.rect_filled(area, crate::skin::corner(3.0), fill);
         // The name, shorter when it doesn't fit, then the bars, or nothing;
         // queued, with a badge of how many times.
         let times = queued.iter().filter(|&&q| q == crate::deck::Queued::Section(i)).count();
@@ -1071,7 +1071,7 @@ fn section_labels(
                     let size = badge.size() + vec2(4.0, 0.0);
                     let top = area.center().y - size.y / 2.0;
                     let back = egui::Rect::from_min_size(egui::pos2(left, top), size);
-                    painter.rect_filled(back, 3.0, Color32::WHITE);
+                    painter.rect_filled(back, crate::skin::corner(3.0), Color32::WHITE);
                     painter.galley(back.min + vec2(2.0, 0.0), badge.clone(), Color32::BLACK);
                 }
                 break;
@@ -1079,7 +1079,7 @@ fn section_labels(
         }
         if times > 0 {
             let outline = Stroke::new(2.0_f32, Color32::WHITE);
-            painter.rect_stroke(area, 3.0, outline, egui::StrokeKind::Inside);
+            painter.rect_stroke(area, crate::skin::corner(3.0), outline, egui::StrokeKind::Inside);
         }
         if modifiers.shift {
             if response.clicked() {
@@ -1097,8 +1097,8 @@ fn section_labels(
 fn drop_zone(ui: &mut Ui, text: Text, width: f32, place: Option<Place>, moved: &mut Move) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     let hovered = response.dnd_hover_payload::<Section>().is_some();
-    let color = if hovered { ACTIVE } else { Color32::from_gray(70) };
-    ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0_f32, color), egui::StrokeKind::Inside);
+    let color = if hovered { crate::skin::accent() } else { crate::skin::gray(70) };
+    ui.painter().rect_stroke(rect, crate::skin::corner(3.0), Stroke::new(1.0_f32, color), egui::StrokeKind::Inside);
     ui.painter().write(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -1210,13 +1210,13 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                     ui.label(
                         RichText::new(fill(tr("DECK {}"), &[&(index + 1)]))
                             .strong()
-                            .color(DECK_COLORS[index]),
+                            .color(crate::skin::deck(index)),
                     );
                     // Two decks shown: the other deck on this side, lit
                     // while it plays unseen.
                     if let Some((other, playing)) = p.other_deck {
                         let label = RichText::new(keep!("⇄ {}", other + 1)).small().strong();
-                        let label = if playing { label.color(DECK_COLORS[other]) } else { label.weak() };
+                        let label = if playing { label.color(crate::skin::deck(other)) } else { label.weak() };
                         let hint = if playing {
                             crate::lang::fill(tr("Show deck {} (playing)"), &[&(other + 1)])
                         } else {
@@ -1227,7 +1227,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                         }
                     }
                     if p.deck.sync {
-                        ui.label(RichText::new(tr("SYNC")).small().strong().color(ACTIVE));
+                        ui.label(RichText::new(tr("SYNC")).small().strong().color(crate::skin::accent()));
                     }
                     if p.is_master {
                         ui.label(RichText::new(tr("MASTER")).small().strong().color(CUE_COLOR));
@@ -1317,7 +1317,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                     text += data(format!(" {:+}", deck.key_shift));
                 }
                 let color = if deck.key_synced {
-                    ACTIVE
+                    crate::skin::accent()
                 } else if shifted {
                     WARN
                 } else {
@@ -1395,7 +1395,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             let Some(track) = &deck.track else {
                 let (whole, _) = ui.allocate_exact_size(vec2(width, height + below), Sense::hover());
                 let rect = egui::Rect::from_min_size(whole.min, vec2(width, height));
-                ui.painter().rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+                ui.painter().rect_filled(rect, crate::skin::corner(2.0), ui.visuals().extreme_bg_color);
                 return;
             };
             let strip = match &deck.stems {
@@ -1440,8 +1440,8 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
             if end_warning(ui, p.end_warning, track.duration - shown, playing) == Some(true) {
                 let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 2.0, RED.gamma_multiply(0.3));
-                painter.rect_stroke(rect, 2.0, Stroke::new(2.0_f32, RED), egui::StrokeKind::Inside);
+                painter.rect_filled(rect, crate::skin::corner(2.0), RED.gamma_multiply(0.3));
+                painter.rect_stroke(rect, crate::skin::corner(2.0), Stroke::new(2.0_f32, RED), egui::StrokeKind::Inside);
             }
             if let Some(pointer) = response
                 .interact_pointer_pos()
@@ -2079,7 +2079,7 @@ fn stems_pads(
                 let on = deck.stem_on[part] && deck.has_part(part);
                 let text = RichText::new(keep!("{label}")).strong().size(size);
                 let button = egui::Button::new(if on { text.color(Color32::BLACK) } else { text.color(color) })
-                    .fill(if on { color.gamma_multiply(0.85) } else { Color32::from_gray(30) })
+                    .fill(if on { color.gamma_multiply(0.85) } else { crate::skin::gray(30) })
                     .min_size(pads.pad);
                 let hover = if !ready {
                     tr("Available once the track is separated (pad 6)")
@@ -2095,7 +2095,7 @@ fn stems_pads(
         });
         ui.horizontal(|ui| {
             let iso = egui::Button::new(RichText::new(tr("ISOLATOR")).strong().size(size))
-                .fill(if deck.part_isolator { ACTIVE.gamma_multiply(0.6) } else { Color32::from_gray(30) })
+                .fill(if deck.part_isolator { crate::skin::accent().gamma_multiply(0.6) } else { crate::skin::gray(30) })
                 .min_size(pads.pad);
             if ui
                 .add_enabled(ready, iso)
@@ -2118,22 +2118,22 @@ fn stems_pads(
                 ),
                 Stems::Failed => (tr("RETRY"), tr("Separating failed (see the log); try again"), true),
                 Stems::None if !live_stems => {
-                    (tr("OFF"), tr("Stems are turned off in Preferences, Stems"), false)
+                    (tr("OFF"), tr("Stems are turned off in Settings, Stems"), false)
                 }
                 Stems::None if !stem_model => {
-                    (tr("NO MODEL"), tr("Add a stem model in Preferences, Stems"), false)
+                    (tr("NO MODEL"), tr("Add a stem model in Settings, Stems"), false)
                 }
                 Stems::None => (tr("SEPARATE"), tr("Separate the track into stems"), true),
             };
             let status = egui::Button::new(RichText::new(label).strong().size(size))
-                .fill(Color32::from_gray(30))
+                .fill(crate::skin::gray(30))
                 .min_size(pads.pad);
             let response = ui.add_enabled(loaded && enabled, status);
             if response.on_hover_text(&hover).on_disabled_hover_text(hover).clicked() {
                 out.separate = true;
             }
             for _ in 0..2 {
-                ui.add_enabled(false, egui::Button::new(keep!("")).fill(Color32::from_gray(22)).min_size(pads.pad));
+                ui.add_enabled(false, egui::Button::new(keep!("")).fill(crate::skin::gray(22)).min_size(pads.pad));
             }
         });
     });
@@ -2344,9 +2344,9 @@ fn pad_fx_area(
                             .color(if lit { Color32::WHITE } else { pad_fx_color(set.effect) });
                         let button = egui::Button::new(text)
                             .fill(if lit {
-                                ACTIVE.gamma_multiply(0.6)
+                                crate::skin::accent().gamma_multiply(0.6)
                             } else {
-                                Color32::from_gray(30)
+                                crate::skin::gray(30)
                             })
                             .min_size(pad)
                             .sense(Sense::click_and_drag());
@@ -2439,9 +2439,9 @@ fn pad_fx_settings(
                         let lit = effects.pad == Some((index, slot as u8));
                         ui.horizontal(|ui| {
                             let fill = if lit {
-                                ACTIVE.gamma_multiply(0.6)
+                                crate::skin::accent().gamma_multiply(0.6)
                             } else {
-                                Color32::from_gray(22)
+                                crate::skin::gray(22)
                             };
                             let name = RichText::new(set.effect.label()).strong().color(if lit {
                                 Color32::WHITE

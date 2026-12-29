@@ -18,7 +18,7 @@ and roadmap.
 
 RofLoxBox can read and **change rekordbox's own library** (`master.db`, its
 playlist list and its analysis files). Before you use it with your rekordbox
-library, and above all before you turn on **Preferences → Library → Write
+library, and above all before you turn on **Settings → Library → Write
 changes back to rekordbox**, make a backup of the library in rekordbox:
 **File → Library → Backup Library**, and keep it somewhere safe.
 
@@ -46,7 +46,7 @@ controllers.
 
 - Two or four decks with scrolling and overview waveforms (rekordbox's RGB
   look, or CDJ-style 3-band), beat grids, hot cues, memory cues and loops.
-  **Preferences → View → Waveforms → High** draws the deck waveforms four
+  **Settings → View → Waveforms → High** draws the deck waveforms four
   times finer than rekordbox's analysis.
 - CUE / PLAY, SYNC with a master deck, quantize, slip, vinyl mode, beat
   loops and loop resizing, beat jump, GATE (hot cues play only while held)
@@ -80,7 +80,7 @@ controllers.
   They are rekordbox's colors, so they stay the same there.
 - Sections go into the analysis files when saving into rekordbox's library
   and exporting to USB, so CDJs and rekordbox show them as phrases.
-  **Preferences → Analysis → Sections** chooses between RofLoxBox's
+  **Settings → Analysis → Sections** chooses between RofLoxBox's
   sections and the ones already in the analysis files; sections you set by
   hand always win.
 - Sections follow the beat grid: fix a track's grid and they are worked out
@@ -123,7 +123,7 @@ controllers.
 - **Make** (right-click a track): an acapella, an instrumental, the track
   without drums or one stem alone, as a new 24-bit WAV that keeps the
   original's cues, loops, beat grid and key.
-- Any separation model works: Preferences → Stems takes a folder with a
+- Any separation model works: Settings → Stems takes a folder with a
   `model.toml` naming its stems and the command that separates a track;
   Demucs and audio-separator come as presets.
 
@@ -180,14 +180,15 @@ The screen is yours to arrange, all from the **View** menu:
   views in one click. **Export presets…** writes them to a file and
   **Import presets…** reads them back, to keep them safe or take them to
   another computer.
-- **Preferences → View**: dark, light, or following the system, and
-  the text size in percent.
+- **Settings → View**: dark, light, or following the system; a **skin**
+  (Original, Midnight, Neon, Ember, Forest, Carbon), with square, slightly
+  rounded or round **corners** in any of them; and the text size in percent.
 - The first start asks for the **language**, then for the view, showing each
-  one with example tracks loaded; then it explains **stems** and offers to
+  one with example tracks loaded, and the skin; then it explains **stems** and offers to
   download them; last comes your music: a rekordbox library on the computer is
   used right away (saving back into it is off until you tick it: make a backup
-  first), and a Serato library or a rekordbox export file can be imported. **Run setup again…** in **Preferences → General**
-  or the View menu brings it back, and can be cancelled. Later the language is under **Preferences → General**. English or Czech so far. **Open
+  first), and a Serato library or a rekordbox export file can be imported. **Run setup again…** in **Settings → General**
+  or the View menu brings it back, and can be cancelled. Later the language is under **Settings → General**. English or Czech so far. **Open
   languages folder** puts a copy of each in `built-in` there. To change one,
   copy its file up into the languages folder, edit it and click **Reload**
   (the guided tours' texts are in it too; nothing needs building);
@@ -214,7 +215,7 @@ The screen is yours to arrange, all from the **View** menu:
   saved in `mappings/` next to the settings.
 - The computer keyboard mixes too, with the keys of rekordbox's
   Performance 1 preset (`Z`/`N` play, `A`/`H` cue, `Q`/`Y` sync, `1`–`4` /
-  `6`–`9` hot cues, …). Preferences → Keyboard lists and moves them.
+  `6`–`9` hot cues, …). Settings → Keyboard lists and moves them.
 
 ### Recording and EDIT mode (work in progress)
 
@@ -226,7 +227,7 @@ The screen is yours to arrange, all from the **View** menu:
 Recordings`; when you stop it, a window asks for its name (Esc keeps the
 date and time): the 24-bit WAV, a `.session` file with everything that was
 played (the tracks, every knob, fader, button and jog movement, sync, beat
-grids) and the stems the decks used. Preferences → Audio → **Replay a
+grids) and the stems the decks used. Settings → Audio → **Replay a
 session…** plays a session through the mixer again, and it comes out
 identical to the recording, sample for sample.
 
@@ -287,7 +288,7 @@ Open a session:
   With **Normal**, drag the selected part to move just it: it is cut out
   and laid over whatever plays at its new place on that deck, leaving
   silence where it was. Dragging or clicking anything else lets go of the
-  selection. The keys can be changed in Preferences → Keyboard →
+  selection. The keys can be changed in Settings → Keyboard →
   EDIT mode.
 - **Play** (Space) listens to the edited set from the cursor (click the
   ruler to place it); edits are heard as you make them. **Bass clashes**

@@ -1,6 +1,7 @@
-//! The Deck, Mixer, Analysis, EDIT and View pages of the Preferences window.
+//! The Deck, Mixer, Analysis, EDIT and View pages of the Settings window.
 
 use crate::gui::{Choices as _, Show as _, Unit as _, Worded as _};
+use crate::skin::{Corners, Skin};
 use crate::lang::{Text, data, fill, keep, tr};
 use crate::gui::{self as egui, RichText, Ui};
 
@@ -8,7 +9,7 @@ use crate::config::{CrossfaderCurveSetting, DrawEngine, FaderCurveSetting, Prefe
 use crate::deck::TempoRange;
 use crate::widgets::help;
 
-/// Pages of the Preferences window.
+/// Pages of the Settings window.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PrefsTab {
@@ -118,6 +119,26 @@ pub fn general_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
     *p != before
 }
 
+/// The skins to choose from.
+pub fn skin_cards(ui: &mut Ui, p: &mut Preferences) {
+    ui.horizontal_wrapped(|ui| {
+        for skin in Skin::ALL {
+            if crate::widgets::skin_card(ui, skin, p.skin == skin).clicked() {
+                p.skin = skin;
+            }
+        }
+    });
+}
+
+/// How round corners are.
+pub fn corner_choice(ui: &mut Ui, p: &mut Preferences) {
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut p.corners, Corners::Square, tr("Square"));
+        ui.radio_value(&mut p.corners, Corners::Soft, tr("Slightly rounded"));
+        ui.radio_value(&mut p.corners, Corners::Round, tr("Round"));
+    });
+}
+
 /// How things look: theme, sizes, keys; returns whether anything changed.
 /// `restart`: set when "Restart now" is clicked.
 pub fn view_prefs(ui: &mut Ui, p: &mut Preferences, restart: &mut bool) -> bool {
@@ -127,6 +148,12 @@ pub fn view_prefs(ui: &mut Ui, p: &mut Preferences, restart: &mut bool) -> bool 
         ui.radio_value(&mut p.theme, Theme::Light, tr("Light"));
         ui.radio_value(&mut p.theme, Theme::System, tr("System"))
             .on_hover_text(tr("Follows the system"));
+    });
+    section(ui, tr("Skin"), tr("Each one is there in dark and light. CUE, PLAY and hot cues keep their colors."), |ui| {
+        skin_cards(ui, p);
+    });
+    section(ui, tr("Corners"), Text::EMPTY, |ui| {
+        corner_choice(ui, p);
     });
     section(
         ui,

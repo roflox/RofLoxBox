@@ -138,7 +138,7 @@ pub enum Condition {
     NoSession,
     /// The open session has recording markers.
     HasMarkers,
-    /// That Preferences page is showing (or not).
+    /// That Settings page is showing (or not).
     PrefsTab(PrefsTab),
     NotPrefsTab(PrefsTab),
     /// A MIDI controller is connected.
@@ -320,7 +320,7 @@ pub fn show_targets(ctx: &egui::Context) {
         if seen.pass + 1 < pass {
             continue;
         }
-        painter.rect_stroke(seen.rect, 2.0, egui::Stroke::new(1.0_f32, color), egui::StrokeKind::Outside);
+        painter.rect_stroke(seen.rect, crate::skin::corner(2.0), egui::Stroke::new(1.0_f32, color), egui::StrokeKind::Outside);
         painter.write(
             seen.rect.left_bottom() + egui::vec2(0.0, 2.0),
             egui::Align2::LEFT_TOP,
@@ -433,7 +433,7 @@ fn spotlight(
     ] {
         painter.rect_filled(band, 0.0, shade);
     }
-    painter.rect_stroke(hole, 6.0, egui::Stroke::new(2.0_f32, accent), egui::StrokeKind::Outside);
+    painter.rect_stroke(hole, crate::skin::corner(6.0), egui::Stroke::new(2.0_f32, accent), egui::StrokeKind::Outside);
 
     // The note goes below the target, or above when it would not fit.
     let id = Id::new("hint note");

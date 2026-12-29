@@ -92,7 +92,7 @@ impl TempoRange {
     pub const TEN: TempoRange = TempoRange(10);
     pub const SIXTEEN: TempoRange = TempoRange(16);
     pub const WIDE: TempoRange = TempoRange(100);
-    /// The ranges TEMPO RANGE steps through unless Preferences say otherwise.
+    /// The ranges TEMPO RANGE steps through unless Settings say otherwise.
     pub const DEFAULTS: [TempoRange; 4] = [Self::SIX, Self::TEN, Self::SIXTEEN, Self::WIDE];
 
     /// A range of ±`percent` % (1–100).
@@ -1295,7 +1295,7 @@ impl Deck {
     }
 
     /// Stores the active loop, or the cue point (paused) or position
-    /// (playing); not past the memory points limit (Preferences → Deck).
+    /// (playing); not past the memory points limit (Settings → Deck).
     pub fn memory_set(&mut self, engine: &mut Engine) {
         let playing = engine.is_playing(self.index);
         let position = self.quantized(engine.position_secs(self.index));
@@ -1305,7 +1305,7 @@ impl Deck {
         let Some(track) = self.track.as_mut() else { return };
         if limit > 0 && track.memory_cues.len() + track.memory_loops.len() >= limit {
             self.notice = Some(fill(tr("Deck {}: this track has {} memory cues and loops, the most allowed \
-                 (Preferences → Deck → Memory points)"), &[&(self.index + 1), &limit]));
+                 (Settings → Deck → Memory points)"), &[&(self.index + 1), &limit]));
             return;
         }
         match region.filter(|_| active) {
@@ -2523,7 +2523,7 @@ pub fn eq_db(knob: f32, isolator: bool) -> f32 {
     }
 }
 
-/// Settings from the Preferences window that decks follow.
+/// Settings from the Settings window that decks follow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeckPrefs {
     pub memory_call_lock: bool,

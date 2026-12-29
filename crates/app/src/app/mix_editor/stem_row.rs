@@ -15,7 +15,7 @@ use rofloxbox_audio::{PARTS, StemLayers, StemLevels, StemSpan, StemsSource, Trac
 use rofloxbox_control::{STEM_PARTS, stem_part};
 use crate::gui::{self as egui, Color32, Pos2, Rect, RichText, Stroke, Ui, pos2, vec2};
 
-use super::{DECK_COLORS, RofLoxBoxApp, Edit, FxGrip, GRAB, LABELS, MixEditor, pack, value_tag};
+use super::{RofLoxBoxApp, Edit, FxGrip, GRAB, LABELS, MixEditor, pack, value_tag};
 use crate::app::deck_view::STEM_COLORS;
 
 /// The height of a deck's stems row.
@@ -176,7 +176,7 @@ impl MixEditor {
     /// A deck's stems under its track: where it has them, and the clips.
     pub(super) fn stems_row(&mut self, ui: &Ui, row: Rect, response: &egui::Response, deck: usize) {
         let visuals = ui.visuals().clone();
-        let color = DECK_COLORS[deck % DECK_COLORS.len()];
+        let color = crate::skin::deck(deck);
         ui.painter().write(
             pos2(row.left() + 14.0, row.top() + 4.0),
             egui::Align2::LEFT_TOP,
@@ -189,7 +189,7 @@ impl MixEditor {
             row.max - vec2(0.0, 1.0),
         );
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 2.0, visuals.extreme_bg_color);
+        painter.rect_filled(area, crate::skin::corner(2.0), visuals.extreme_bg_color);
         let spans = self.stem_spans.get(deck).cloned().unwrap_or_default();
         for span in &spans {
             let band = Rect::from_x_y_ranges(
@@ -221,7 +221,7 @@ impl MixEditor {
         let chosen = self.chosen_stem.filter(|c| c.0 == deck).map(|c| c.1);
         for (block, rect) in blocks.iter().zip(&rects) {
             let has = has_at(block.from);
-            painter.rect_filled(*rect, 3.0, color.gamma_multiply(0.2));
+            painter.rect_filled(*rect, crate::skin::corner(3.0), color.gamma_multiply(0.2));
             let h = (rect.height() - TITLE) / PARTS as f32;
             for part in 0..PARTS {
                 let strip = Rect::from_x_y_ranges(
@@ -246,7 +246,7 @@ impl MixEditor {
             let picked = chosen.is_some_and(|at| block.from <= at && at < block.to);
             painter.rect_stroke(
                 *rect,
-                3.0,
+                crate::skin::corner(3.0),
                 if picked { Stroke::new(1.5_f32, Color32::WHITE) } else { Stroke::new(1.0_f32, color) },
                 egui::StrokeKind::Inside,
             );
@@ -666,9 +666,9 @@ impl MixEditor {
         }
         let button = egui::Button::new(RichText::new(tr("Separate stems")).small());
         let hover = if missing.len() == 1 {
-            tr("Separate its track into vocals, instruments, bass and drums (the model in Preferences → Stems), kept with the recording")
+            tr("Separate its track into vocals, instruments, bass and drums (the model in Settings → Stems), kept with the recording")
         } else {
-            fill(tr("Separate its {} tracks into vocals, instruments, bass and drums (the model in Preferences → Stems), kept with the recording"), &[&missing.len()])
+            fill(tr("Separate its {} tracks into vocals, instruments, bass and drums (the model in Settings → Stems), kept with the recording"), &[&missing.len()])
         };
         if ui.put(rect, button).on_hover_text(hover).clicked() && !self.stems_wanted.contains(&deck) {
             self.stems_wanted.push(deck);
@@ -708,7 +708,7 @@ impl RofLoxBoxApp {
         if !wanted.is_empty() {
             match self.stem_model() {
                 None => {
-                    self.status = Some(tr("No stem model: pick one in Preferences → Stems"));
+                    self.status = Some(tr("No stem model: pick one in Settings → Stems"));
                 }
                 Some(model) => {
                     let separator = self.edit_view.separator.get_or_insert_with(Default::default);

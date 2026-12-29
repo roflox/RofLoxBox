@@ -310,7 +310,7 @@ pub enum GlobalAction {
     /// Beat FX type 0–13 (Delay … Mobius Tri).
     FxType(u8),
     /// The next (or previous) Beat FX of those chosen to step through
-    /// (Preferences → Mixer), for a controller with one select button.
+    /// (Settings → Mixer), for a controller with one select button.
     FxTypeNext,
     FxTypePrev,
     /// Beat FX on channel 0–3, 4 = master, 5 = sampler.

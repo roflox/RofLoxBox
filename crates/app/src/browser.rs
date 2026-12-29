@@ -569,7 +569,7 @@ pub fn track_table(
                         ui.add(
                             egui::Image::new(&texture)
                                 .fit_to_exact_size(vec2(18.0, 18.0))
-                                .corner_radius(2.0),
+                                .corner_radius(crate::skin::corner(2.0)),
                         );
                     }
                 });
@@ -628,7 +628,7 @@ pub fn track_table(
                             let green = Color32::from_rgb(70, 200, 110);
                             ui.painter().rect_filled(
                                 ui.max_rect().shrink2(vec2(0.0, 1.0)),
-                                3.0,
+                                crate::skin::corner(3.0),
                                 green.gamma_multiply(0.25),
                             );
                             ui.add(

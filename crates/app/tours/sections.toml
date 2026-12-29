@@ -76,7 +76,7 @@ click-advances = false
 target = "preferences"
 title = "Where sections come from"
 text = """
-Preferences > Analysis > Sections: worked out by RofLoxBox for every \
+Settings > Analysis > Sections: worked out by RofLoxBox for every \
 track, or read from the track's analysis files. Sections you set by hand \
 always win.
 

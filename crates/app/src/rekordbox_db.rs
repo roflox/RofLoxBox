@@ -1,14 +1,14 @@
 //! Reading rekordbox's own library (`master.db`): tracks with their tags,
 //! hot cues, memory cues and loops, the playlist tree, and the beat grids
-//! from rekordbox's analysis files beside it. With Preferences allowing it,
+//! from rekordbox's analysis files beside it. With Settings allowing it,
 //! RofLoxBox's changes are written back (`rekordbox_save`), with a copy of
-//! the library kept first (and rekordbox closed, if Preferences say so).
+//! the library kept first (and rekordbox closed, if Settings say so).
 //!
 //! The database is SQLCipher (encrypted SQLite), opened like rekordbox opens
 //! it: SQLCipher decrypts the pages it reads and encrypts the ones it
 //! writes, with its write-ahead log beside the file. RofLoxBox doesn't carry
 //! the passphrase: it is fetched from the pyrekordbox project, which
-//! publishes it (or entered in Preferences), and kept in the settings.
+//! publishes it (or entered in Settings), and kept in the settings.
 
 use crate::lang::{data, fill, keep, tr};
 use std::collections::HashMap;

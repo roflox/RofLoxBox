@@ -153,7 +153,7 @@ impl RofLoxBoxApp {
         if target.dnd_hover_payload::<TrackDrag>().is_some() && !own {
             ui.painter().rect_stroke(
                 rect,
-                4.0,
+                crate::skin::corner(4.0),
                 egui::Stroke::new(2.0_f32, ui.visuals().selection.bg_fill),
                 egui::StrokeKind::Inside,
             );

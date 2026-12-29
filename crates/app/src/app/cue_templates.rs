@@ -119,7 +119,7 @@ pub(super) fn cue_menu(
 }
 
 /// The sections a track shows on a deck, without loading it: set by hand,
-/// from its analysis files when `from_files` (as Preferences choose), else
+/// from its analysis files when `from_files` (as Settings choose), else
 /// the ones found.
 fn stored_sections(track: &Track, beats: &[(f64, u16)], from_files: bool) -> Vec<Section> {
     use rofloxbox_formats::anlz::AnlzFile;
@@ -284,7 +284,7 @@ impl RofLoxBoxApp {
         }
         if too_many > 0 {
             note += fill(
-                tr("; {} memory cue(s) left out: a track may have {} (Preferences → Deck → Memory points)"),
+                tr("; {} memory cue(s) left out: a track may have {} (Settings → Deck → Memory points)"),
                 &[&too_many, &limit],
             );
         }
@@ -573,7 +573,7 @@ fn preview_strip(ui: &mut Ui, template: &mut Template, track: &Preview) {
         let rect = Rect::from_x_y_ranges(x_of(from)..=x_of(to), bar.y_range()).shrink2(vec2(0.5, 0.0));
         let response = ui.interact(rect, ui.id().with(("cue section", i)), Sense::click());
         let strength = if response.hovered() { 0.75 } else { 0.5 };
-        painter.rect_filled(rect, 2.0, section.kind.color().gamma_multiply(strength));
+        painter.rect_filled(rect, crate::skin::corner(2.0), section.kind.color().gamma_multiply(strength));
         let font = FontId::proportional(11.0);
         let names = [section.kind.label(), section.kind.short_label()];
         if let Some(text) = names
@@ -630,7 +630,7 @@ fn preview_strip(ui: &mut Ui, template: &mut Template, track: &Preview) {
                 painter.add(egui::Shape::convex_polygon(corners, color, Stroke::NONE));
             } else {
                 painter.line_segment([pos2(at, flag.bottom()), pos2(at, bar.bottom())], stroke);
-                painter.rect_filled(flag, 3.0, color);
+                painter.rect_filled(flag, crate::skin::corner(3.0), color);
                 let dark = u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b) > 1200;
                 let ink = if dark { Color32::BLACK } else { Color32::WHITE };
                 painter.write(flag.center(), Align2::CENTER_CENTER, letter(rule.slot), FontId::proportional(12.0), ink);

@@ -8,9 +8,9 @@ use rofloxbox_audio::{BeatFxKind, ColorFxKind, CrossfaderSide, FxTarget};
 use super::RofLoxBoxApp;
 use crate::config::{DeckSession, FxSession, Session, Side};
 
-/// What a restart (Preferences' "Restart now") takes over into the new
+/// What a restart (Settings' "Restart now") takes over into the new
 /// start, beyond the saved session: the tracks on the decks, the
-/// Preferences page open, and the playlist or folder shown.
+/// Settings page open, and the playlist or folder shown.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct RestartState {
     decks: Vec<Option<PathBuf>>,
@@ -188,7 +188,7 @@ impl RofLoxBoxApp {
     }
 
     /// Takes over what the restart before left: decks loaded again, the
-    /// playlist or folder shown, Preferences open where they were.
+    /// playlist or folder shown, Settings open where they were.
     pub(super) fn apply_restart_state(&mut self, ctx: &crate::gui::Context) {
         let Some(state) = self.restart_state.take() else { return };
         // In front, as the app restarted from was.

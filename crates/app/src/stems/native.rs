@@ -113,7 +113,7 @@ fn open(
     Ok(Model::Candle(Demucs::load(path, sources, device)?))
 }
 
-/// Threads the network gets on the processor (Preferences; two by
+/// Threads the network gets on the processor (Settings; two by
 /// default: they spread the work over time instead of heating up the
 /// machine).
 static CPU_THREADS: AtomicUsize = AtomicUsize::new(2);
@@ -127,7 +127,7 @@ thread_local! {
     static LIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Preferences: the share of the time separating may take for the decks
+/// Settings: the share of the time separating may take for the decks
 /// and when making stems (percent), and the processor threads.
 pub fn set_limits(live: u8, make: u8, threads: u8) {
     LIVE_SHARE.store(usize::from(live.clamp(10, 100)), Ordering::Relaxed);

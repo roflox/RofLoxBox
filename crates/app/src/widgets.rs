@@ -15,12 +15,11 @@ use crate::gui::{
 const BODY: Color32 = Color32::from_rgb(34, 34, 38);
 const RIM: Color32 = Color32::from_rgb(70, 70, 76);
 const TRACK: Color32 = Color32::from_rgb(55, 55, 60);
-const ARC: Color32 = Color32::from_rgb(90, 170, 255);
 /// Knobs turn through 270°, from lower left to lower right.
 const SWEEP: f32 = 1.5 * PI;
 const START: f32 = 0.75 * PI;
 
-/// How far scrolling over a knob turns it (Preferences → Mixer), as
+/// How far scrolling over a knob turns it (Settings → Mixer), as
 /// `f32` bits; 1.0 turns a knob through its whole range in 200 points of
 /// scrolling, about four wheel notches.
 static KNOB_SCROLL: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
@@ -94,13 +93,13 @@ pub fn knob(
         painter.add(Shape::line(points, stroke));
     };
 
-    arc(START, START + SWEEP, radius + 2.5, Stroke::new(2.0_f32, TRACK));
+    arc(START, START + SWEEP, radius + 2.5, Stroke::new(2.0_f32, crate::skin::tint(TRACK)));
     let origin = if bipolar { angle_of((min + max) / 2.0) } else { START };
     let current = angle_of(*value);
     if (current - origin).abs() > 0.01 {
-        arc(origin.min(current), origin.max(current), radius + 2.5, Stroke::new(2.5_f32, ARC));
+        arc(origin.min(current), origin.max(current), radius + 2.5, Stroke::new(2.5_f32, crate::skin::knob()));
     }
-    painter.circle(center, radius - 1.0, BODY, Stroke::new(1.5_f32, RIM));
+    painter.circle(center, radius - 1.0, crate::skin::tint(BODY), Stroke::new(1.5_f32, crate::skin::tint(RIM)));
     let tip = center + vec2(current.cos(), current.sin()) * (radius - 3.0);
     painter.line_segment(
         [center + vec2(current.cos(), current.sin()) * (radius * 0.25), tip],
@@ -132,21 +131,21 @@ pub fn fader(ui: &mut Ui, value: &mut f32, height: f32) -> Response {
     }
     let painter = ui.painter_at(rect.expand(1.0));
     let slot = Rect::from_center_size(rect.center(), vec2(4.0, travel));
-    painter.rect_filled(slot, 2.0, Color32::from_gray(12));
+    painter.rect_filled(slot, crate::skin::corner(2.0), crate::skin::gray(12));
     for i in 0..=10 {
         let y = slot.top() + slot.height() * i as f32 / 10.0;
         painter.line_segment(
             [pos2(rect.left(), y), pos2(rect.left() + 5.0, y)],
-            Stroke::new(1.0_f32, Color32::from_gray(70)),
+            Stroke::new(1.0_f32, crate::skin::gray(70)),
         );
     }
     let y = rect.top() + (1.0 - *value) * travel;
     let cap_rect = Rect::from_min_size(pos2(rect.center().x - cap.x / 2.0, y), cap);
-    painter.rect_filled(cap_rect, CornerRadius::same(2), Color32::from_gray(200));
+    painter.rect_filled(cap_rect, crate::skin::corner(2.0), crate::skin::gray(200));
     painter.rect_stroke(
         cap_rect,
-        CornerRadius::same(2),
-        Stroke::new(1.0_f32, Color32::from_gray(90)),
+        crate::skin::corner(2.0),
+        Stroke::new(1.0_f32, crate::skin::gray(90)),
         StrokeKind::Inside,
     );
     painter.line_segment(
@@ -154,7 +153,7 @@ pub fn fader(ui: &mut Ui, value: &mut f32, height: f32) -> Response {
             pos2(cap_rect.left() + 2.0, cap_rect.center().y),
             pos2(cap_rect.right() - 2.0, cap_rect.center().y),
         ],
-        Stroke::new(1.5_f32, Color32::from_gray(40)),
+        Stroke::new(1.5_f32, crate::skin::gray(40)),
     );
     response.on_hover_cursor(CursorIcon::ResizeVertical)
 }
@@ -179,20 +178,20 @@ pub fn crossfader(ui: &mut Ui, value: &mut f32, width: f32) -> Response {
     }
     let painter = ui.painter_at(rect.expand(1.0));
     let slot = Rect::from_center_size(rect.center(), vec2(travel, 4.0));
-    painter.rect_filled(slot, 2.0, Color32::from_gray(12));
+    painter.rect_filled(slot, crate::skin::corner(2.0), crate::skin::gray(12));
     painter.line_segment(
         [pos2(rect.center().x, rect.top()), pos2(rect.center().x, rect.top() + 4.0)],
-        Stroke::new(1.0_f32, Color32::from_gray(90)),
+        Stroke::new(1.0_f32, crate::skin::gray(90)),
     );
     let x = rect.left() + (*value + 1.0) / 2.0 * travel;
     let cap_rect = Rect::from_min_size(pos2(x, rect.center().y - cap.y / 2.0), cap);
-    painter.rect_filled(cap_rect, CornerRadius::same(2), Color32::from_gray(200));
+    painter.rect_filled(cap_rect, crate::skin::corner(2.0), crate::skin::gray(200));
     painter.line_segment(
         [
             pos2(cap_rect.center().x, cap_rect.top() + 2.0),
             pos2(cap_rect.center().x, cap_rect.bottom() - 2.0),
         ],
-        Stroke::new(1.5_f32, Color32::from_gray(40)),
+        Stroke::new(1.5_f32, crate::skin::gray(40)),
     );
     response.on_hover_cursor(CursorIcon::ResizeHorizontal)
 }
@@ -285,7 +284,7 @@ pub fn lit_button_stretched(
         let painter = ui.painter();
         painter.rect(
             rect,
-            CornerRadius::same(3),
+            crate::skin::corner(3.0),
             fill,
             Stroke::new(1.0_f32, outline),
             StrokeKind::Inside,
@@ -302,7 +301,8 @@ pub enum RoundIcon {
     Pause,
 }
 
-/// The round CUE / PLAY buttons of a CDJ: a coloured ring that fills when lit.
+/// The round CUE / PLAY buttons of a CDJ (square with square corners): a
+/// coloured ring that fills when lit.
 /// Senses drags too: egui stops treating a press held longer than 0.8 s as a
 /// click, and a held CUE must keep counting as held.
 pub fn round_button(
@@ -327,21 +327,27 @@ pub fn round_button(
             ui.visuals().widgets.inactive.bg_fill
         };
         let ring = if !enabled {
-            Color32::from_gray(70)
+            crate::skin::gray(70)
         } else if hovered && !lit {
             accent.lerp_to_gamma(Color32::WHITE, 0.25)
         } else {
             accent
         };
         let mark = if !enabled {
-            Color32::from_gray(90)
+            crate::skin::gray(90)
         } else if lit {
             ui.visuals().strong_text_color()
         } else {
             accent
         };
         let painter = ui.painter();
-        painter.circle(center, radius, fill, Stroke::new(2.5_f32, ring));
+        let ring = Stroke::new(2.5_f32, ring);
+        if crate::skin::square() {
+            let area = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
+            painter.rect(area, 0.0, fill, ring, StrokeKind::Middle);
+        } else {
+            painter.circle(center, radius, fill, ring);
+        }
         let s = radius * 0.42;
         match icon {
             RoundIcon::Text(text) => {
@@ -379,8 +385,10 @@ pub fn round_button(
 /// Dark, flat look in the spirit of rekordbox's performance screen, or its
 /// light version, or whichever the system uses; text at `text_scale`
 /// percent.
-pub fn apply_theme(ctx: &crate::gui::Context, theme: crate::config::Theme, text_scale: u32) {
+pub fn apply_theme(ctx: &crate::gui::Context, prefs: &crate::config::Preferences) {
     use crate::config::Theme;
+    let (theme, text_scale) = (prefs.theme, prefs.text_scale);
+    crate::skin::set(prefs.skin, prefs.corners);
     use crate::gui::ThemePreference;
     // Both looks are set; egui picks one, following the system for System.
     ctx.set_visuals_of(crate::gui::Theme::Dark, visuals(true));
@@ -405,8 +413,8 @@ pub fn apply_theme(ctx: &crate::gui::Context, theme: crate::config::Theme, text_
 
 fn visuals(dark: bool) -> crate::gui::Visuals {
     use crate::gui::Visuals;
-    let gray = Color32::from_gray;
-    let corner = CornerRadius::same(3);
+    use crate::skin::gray;
+    let corner = CornerRadius::from(crate::skin::corner(3.0));
     let mut v = if dark { Visuals::dark() } else { Visuals::light() };
     if dark {
         v.panel_fill = gray(20);
@@ -414,7 +422,6 @@ fn visuals(dark: bool) -> crate::gui::Visuals {
         v.extreme_bg_color = gray(12);
         v.faint_bg_color = gray(27);
         v.window_stroke = Stroke::new(1.0_f32, gray(55));
-        v.selection.bg_fill = Color32::from_rgb(28, 88, 168);
         v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     } else {
         v.panel_fill = gray(236);
@@ -422,9 +429,11 @@ fn visuals(dark: bool) -> crate::gui::Visuals {
         v.extreme_bg_color = gray(252);
         v.faint_bg_color = gray(226);
         v.window_stroke = Stroke::new(1.0_f32, gray(180));
-        v.selection.bg_fill = Color32::from_rgb(120, 170, 240);
         v.selection.stroke = Stroke::new(1.0_f32, Color32::BLACK);
     }
+    v.selection.bg_fill = crate::skin::now().selection(dark);
+    v.window_corner_radius = CornerRadius::from(crate::skin::corner(6.0));
+    v.menu_corner_radius = v.window_corner_radius;
     let shades = if dark {
         [(32, 60), (44, 100), (58, 120), (40, 90)]
     } else {
@@ -447,6 +456,46 @@ fn visuals(dark: bool) -> crate::gui::Visuals {
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, gray(if dark { 45 } else { 200 }));
     v.widgets.noninteractive.corner_radius = corner;
     v
+}
+
+/// A skin to choose: its background, buttons, a knob and the decks' colors,
+/// with the name below.
+pub fn skin_card(ui: &mut Ui, skin: crate::skin::Skin, chosen: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(96.0, 74.0), Sense::click());
+    let dark = ui.visuals().dark_mode;
+    let shade = |on_dark, on_light| skin.tint(Color32::from_gray(if dark { on_dark } else { on_light }));
+    let painter = ui.painter();
+    let face = Rect::from_min_size(rect.min, vec2(rect.width(), 54.0)).shrink(2.0);
+    let edge = match (chosen, response.hovered()) {
+        (true, _) => Stroke::new(2.0_f32, skin.accent()),
+        (false, true) => Stroke::new(1.0_f32, shade(120, 120)),
+        _ => Stroke::new(1.0_f32, shade(60, 175)),
+    };
+    let radius = crate::skin::corner(3.0);
+    painter.rect(face, radius, shade(20, 236), edge, StrokeKind::Middle);
+    let inside = face.shrink(8.0);
+    for deck in 0..4 {
+        let place = inside.min + vec2(deck as f32 * 12.0, 0.0);
+        painter.rect_filled(Rect::from_min_size(place, vec2(9.0, 16.0)), radius.min(3.0), skin.deck(deck));
+    }
+    let button = |x: f32, width: f32, fill: Color32| {
+        let place = pos2(inside.left() + x, inside.bottom() - 12.0);
+        painter.rect_filled(Rect::from_min_size(place, vec2(width, 12.0)), radius, fill);
+    };
+    button(0.0, 21.0, skin.accent());
+    button(24.0, 21.0, shade(58, 192));
+    let knob = pos2(inside.right() - 13.0, inside.center().y);
+    painter.circle(knob, 11.0, shade(35, 208), Stroke::new(2.0_f32, skin.knob()));
+    painter.line_segment([knob, knob + vec2(6.0, -6.0)], Stroke::new(2.0_f32, shade(230, 40)));
+    let color = if chosen { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
+    painter.write(
+        pos2(rect.center().x, rect.bottom()),
+        Align2::CENTER_BOTTOM,
+        skin.name(),
+        FontId::proportional(12.0),
+        color,
+    );
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// A small triangle for folders: pointing right when closed, down when
@@ -500,7 +549,7 @@ pub fn command(ui: &mut Ui, command: &str) {
     ui.horizontal(|ui| {
         crate::gui::Frame::new()
             .fill(ui.visuals().extreme_bg_color)
-            .corner_radius(3.0)
+            .corner_radius(crate::skin::corner(3.0))
             .inner_margin(crate::gui::Margin::symmetric(6, 2))
             .show_in(ui, |ui| {
                 ui.add(crate::gui::Label::new(crate::gui::RichText::new(data(command.to_owned())).monospace()).wrap());

@@ -2,7 +2,7 @@
 //! by its code (`cs.toml`): the language's own name, and each English text
 //! with its translation. Files in `crates/app/languages` are built in; ones
 //! in the `languages` folder beside the settings are found at start (or with
-//! Reload in Preferences), and win over a built-in one with the same name.
+//! Reload in Settings), and win over a built-in one with the same name.
 //! `en.toml` lists every text, to start a new language from. A text without a translation shows in English.
 //!
 //! ```toml

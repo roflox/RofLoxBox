@@ -196,7 +196,7 @@ pub fn cache_size() -> u64 {
     size(&cache_dir())
 }
 
-/// Where made tracks go unless Preferences say otherwise.
+/// Where made tracks go unless Settings say otherwise.
 pub fn default_output_dir() -> PathBuf {
     rofloxbox_library::data_dir().join("Stems")
 }

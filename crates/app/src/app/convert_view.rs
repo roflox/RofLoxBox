@@ -61,7 +61,7 @@ impl RofLoxBoxApp {
                         tr("kept; the converted files are added as new tracks")
                     };
                     ui.label(fill(tr("They're {}."), &[&what]));
-                    ui.label(RichText::new(tr("Change it in Preferences → Library.")).small().weak());
+                    ui.label(RichText::new(tr("Change it in Settings → Library.")).small().weak());
                 }
                 if replace {
                     ui.label(

@@ -109,14 +109,14 @@ pub fn precision(device: &Device) -> DType {
     }
 }
 
-/// Whether the networks may run on a GPU (Preferences; on by default).
+/// Whether the networks may run on a GPU (Settings; on by default).
 static USE_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 pub fn set_gpu(on: bool) {
     USE_GPU.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Whether a GPU is asked for (Preferences, and `ROFLOXBOX_STEMS_CPU` not
+/// Whether a GPU is asked for (Settings, and `ROFLOXBOX_STEMS_CPU` not
 /// set).
 pub fn gpu_wanted() -> bool {
     USE_GPU.load(std::sync::atomic::Ordering::Relaxed)

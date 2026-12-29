@@ -14,6 +14,8 @@ pub struct SetupChoices {
     four_decks: bool,
     layouts: [crate::layout::DeckLayout; 2],
     view: crate::layout::ViewSettings,
+    skin: crate::skin::Skin,
+    corners: crate::skin::Corners,
     rekordbox_write: bool,
     rekordbox_at_start: bool,
 }
@@ -216,7 +218,7 @@ pub struct FxSession {
     pub color_on: Option<bool>,
 }
 
-/// What draws the window: chosen in Preferences, used from the next start.
+/// What draws the window: chosen in Settings, used from the next start.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DrawEngine {
     /// Metal on a Mac, OpenGL elsewhere.
@@ -281,7 +283,7 @@ pub enum Theme {
     System,
 }
 
-/// How decks and the mixer behave (Preferences window), like rekordbox's
+/// How decks and the mixer behave (Settings window), like rekordbox's
 /// controller preferences.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -314,6 +316,8 @@ pub struct Preferences {
     /// (`None`: ask each time).
     pub edit_delete: Option<rofloxbox_audio::DeleteOptions>,
     pub theme: Theme,
+    pub skin: crate::skin::Skin,
+    pub corners: crate::skin::Corners,
     /// What draws the window (from the next start).
     pub draw_engine: DrawEngine,
     /// Text size in percent of the normal size.
@@ -487,6 +491,8 @@ impl Default for Preferences {
             beat_fx_cycle: rofloxbox_audio::BeatFxKind::ALL.to_vec(),
             edit_delete: None,
             theme: Theme::Dark,
+            skin: crate::skin::Skin::default(),
+            corners: crate::skin::Corners::default(),
             draw_engine: DrawEngine::Automatic,
             text_scale: 100,
             button_scale: 100,
@@ -788,6 +794,8 @@ impl Config {
             four_decks: self.four_decks,
             layouts: [self.layout_two.clone(), self.layout_four.clone()],
             view: self.view(),
+            skin: self.prefs.skin,
+            corners: self.prefs.corners,
             rekordbox_write: self.prefs.rekordbox_write,
             rekordbox_at_start: self.prefs.rekordbox_at_start,
         }));
@@ -800,6 +808,8 @@ impl Config {
         self.four_decks = before.four_decks;
         [self.layout_two, self.layout_four] = before.layouts;
         self.set_view(before.view);
+        self.prefs.skin = before.skin;
+        self.prefs.corners = before.corners;
         self.prefs.rekordbox_write = before.rekordbox_write;
         self.prefs.rekordbox_at_start = before.rekordbox_at_start;
     }
@@ -867,6 +877,8 @@ mod tests {
         config.layout_two = crate::layout::DeckLayout::simple();
         config.show_fx = false;
         config.deck_rows = true;
+        config.prefs.skin = crate::skin::Skin::Neon;
+        config.prefs.corners = crate::skin::Corners::Round;
         config.prefs.rekordbox_write = true;
         config.prefs.rekordbox_at_start = false;
         assert_ne!(toml::to_string(&config).unwrap(), before);

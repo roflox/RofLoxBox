@@ -233,9 +233,9 @@ impl RofLoxBoxApp {
                 at(a + HANDLE / 2.0, breadth),
             );
             let fill = if active { Color32::WHITE } else { Color32::from_white_alpha(190) };
-            painter.rect_filled(area, 2.0, fill);
+            painter.rect_filled(area, crate::skin::corner(2.0), fill);
             let edge = if active { section.kind.color() } else { Color32::from_black_alpha(200) };
-            painter.rect_stroke(area, 2.0, Stroke::new(1.5_f32, edge), StrokeKind::Outside);
+            painter.rect_stroke(area, crate::skin::corner(2.0), Stroke::new(1.5_f32, edge), StrokeKind::Outside);
             for k in [-3.0, 0.0, 3.0] {
                 let middle = breadth - STRIP / 2.0 + k;
                 let (from, to) = (at(a - 2.0, middle), at(a + 2.0, middle));
@@ -275,7 +275,7 @@ impl RofLoxBoxApp {
                 (rect.left() - back.left()).max(0.0) - (back.right() - rect.right()).max(0.0),
                 (rect.top() - back.top()).max(0.0) - (back.bottom() - rect.bottom()).max(0.0),
             ));
-            painter.rect_filled(back, 3.0, Color32::from_black_alpha(210));
+            painter.rect_filled(back, crate::skin::corner(3.0), Color32::from_black_alpha(210));
             painter.galley(back.min + vec2(4.0, 2.0), galley, Color32::WHITE);
         }
     }

@@ -18,7 +18,7 @@ use rofloxbox_audio::{
 };
 use crate::gui::{self as egui, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 
-use super::{DECK_COLORS, RofLoxBoxApp, WARN};
+use super::{RofLoxBoxApp, WARN};
 
 mod stem_row;
 mod wave;
@@ -267,7 +267,7 @@ struct MixEditor {
     /// The tool, and the stretches selected with it: of a deck's clips, of
     /// the Beat FX (and where the drag started).
     tool: Tool,
-    /// The keys of the tools, as Preferences name them.
+    /// The keys of the tools, as Settings name them.
     pub(super) tool_keys: [Text; 2],
     clip_selection: Option<(usize, u64, u64)>,
     /// More picked with Cmd/Ctrl-click: plays, pieces or whole clips.
@@ -1835,7 +1835,7 @@ impl MixEditor {
         );
         let area = Rect::from_min_max(pos2(row.left() + LABELS, row.top() + 1.0), row.max);
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 2.0, visuals.extreme_bg_color);
+        painter.rect_filled(area, crate::skin::corner(2.0), visuals.extreme_bg_color);
         if decks.is_empty() {
             painter.write(
                 area.left_center() + vec2(6.0, 0.0),
@@ -1848,7 +1848,7 @@ impl MixEditor {
         }
         let mut stretches = Vec::new();
         for (i, &deck) in decks.iter().enumerate() {
-            let color = DECK_COLORS[deck % DECK_COLORS.len()];
+            let color = crate::skin::deck(deck);
             let top = area.top() + 3.0 + 14.0 * i as f32;
             for kind in ColorFxKind::ALL {
                 let lane = &self.lanes[&Setting::ColorFx(deck, kind)];
@@ -1881,7 +1881,7 @@ impl MixEditor {
                 self.x_of(area, from)..=self.x_of(area, to).max(self.x_of(area, from) + 2.0),
                 top..=top + 12.0,
             );
-            painter.rect_filled(block, 2.0, color.gamma_multiply(0.45));
+            painter.rect_filled(block, crate::skin::corner(2.0), color.gamma_multiply(0.45));
             let text = ui.painter().one_line(
                 kind.title().clone(),
                 egui::FontId::proportional(10.0),
@@ -2570,7 +2570,7 @@ impl MixEditor {
     /// scratches, nudges, stops and spin-ups show.
     fn motion_row(&self, ui: &Ui, row: Rect, deck: usize) {
         let visuals = ui.visuals();
-        let color = DECK_COLORS[deck % DECK_COLORS.len()];
+        let color = crate::skin::deck(deck);
         ui.painter().write(
             pos2(row.left() + 4.0, row.top() + 4.0),
             egui::Align2::LEFT_TOP,
@@ -2580,7 +2580,7 @@ impl MixEditor {
         );
         let area = Rect::from_min_max(pos2(row.left() + LABELS, row.top() + 1.0), row.max - vec2(0.0, 1.0));
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 2.0, visuals.extreme_bg_color);
+        painter.rect_filled(area, crate::skin::corner(2.0), visuals.extreme_bg_color);
         let y_of = |speed: f64| {
             let share = ((speed + MOTION_MAX) / (2.0 * MOTION_MAX)).clamp(0.0, 1.0) as f32;
             area.bottom() - 2.0 - share * (area.height() - 4.0)
@@ -2644,7 +2644,7 @@ impl MixEditor {
     }
 
     fn deck_row(&mut self, ui: &Ui, row: Rect, response: &egui::Response, deck: usize) {
-        let color = DECK_COLORS[deck % DECK_COLORS.len()];
+        let color = crate::skin::deck(deck);
         let folded = self.collapsed.contains(&Some(deck));
         self.group_name(ui, row, fill(tr("Deck {}"), &[&(deck + 1)]), color, folded);
         let area = Rect::from_min_max(pos2(row.left() + LABELS, row.top() + 2.0), row.max);
@@ -2672,7 +2672,7 @@ impl MixEditor {
                 );
                 painter.rect_stroke(
                     was,
-                    3.0,
+                    crate::skin::corner(3.0),
                     Stroke::new(1.0_f32, color.gamma_multiply(0.4)),
                     egui::StrokeKind::Inside,
                 );
@@ -2703,7 +2703,7 @@ impl MixEditor {
                     block.y_range(),
                 );
                 boxes.push(piece);
-                painter.rect_filled(piece, 3.0, clip_color.gamma_multiply(0.22));
+                painter.rect_filled(piece, crate::skin::corner(3.0), clip_color.gamma_multiply(0.22));
                 // A scratch: striped, so it stands apart from the clips
                 // played straight around it.
                 if span.scratch {
@@ -2734,7 +2734,7 @@ impl MixEditor {
                 self.nudge_marks(&painter, piece.intersect(area), area, deck, (from, to), by, hovered);
                 // Its name on a strip of its own colour.
                 let strip = Rect::from_x_y_ranges(piece.x_range(), piece.top()..=piece.top() + 15.0);
-                painter.rect_filled(strip, 3.0, clip_color.gamma_multiply(0.55));
+                painter.rect_filled(strip, crate::skin::corner(3.0), clip_color.gamma_multiply(0.55));
                 let text = ui.painter().one_line(
                     name.clone(),
                     egui::FontId::proportional(12.0),
@@ -2751,7 +2751,7 @@ impl MixEditor {
                 let over = hovered.is_some_and(|at| from <= at && at < to);
                 painter.rect_stroke(
                     piece,
-                    3.0,
+                    crate::skin::corner(3.0),
                     Stroke::new(
                         if over { 1.5_f32 } else { 1.0 },
                         clip_color.gamma_multiply(if over { 1.0 } else { 0.7 }),
@@ -2791,7 +2791,7 @@ impl MixEditor {
                     )
                     .intersect(*b);
                     if line.width() > 0.0 {
-                        painter.rect_filled(line, 0.0, DECK_COLORS[sync.master % DECK_COLORS.len()]);
+                        painter.rect_filled(line, 0.0, crate::skin::deck(sync.master));
                     }
                 }
             }
@@ -2873,10 +2873,10 @@ impl MixEditor {
                     self.x_of(area, shift(p.from, frames))..=self.x_of(area, shift(p.to, frames)),
                     area.y_range(),
                 );
-                painter.rect_filled(ghost, 2.0, color.gamma_multiply(0.45));
+                painter.rect_filled(ghost, crate::skin::corner(2.0), color.gamma_multiply(0.45));
                 painter.rect_stroke(
                     ghost,
-                    2.0,
+                    crate::skin::corner(2.0),
                     Stroke::new(1.5_f32, Color32::WHITE),
                     egui::StrokeKind::Inside,
                 );
@@ -4114,7 +4114,7 @@ impl MixEditor {
         let first = self.grid.partition_point(|g| g.at < from);
         for g in self.grid[first..].iter().take_while(|g| g.at <= to) {
             let x = self.x_of(area, g.at);
-            let color = DECK_COLORS[g.deck % DECK_COLORS.len()];
+            let color = crate::skin::deck(g.deck);
             let bar = g.bar && g.number > 0;
             if bar && (g.number - 1) % labels == 0 {
                 painter.line_segment(
@@ -4191,7 +4191,7 @@ impl MixEditor {
         }
         let area =
             Rect::from_min_max(pos2(row.left() + LABELS, row.top() + 1.0), row.max - vec2(0.0, 1.0));
-        ui.painter_at(area).rect_filled(area, 2.0, visuals.extreme_bg_color);
+        ui.painter_at(area).rect_filled(area, crate::skin::corner(2.0), visuals.extreme_bg_color);
         area
     }
 
@@ -4351,7 +4351,7 @@ impl MixEditor {
         let (from, to) = (self.at_of(area, area.left()), self.at_of(area, area.right()));
         let mut last: Option<Pos2> = None;
         for &(a, b, master) in self.masters.iter().filter(|m| m.1 >= from && m.0 <= to) {
-            let color = master.map_or(weak, |d| DECK_COLORS[d % DECK_COLORS.len()]);
+            let color = master.map_or(weak, |d| crate::skin::deck(d));
             let (x0, x1) =
                 (self.x_of(area, a).max(area.left() + 18.0), self.x_of(area, b).min(area.right() + 2.0));
             let p = pos2(x0, y(master));
@@ -4375,7 +4375,7 @@ impl MixEditor {
         // Its points (where the master can change), one being dragged where
         // it goes.
         for &(at, _, master) in self.masters.iter().skip(1).filter(|m| m.0 >= from && m.0 <= to) {
-            let color = master.map_or(weak, |d| DECK_COLORS[d % DECK_COLORS.len()]);
+            let color = master.map_or(weak, |d| crate::skin::deck(d));
             let p = pos2(self.x_of(area, at), y(master));
             painter.circle_filled(p, 3.5, color);
             painter.circle_stroke(p, 3.5, Stroke::new(1.0_f32, ui.visuals().extreme_bg_color));
@@ -4386,7 +4386,7 @@ impl MixEditor {
         }
         // Where the stretch being dragged goes.
         if let Some((a, b, now)) = self.master_drag {
-            let color = now.map_or(weak, |d| DECK_COLORS[d % DECK_COLORS.len()]);
+            let color = now.map_or(weak, |d| crate::skin::deck(d));
             let (x0, x1) = (self.x_of(area, a).max(area.left()), self.x_of(area, b).min(area.right()));
             let band = Rect::from_x_y_ranges(x0..=x1, area.y_range());
             painter.rect_filled(band, 0.0, ui.visuals().selection.bg_fill.gamma_multiply(0.25));
@@ -4429,7 +4429,7 @@ impl MixEditor {
         let first = self.grid.partition_point(|g| g.at < from);
         for g in self.grid[first..].iter().take_while(|g| g.at <= to) {
             let x = self.x_of(area, g.at);
-            let color = DECK_COLORS[g.deck % DECK_COLORS.len()];
+            let color = crate::skin::deck(g.deck);
             if g.bar && g.number > 0 && (g.number - 1) % every == 0 {
                 painter.line_segment(
                     [pos2(x, area.top()), pos2(x, area.bottom())],
@@ -4887,7 +4887,7 @@ impl MixEditor {
             row.max - vec2(0.0, 1.0),
         );
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 2.0, visuals.extreme_bg_color);
+        painter.rect_filled(area, crate::skin::corner(2.0), visuals.extreme_bg_color);
         let spans = fx_spans(&self.fx, self.length);
         // The depth lane, as it is while a point is dragged.
         let lane = match &self.depth_drag {
@@ -4895,7 +4895,7 @@ impl MixEditor {
             None => self.lanes[&Setting::BeatFxDepth].clone(),
         };
         let fx_color = |target: FxTarget| match target {
-            FxTarget::Channel(d) => DECK_COLORS[d % DECK_COLORS.len()],
+            FxTarget::Channel(d) => crate::skin::deck(d),
             _ => visuals.strong_text_color(),
         };
         let y_in = |block: Rect, depth: f64| {
@@ -4915,11 +4915,11 @@ impl MixEditor {
             );
             blocks.push(block);
             let color = fx_color(span.target);
-            painter.rect_filled(block, 3.0, color.gamma_multiply(0.3));
+            painter.rect_filled(block, crate::skin::corner(3.0), color.gamma_multiply(0.3));
             if self.chosen_fx == Some(i) {
                 painter.rect_stroke(
                     block,
-                    3.0,
+                    crate::skin::corner(3.0),
                     Stroke::new(1.5_f32, Color32::WHITE),
                     egui::StrokeKind::Inside,
                 );
@@ -5856,7 +5856,7 @@ impl MixEditor {
                 if had_default {
                     ask_again = ui
                         .small_button(tr("Ask every time"))
-                        .on_hover_text(tr("Delete asks again (also in Preferences)"))
+                        .on_hover_text(tr("Delete asks again (also in Settings)"))
                         .clicked();
                 }
                 ui.horizontal(|ui| {
@@ -6266,7 +6266,7 @@ impl MixEditor {
         let label = lane_name(setting);
         let color = setting
             .deck()
-            .map_or(visuals.strong_text_color(), |d| DECK_COLORS[d % DECK_COLORS.len()]);
+            .map_or(visuals.strong_text_color(), |d| crate::skin::deck(d));
         ui.painter().write(
             pos2(row.left() + 4.0, row.top() + 4.0),
             egui::Align2::LEFT_TOP,
@@ -6295,7 +6295,7 @@ impl MixEditor {
             );
         }
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 2.0, visuals.extreme_bg_color);
+        painter.rect_filled(area, crate::skin::corner(2.0), visuals.extreme_bg_color);
         if let Some(at) = self.hover {
             let x = self.x_of(area, at);
             painter.line_segment(
@@ -6932,7 +6932,7 @@ fn tool_button(ui: &mut Ui, tool: Tool, label: Text, on: bool) -> egui::Response
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let visuals = ui.style().interact_selectable(&response, on);
     if on || response.hovered() {
-        ui.painter().rect_filled(rect, 3.0, visuals.weak_bg_fill);
+        ui.painter().rect_filled(rect, crate::skin::corner(3.0), visuals.weak_bg_fill);
     }
     let color = visuals.text_color();
     let c = pos2(rect.left() + 6.0 + icon / 2.0, rect.center().y);
@@ -7002,7 +7002,7 @@ fn value_tag(painter: &egui::Painter, area: Rect, pos: Pos2, text: Text) {
         at.y = pos.y + 10.0;
     }
     let rect = Rect::from_min_size(at, size);
-    painter.rect_filled(rect, 3.0, Color32::from_black_alpha(200));
+    painter.rect_filled(rect, crate::skin::corner(3.0), Color32::from_black_alpha(200));
     painter.galley(rect.min + vec2(4.0, 2.0), galley, Color32::WHITE);
 }
 
@@ -7617,7 +7617,7 @@ mod tests {
         tall.sort_by(f32::total_cmp);
         println!("median height {:.2} over {} columns", tall[tall.len() / 2], columns.len());
         if let Ok(out) = std::env::var("ROFLOXBOX_STRIP") {
-            let mesh = wave::mesh(&columns, 0.0, 45.0, 40.0, DECK_COLORS[0]);
+            let mesh = wave::mesh(&columns, 0.0, 45.0, 40.0, crate::skin::deck(0));
             let (w, h) = (columns.len(), 90usize);
             let mut img = vec![30u8; w * h * 3];
             for quad in mesh.indices.chunks(6) {

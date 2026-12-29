@@ -1,5 +1,5 @@
 //! Making tracks from stems (Make → acapella, instrumental, …) and the Stems
-//! page of Preferences.
+//! page of Settings.
 
 use crate::gui::{Show as _};
 use crate::lang::{data, fill, keep, tr};
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 impl RofLoxBoxApp {
     /// The chosen model, else the first one there is, with the Python
-    /// from Preferences unless its model.toml names one.
+    /// from Settings unless its model.toml names one.
     pub(super) fn stem_model(&self) -> Option<StemModel> {
         let models = &self.stem_models.0;
         let mut model = models
@@ -120,7 +120,7 @@ impl RofLoxBoxApp {
         }
     }
 
-    /// Newly loaded tracks get separated, when Preferences say so.
+    /// Newly loaded tracks get separated, when Settings say so.
     fn separate_new_tracks(&mut self) {
         for d in 0..rofloxbox_audio::DECKS {
             let path = self.decks[d].track.as_ref().map(|t| t.path.clone());
@@ -436,7 +436,7 @@ impl RofLoxBoxApp {
         }
     }
 
-    /// The Stems page of Preferences; returns whether a setting changed.
+    /// The Stems page of Settings; returns whether a setting changed.
     pub(super) fn stems_prefs(&mut self, ui: &mut Ui) -> bool {
         let p = &self.config.prefs;
         let before = (

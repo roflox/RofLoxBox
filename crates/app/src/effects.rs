@@ -26,7 +26,7 @@ const DEFAULT_BEAT: usize = 5;
 /// Pad FX pads: A–H and, on the second page or with Shift, I–P.
 pub const PAD_FX_SLOTS: usize = 16;
 
-/// What one Pad FX pad runs while held (set in Preferences → Pad FX).
+/// What one Pad FX pad runs while held (set in Settings → Pad FX).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PadFxSlot {
     #[serde(with = "fx_kind")]

@@ -33,10 +33,10 @@ fn palette(ui: &mut Ui, now: Color32) -> Option<Color32> {
             for &(number, [r, g, b]) in row {
                 let color = Color32::from_rgb(r, g, b);
                 let (rect, response) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::click());
-                ui.painter().rect_filled(rect, 4.0, color);
+                ui.painter().rect_filled(rect, crate::skin::corner(4.0), color);
                 if number == marked || response.hovered() {
                     let edge = Stroke::new(2.0_f32, ui.visuals().strong_text_color());
-                    ui.painter().rect_stroke(rect, 4.0, edge, StrokeKind::Outside);
+                    ui.painter().rect_stroke(rect, crate::skin::corner(4.0), edge, StrokeKind::Outside);
                 }
                 if response.clicked() {
                     picked = Some(color);

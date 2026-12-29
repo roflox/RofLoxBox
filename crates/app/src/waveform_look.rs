@@ -1,4 +1,4 @@
-//! How the scrolling waveforms look, as set in Preferences: the gradient of
+//! How the scrolling waveforms look, as set in Settings: the gradient of
 //! each drawing method, the soft method's colour turn and height curve, and
 //! the fixed colours (3-band, background).
 
@@ -300,7 +300,7 @@ fn gradient_editor(ui: &mut Ui, look: &mut WaveformLook, drawing: WaveformDrawin
     );
 }
 
-/// The Preferences part on how the waveforms look: each drawing's
+/// The Settings part on how the waveforms look: each drawing's
 /// gradient (Simplest shares Simple's) and colours.
 pub fn look_prefs(ui: &mut Ui, look: &mut WaveformLook) {
     ui.label(tr("Each column is shaded from the middle out to its tips."));
