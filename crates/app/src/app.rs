@@ -1982,8 +1982,12 @@ impl RofLoxBoxApp {
         }
         if self.restart {
             self.save_restart_state();
+        }
+        // An installed update is opened by its own helper.
+        if self.restart && !self.update.installed() {
             start_again();
         }
+        self.update.relaunch();
         exit_now();
     }
 
@@ -2529,6 +2533,17 @@ impl RofLoxBoxApp {
             // Look again soon without waiting for input.
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+        if self.update.installing() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        match self.update.poll_install() {
+            // Quit and come back with the same tracks. Not if a set started
+            // meanwhile: then the top bar offers it.
+            Some(Ok(())) if !self.busy_playing() => self.restart(ctx),
+            Some(Ok(())) => self.log(tr("Update installed: restart when you're done").to_owned(), false),
+            Some(Err(err)) => self.log(crate::lang::fill(tr("Couldn't install the update: {}"), &[&err]), true),
+            None => {}
+        }
         use crate::update::Outcome;
         let as_version = std::env::var("ROFLOXBOX_UPDATE_AS").ok();
         let line = match self.update.poll(as_version.as_deref().unwrap_or(crate::VERSION)) {
@@ -2540,19 +2555,51 @@ impl RofLoxBoxApp {
         self.log(line.0, line.1);
     }
 
+    /// A deck is playing or a set is being recorded.
+    fn busy_playing(&self) -> bool {
+        self.recording.is_some()
+            || self.engine.as_ref().is_some_and(|e| (0..rofloxbox_audio::DECKS).any(|d| e.is_playing(d)))
+    }
+
+    /// Installs `release`, or opens the project's page where the app can't: in
+    /// the top bar and Preferences.
+    fn update_button(&mut self, ui: &mut egui::Ui, release: &crate::update::Release) {
+        let green = |text| RichText::new(text).color(Color32::from_rgb(110, 200, 110));
+        let (new, this) = (data(&release.version), keep!("{}", crate::VERSION));
+        if self.update.installing() {
+            ui.label(RichText::new(fill(tr("Downloading {}…"), &[&new])).weak());
+        } else if self.update.installed() {
+            if ui.button(green(tr("Restart to finish the update"))).clicked() {
+                self.restart(ui.ctx());
+            }
+        } else if self.update.can_install(release) {
+            let install = ui
+                .button(green(fill(tr("Update to {} and restart"), &[&new])))
+                .on_hover_text(fill(tr("This is {}. Downloads the update and restarts the app: not during a set."), &[&this]));
+            if install.clicked() {
+                self.update.install(release);
+            }
+        } else {
+            let open = ui
+                .button(green(fill(tr("Update {} available"), &[&new])))
+                .on_hover_text(fill(tr("This is {}. Opens the page with the downloads."), &[&this]));
+            if open.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(crate::update::DOWNLOAD_PAGE));
+            }
+        }
+    }
+
     fn top_bar(&mut self, ctx: &egui::Context) {
         let mut start = None;
         egui::TopBottomPanel::top("bar").show_in(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(keep!("{}", crate::APP_NAME)).on_hover_text(fill(tr("Version {}"), &[&keep!("{}", crate::VERSION)]));
                 if let Some(release) = self.update.offer.clone() {
-                    let open = ui
-                        .button(RichText::new(fill(tr("Update {} available"), &[&data(&release.version)])).color(Color32::from_rgb(110, 200, 110)))
-                        .on_hover_text(fill(tr("This is {}. Opens the page with the downloads."), &[&keep!("{}", crate::VERSION)]));
-                    if open.clicked() {
-                        ctx.open_url(egui::OpenUrl::new_tab(crate::update::DOWNLOAD_PAGE));
-                    }
-                    if ui.small_button(keep!("×")).on_hover_text(tr("Hide until the next start")).clicked() {
+                    self.update_button(ui, &release);
+                    if !self.update.installing()
+                        && !self.update.installed()
+                        && ui.small_button(keep!("×")).on_hover_text(tr("Hide until the next start")).clicked()
+                    {
                         self.update.offer = None;
                     }
                 }
@@ -4198,6 +4245,9 @@ impl RofLoxBoxApp {
                             };
                             ui.label(RichText::new(text).small().weak());
                         });
+                        if let Some(crate::update::Outcome::Newer(release)) = self.update.outcome.clone() {
+                            self.update_button(ui, &release);
+                        }
                         // The Layout menu too, so both are the same.
                         ui.add_space(8.0);
                         ui.separator();
