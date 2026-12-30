@@ -664,7 +664,8 @@ pub fn draw_detail(
             let a = along_of(start).max(2.0);
             if a < length - 30.0 {
                 let pos = axes.at(a + 3.0, breadth - 2.0);
-                painter.write(pos, Align2::LEFT_BOTTOM, keep!("LOOP"), FontId::proportional(11.0), color);
+                let align = if vertical { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
+                painter.write(pos, align, keep!("LOOP"), FontId::proportional(11.0), color);
             }
         }
     }
@@ -723,6 +724,18 @@ pub fn cue_marker_size(breadth: f32, cue_size: f32) -> f32 {
     size.min(breadth * 0.5).max(8.0)
 }
 
+/// Where a label goes that starts at `at`, by the strip at the edge: after it
+/// on a level waveform, and on an upright one inwards, with its start in view
+/// if it is wider than the waveform.
+fn label_place(axes: Axes, at: Pos2, size: Vec2) -> Rect {
+    let left = if axes.vertical {
+        (at.x - size.x).max(axes.at(0.0, 0.0).x)
+    } else {
+        at.x - 1.0
+    };
+    Rect::from_min_size(pos2(left, at.y - size.y), size)
+}
+
 /// Sections on the scrolling waveform: a coloured strip along the bottom
 /// edge with a gap between sections and a notch where a phrase starts
 /// inside one, a line in the section's colour and its name where each
@@ -758,7 +771,7 @@ fn draw_sections(
             let at = axes.at(from + 3.0, breadth - strip - 2.0);
             let galley = painter.one_line(section.kind.label(), font.clone(), color);
             let size = galley.size();
-            let back = Rect::from_min_size(at - vec2(1.0, size.y), size + vec2(2.0, 0.0));
+            let back = label_place(axes, at, size + vec2(2.0, 0.0));
             painter.rect_filled(back, crate::skin::corner(2.0), Color32::from_black_alpha(150));
             painter.galley(back.min + vec2(1.0, 0.0), galley, color);
         }
@@ -777,7 +790,7 @@ fn draw_sections(
         let galley = painter.one_line(data(text), font, Color32::WHITE);
         let at = axes.at(length / 2.0 + 6.0, breadth - strip - 2.0);
         let size = galley.size();
-        let back = Rect::from_min_size(at - vec2(2.0, size.y), size + vec2(4.0, 0.0));
+        let back = label_place(axes, at, size + vec2(4.0, 0.0));
         painter.rect_filled(back, crate::skin::corner(2.0), section.kind.color().gamma_multiply(0.85));
         painter.galley(back.min + vec2(2.0, 0.0), galley, Color32::BLACK);
     }

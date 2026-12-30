@@ -24,6 +24,7 @@ mod lang;
 mod layout;
 mod library;
 mod os_drop;
+mod panes;
 mod parts;
 mod prefs_view;
 mod preview;

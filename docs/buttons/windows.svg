@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="68" viewBox="0 0 240 68" role="img" aria-label="Download for Windows">
+  <rect width="240" height="68" rx="12" fill="#0067c0"/>
+  <g fill="#fff"><path d="M18 18h15v15H18zM35 18h15v15H35zM18 35h15v15H18zM35 35h15v15H35z"/></g>
+  <g fill="#fff" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+    <text x="66" y="22" font-size="12" opacity=".9">Download for</text>
+    <text x="66" y="42" font-size="21" font-weight="700">Windows</text>
+    <text x="66" y="58" font-size="12" opacity=".9">10 / 11, 64-bit</text>
+  </g>
+</svg>

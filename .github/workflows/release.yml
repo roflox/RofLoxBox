@@ -157,6 +157,13 @@ jobs:
           path: dist
           merge-multiple: true
       - run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      # Also without the version in their names, for the README's download
+      # buttons (…/releases/latest/download/RofLoxBox-macos.dmg).
+      - run: |
+          cd dist
+          for f in "RofLoxBox-$VERSION-"*; do
+            cp "$f" "RofLoxBox-${f#"RofLoxBox-$VERSION-"}"
+          done
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}

@@ -199,26 +199,40 @@ fn screen_pointer_px(_native: f32) -> Option<egui::Pos2> {
     None
 }
 
-/// Developer aid: `ROFLOXBOX_DRAG="x1,y1,x2,y2[,delay s]"` drags the mouse
-/// from one point (in points) to the other once the app has run `delay`
-/// seconds (3 by default), as a hand would: press, move in steps, let go.
+/// Developer aid: `ROFLOXBOX_DRAG="x1,y1,x2,y2[,delay s[,1]]"` drags the
+/// mouse from one point (in points) to the other once the app has run
+/// `delay` seconds (3 by default), as a hand would: press, move in steps, let
+/// go. The same point twice is a click, a 1 at the end the right button;
+/// several go one after another, with `;` between them.
 pub struct ScriptedDrag {
     from: egui::Pos2,
     to: egui::Pos2,
+    button: egui::PointerButton,
     start: std::time::Instant,
     step: u32,
+    /// The ones after it, the next one last.
+    then: Vec<Self>,
 }
 
 impl ScriptedDrag {
     pub fn from_env() -> Option<Self> {
         let text = std::env::var("ROFLOXBOX_DRAG").ok()?;
+        let mut all: Vec<Self> = text.split(';').rev().filter_map(Self::read).collect();
+        let first = all.pop()?;
+        Some(Self { then: all, ..first })
+    }
+
+    fn read(text: &str) -> Option<Self> {
         let n: Vec<f32> = text.split(',').filter_map(|v| v.trim().parse().ok()).collect();
         let delay = n.get(4).copied().unwrap_or(3.0);
+        let right = n.get(5) == Some(&1.0);
         Some(Self {
             from: egui::pos2(*n.first()?, *n.get(1)?),
             to: egui::pos2(*n.get(2)?, *n.get(3)?),
+            button: if right { egui::PointerButton::Secondary } else { egui::PointerButton::Primary },
             start: std::time::Instant::now() + std::time::Duration::from_secs_f32(delay),
             step: 0,
+            then: Vec::new(),
         })
     }
 
@@ -228,10 +242,12 @@ impl ScriptedDrag {
         if std::time::Instant::now() < self.start {
             return true;
         }
-        const MOVES: u32 = 30;
+        // A click is quicker than a drag.
+        let moves = if self.from == self.to { 1 } else { 30 };
+        let which = self.button;
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
-            button: egui::PointerButton::Primary,
+            button: which,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
@@ -239,13 +255,17 @@ impl ScriptedDrag {
         match self.step {
             0 => events.push(egui::Event::PointerMoved(self.from)),
             1 => events.push(button(self.from, true)),
-            n if n < 2 + MOVES => {
-                let t = (n - 1) as f32 / MOVES as f32;
+            n if n < 2 + moves => {
+                let t = (n - 1) as f32 / moves as f32;
                 events.push(egui::Event::PointerMoved(self.from + (self.to - self.from) * t));
             }
-            n if n < 2 + MOVES + 5 => events.push(egui::Event::PointerMoved(self.to)),
-            n if n == 2 + MOVES + 5 => events.push(button(self.to, false)),
-            _ => return false,
+            n if n < 2 + moves + 5 => events.push(egui::Event::PointerMoved(self.to)),
+            n if n == 2 + moves + 5 => events.push(button(self.to, false)),
+            _ => {
+                let Some(next) = self.then.pop() else { return false };
+                *self = Self { then: std::mem::take(&mut self.then), ..next };
+                return true;
+            }
         }
         self.step += 1;
         true

@@ -64,15 +64,32 @@ fi
 SUMS=$DIST/SHA256SUMS-$VERSION.txt
 # shellcheck disable=SC2086
 (cd "$DIST" && shasum -a 256 $(for f in $FILES; do basename "$f"; done)) > "$SUMS"
+
+# The same files without the version in their names: the README's download
+# buttons (…/releases/latest/download/RofLoxBox-macos.dmg) point at them.
+LATEST=""
+if [ -z "$DEV" ]; then
+    rm -rf "$DIST/latest"
+    mkdir -p "$DIST/latest"
+    for f in $FILES; do
+        name=$(basename "$f")
+        cp "$f" "$DIST/latest/RofLoxBox-${name#"RofLoxBox-$VERSION-"}"
+    done
+    LATEST=$(find "$DIST/latest" -type f | sort)
+    for name in windows-x64-setup.exe macos.dmg linux-arm64.tar.gz; do
+        [ -f "$DIST/latest/RofLoxBox-$name" ] ||
+            echo "Warning: no $name build: its download button in the README won't work"
+    done
+fi
 echo "Uploading to $TAG:"
-for f in $FILES "$SUMS"; do echo "  $(basename "$f")"; done
+for f in $FILES $LATEST "$SUMS"; do echo "  $(basename "$f")"; done
 
 if gh release view "$TAG" >/dev/null 2>&1; then
     # shellcheck disable=SC2086
-    gh release upload "$TAG" $FILES "$SUMS" --clobber
+    gh release upload "$TAG" $FILES $LATEST "$SUMS" --clobber
 else
     # shellcheck disable=SC2086
-    gh release create "$TAG" $FILES "$SUMS" $DRAFT $KIND --target "$COMMIT" \
+    gh release create "$TAG" $FILES $LATEST "$SUMS" $DRAFT $KIND --target "$COMMIT" \
         --title "$TITLE" --generate-notes
 fi
 gh release view "$TAG" --json url --jq .url

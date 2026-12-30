@@ -4,6 +4,8 @@ mod collection_view;
 mod convert_view;
 mod cue_color;
 mod cue_templates;
+mod deck_edit;
+mod deck_sizes;
 mod deck_view;
 mod explorer_view;
 mod history;
@@ -190,9 +192,6 @@ pub struct RofLoxBoxApp {
     edit_view: mix_editor::EditView,
     /// The deck each side of the controller drives (left 1/3, right 2/4).
     active_decks: [usize; 2],
-    /// A deck the controller just switched to: scrolled into view if its
-    /// column doesn't show all of it.
-    reveal_deck: Option<usize>,
     keyboard: keyboard::KeyboardMixer,
     /// Separates tracks into stems in the background.
     stems: crate::stems::Separator,
@@ -376,7 +375,6 @@ impl RofLoxBoxApp {
             reveal_playlist: false,
             selected_position: None,
             active_decks: [0, 1],
-            reveal_deck: None,
             keyboard,
             stems: Default::default(),
             live_stems: Default::default(),
@@ -1319,7 +1317,6 @@ impl RofLoxBoxApp {
         let switches = if deck_buttons { action == A::Select } else { !mixer };
         if switches && (action != A::Select || pressed) && self.active_decks[d % 2] != d {
             self.active_decks[d % 2] = d;
-            self.reveal_deck = Some(d);
         }
         if action == A::Select {
             return;
@@ -2539,21 +2536,17 @@ impl RofLoxBoxApp {
                 })
                 .inner;
             ui.separator();
-            if ui
-                .checkbox(&mut layout.overview_wide, tr("Overview across the whole deck"))
-                .on_hover_text(tr("On a line of its own on top of the deck, side column included"))
-                .changed()
-            {
+            changed |= ui.checkbox(&mut layout.mirror, tr("Mirror the right deck")).changed();
+            let gap = egui::Slider::new(&mut layout.gap, 0..=40).worded(tr("Space between sections"));
+            changed |= ui.add(gap).changed();
+            let play = crate::layout::Section::Play;
+            let mut stacked = layout.stacked.contains(&play);
+            if ui.checkbox(&mut stacked, tr("CUE over Play")).changed() {
+                layout.stacked = if stacked { vec![play] } else { Vec::new() };
                 changed = true;
             }
-            for section in crate::layout::Section::ALL.into_iter().filter(|s| s.can_stack()) {
-                let mut stacked = layout.is_stacked(section);
-                let label = crate::lang::fill(tr("{} one on the other"), &[&section.label()]);
-                if ui.checkbox(&mut stacked, label).changed() {
-                    layout.set_stacked(section, stacked);
-                    changed = true;
-                }
-            }
+            changed |= ui.checkbox(&mut layout.filled, tr("Buttons and pads fill the deck")).changed();
+            changed |= ui.checkbox(&mut layout.platter, tr("Tempo as a white platter")).changed();
             if changed {
                 self.config.save();
             }
@@ -2768,7 +2761,7 @@ impl RofLoxBoxApp {
             ui.horizontal(|ui| {
                 ui.colored_label(
                     CUE_COLOR,
-                    tr("Editing the layout: drag elements onto each other, + , New row or Hide. Drag blocks by their bar."),
+                    tr("Editing the layout: drag a section to an edge of another one, drag the lines between them to resize. Drag blocks by their bar."),
                 );
                 if ui.button(tr("Done")).clicked() {
                     self.editing_layout = false;
@@ -2791,18 +2784,14 @@ impl RofLoxBoxApp {
         let most = (ui.ctx().available_rect().height() - left).max(LIBRARY);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
-            let decks = ui.allocate_ui_with_layout(vec2(width, most), Layout::top_down(Align::Min), |ui| {
+            let decks = ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(width);
-                let area = ScrollArea::vertical().id_salt("deck rows").max_height(most);
-                area.show_in(ui, |ui| {
-                    ui.set_max_width(width);
-                    for (i, deck) in self.mixer_channels().into_iter().enumerate() {
-                        if i > 0 {
-                            ui.separator();
-                        }
-                        self.deck_row(ui, deck);
-                    }
-                });
+                ui.spacing_mut().item_spacing.y = GAP;
+                let decks = self.mixer_channels();
+                let count = decks.len() as f32;
+                for deck in decks {
+                    self.deck_row(ui, deck, (most - GAP * (count - 1.0)) / count);
+                }
             });
             if mixer > 0.0 {
                 // Room for its knobs and faders, also beside a single low row.
@@ -2815,8 +2804,9 @@ impl RofLoxBoxApp {
         });
     }
 
-    /// One deck's row: its controls, and the waveform as high as they are.
-    fn deck_row(&mut self, ui: &mut Ui, deck: usize) {
+    /// One deck's row: its controls, `most` high at most, and the waveform as
+    /// high as they are.
+    fn deck_row(&mut self, ui: &mut Ui, deck: usize, most: f32) {
         const CONTROLS: f32 = 640.0;
         let full = ui.available_width();
         let waveform = self.config.show_waveforms;
@@ -2825,14 +2815,11 @@ impl RofLoxBoxApp {
         } else {
             full
         };
+        let height = self.usual_deck_height(width).min(most);
         ui.horizontal_top(|ui| {
-            let controls = ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(width);
-                self.framed_deck(ui, deck, true, false);
-            });
+            self.framed_deck(ui, deck, vec2(width, height), false);
             if waveform {
-                let size = vec2(ui.available_width(), controls.response.rect.height());
-                self.deck_waveform(ui, deck, size, false);
+                self.deck_waveform(ui, deck, vec2(ui.available_width(), height), false);
             }
         });
     }
@@ -2857,8 +2844,8 @@ impl RofLoxBoxApp {
             .filter(|column| !column.is_empty())
             .collect();
         const GAP: f32 = 8.0;
-        let side_decks = if self.config.four_decks { 2.0 } else { 1.0 };
-        let wave_width = 56.0 * side_decks;
+        // Two decks leave room for wider ones.
+        let wave_width = if self.config.four_decks { 112.0 } else { 84.0 };
         let mixer_width = self.mixer_width();
         // Columns without decks are as wide as their contents; deck columns
         // share what is left.
@@ -3065,56 +3052,31 @@ impl RofLoxBoxApp {
         (strips + master).max(crossfader).max(order) + 16.0
     }
 
-    /// A column of decks; `mirror` for the right one (see [`RofLoxBoxApp::deck_ui`]).
+    /// A column of decks, sharing its height; `mirror` for the right one (see
+    /// [`RofLoxBoxApp::deck_ui`]).
     fn deck_column(&mut self, ui: &mut Ui, decks: &[usize], width: f32, height: f32, mirror: bool) {
-        let compact = decks.len() > 1;
+        const GAP: f32 = 6.0;
+        let count = decks.len() as f32;
+        let size = vec2(width, (height - GAP * (count - 1.0)) / count);
         ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(width);
-            ScrollArea::vertical().id_salt(("decks", decks[0])).show_in(ui, |ui| {
-                // Never wider than the column (a scroll area keeps the
-                // widest its contents ever were).
-                ui.set_max_width(width);
-                for &deck in decks {
-                    self.framed_deck(ui, deck, compact, mirror);
-                    if compact {
-                        ui.separator();
-                    }
-                }
-            });
+            ui.spacing_mut().item_spacing.y = GAP;
+            for &deck in decks {
+                self.framed_deck(ui, deck, size, mirror);
+            }
         });
     }
 
-    /// A deck's controls, framed when a controller side drives it; scrolled
-    /// to when just switched to.
-    fn framed_deck(&mut self, ui: &mut Ui, deck: usize, compact: bool, mirror: bool) {
+    /// A deck's controls, `size` big, framed when a controller side drives it.
+    fn framed_deck(&mut self, ui: &mut Ui, deck: usize, size: egui::Vec2, mirror: bool) {
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         // With four decks, the one each controller side drives is framed.
-        let active = self.config.four_decks && self.active_decks[deck % 2] == deck;
-        let stroke = if active {
-            Stroke::new(2.0_f32, crate::skin::deck(deck))
-        } else {
-            Stroke::new(2.0_f32, Color32::TRANSPARENT)
-        };
-        let shown = egui::Frame::new()
-            .stroke(stroke)
-            .corner_radius(crate::skin::corner(4.0))
-            .inner_margin(3.0)
-            .show_in(ui, |ui| self.deck_ui(ui, deck, compact, mirror));
-        // Switched to on the controller: all of it in view.
-        if self.reveal_deck == Some(deck) {
-            self.reveal_deck = None;
-            let rect = shown.response.rect;
-            if !ui.clip_rect().contains_rect(rect) {
-                // Its top first when it's taller than the column.
-                let align = if rect.top() < ui.clip_rect().top()
-                    || rect.height() > ui.clip_rect().height()
-                {
-                    Align::Min
-                } else {
-                    Align::Max
-                };
-                ui.scroll_to_rect(rect, Some(align));
-            }
+        if self.config.four_decks && self.active_decks[deck % 2] == deck {
+            let stroke = Stroke::new(2.0_f32, crate::skin::deck(deck));
+            ui.painter().rect_stroke(rect, crate::skin::corner(4.0), stroke, egui::StrokeKind::Inside);
         }
+        let inner = rect.shrink(deck_view::FRAME);
+        let mut inside = ui.new_child(egui::UiBuilder::new().id_salt(("deck", deck)).max_rect(inner));
+        self.deck_ui(&mut (&mut inside).into(), deck, mirror);
     }
 
     fn wave_column(&mut self, ui: &mut Ui, decks: &[usize], width: f32, height: f32) {

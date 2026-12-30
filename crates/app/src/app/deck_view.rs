@@ -1,13 +1,14 @@
-//! A deck's controls, drawn element by element in the user's layout. In
-//! layout-editing mode the elements can be dragged to other rows, into the
-//! side column, or onto "Hide".
+//! A deck's controls, each section drawn in the place the user's layout
+//! gives it ([`crate::panes`]), in the form that fits there.
 
-use crate::gui::{Choices as _, Show as _, Worded as _, Write as _};
+use crate::gui::{Choices as _, Show as _, ShowOn as _, Worded as _, Write as _};
 use crate::lang::{Text, data, fill, keep, tr};
 use rofloxbox_audio::Engine;
 use rofloxbox_control::{DeckAction, PadMode, Value};
-use crate::gui::{self as egui, Color32, RichText, Sense, Slider, Stroke, Ui, UiBuilder, vec2};
+use crate::gui::{self as egui, Color32, Rect, RichText, Sense, Slider, Stroke, Ui, UiBuilder, pos2, vec2};
 
+use super::deck_edit::{Change, Strip};
+use super::deck_sizes::{BIG_TRACK, GAP, LINE, NARROW_TRACK, PAD, Sizes, TITLE, button_lines, shown, units};
 use super::{
     CUE_COLOR, RofLoxBoxApp, PLAY_COLOR, WARN, beats_label, hot_cue_marks,
     overview_time, pad_face, pad_mode_short, pad_parameter_caption,
@@ -18,16 +19,13 @@ use crate::widgets::{RoundIcon, round_button};
 const RED: Color32 = Color32::from_rgb(230, 60, 50);
 use crate::deck::{Deck, TempoRange, display_key, format_key};
 use crate::effects::{Effects, FX_BEATS, PadFxSlot, beat_label};
-use crate::layout::{DeckElement, DeckLayout, Place, Section};
+use crate::layout::{DeckElement, DeckLayout, Section};
 use crate::library::format_time;
 use crate::waveform::{Markers, draw_overview};
 
 /// What the controls asked for; applied once the deck is drawn.
 #[derive(Default)]
 struct DeckOut {
-    /// A section stretched by its edges while editing the layout (across,
-    /// down).
-    resized: Option<(Section, (f32, f32))>,
     /// Two decks shown: show this deck on this side instead.
     switch_to: Option<usize>,
     play: bool,
@@ -55,7 +53,6 @@ struct Parts<'a> {
     cue_held: &'a mut bool,
     pad_held: &'a mut [Option<DeckAction>; 8],
     index: usize,
-    compact: bool,
     is_master: bool,
     needle_lock: bool,
     /// Track End Warning, seconds (0 = off).
@@ -69,35 +66,14 @@ struct Parts<'a> {
     live_stems: bool,
     /// The pads are in the layout: GRID edits the grid in their place.
     pads_shown: bool,
-    /// The CUE and Play buttons' size when they fill a column (the side
-    /// column's width); their usual size otherwise.
-    round_size: Option<f32>,
     /// Two decks shown: the other deck on this side (1 ↔ 3, 2 ↔ 4), and
     /// whether it is playing unseen.
     other_deck: Option<(usize, bool)>,
-    /// The deck's layout (what goes by EJECT), and whether it is being
-    /// edited (then that is shown apart, to drag).
     layout: &'a DeckLayout,
-    editing: bool,
+    /// The tempo ring's size at most.
+    ring: f32,
     out: DeckOut,
 }
-
-/// A layout change from a drop: the element and where it goes (`None` hides it).
-type Move = Option<(Section, Option<Place>)>;
-
-/// The space between the main area and the side column.
-const SIDE_SPACE: f32 = 10.0;
-/// The side column's width (tempo, key).
-const SIDE_WIDTH: f32 = 128.0;
-/// The space between controls in a section.
-const GAP: f32 = 4.0;
-/// The space between sections.
-const SECTION_GAP: f32 = 8.0;
-/// A control's height (a button row).
-const ROW_HEIGHT: f32 = 28.0;
-/// The width of a small button ("16", "◀", "×2"); wider ones are a
-/// multiple of it, so the same control is the same size everywhere.
-const UNIT: f32 = 34.0;
 
 /// The deck controls' size (Settings → View → Button size), as an
 /// f32's bits: every size above is multiplied by it.
@@ -109,67 +85,9 @@ pub(super) fn set_button_scale(percent: u32) {
     BUTTON_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// A scale kept as an f32's bits (1.0 to start with).
-struct Scale(std::sync::atomic::AtomicU32);
-
-impl Scale {
-    const fn one() -> Self {
-        Self(std::sync::atomic::AtomicU32::new(0x3f80_0000))
-    }
-
-    fn get(&self) -> f32 {
-        f32::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed))
-    }
-
-    fn set(&self, value: f32) {
-        self.0.store(value.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-/// The section being drawn's own size across and down (its edges dragged
-/// while editing the layout); the side column's widest; the tempo
-/// section's width.
-static SECTION_X: Scale = Scale::one();
-static SECTION_Y: Scale = Scale::one();
-static SIDE_SCALE: Scale = Scale::one();
-static TEMPO_SCALE: Scale = Scale::one();
-
-/// A width at the deck controls' size, times the section's own width.
-fn sx(size: f32) -> f32 {
-    base(size) * SECTION_X.get()
-}
-
-/// A height at the deck controls' size, times the section's own height.
-fn sy(size: f32) -> f32 {
-    base(size) * SECTION_Y.get()
-}
-
-/// A gap or a round thing: the smaller of the two.
-fn s(size: f32) -> f32 {
-    base(size) * SECTION_X.get().min(SECTION_Y.get())
-}
-
-/// Draws `f` at a section's own size.
-fn sized<R>(size: (f32, f32), f: impl FnOnce() -> R) -> R {
-    let before = (SECTION_X.get(), SECTION_Y.get());
-    SECTION_X.set(size.0);
-    SECTION_Y.set(size.1);
-    let out = f();
-    SECTION_X.set(before.0);
-    SECTION_Y.set(before.1);
-    out
-}
-
-/// `size` at the deck controls' size alone.
-fn base(size: f32) -> f32 {
+/// `size` at the deck controls' size.
+pub(super) fn base(size: f32) -> f32 {
     size * f32::from_bits(BUTTON_SCALE.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// A section's size across and down as drawn: as being dragged now, else
-/// as saved.
-fn live_size(ui: &Ui, index: usize, section: Section, layout: &DeckLayout) -> (f32, f32) {
-    ui.data(|d| d.get_temp::<(f32, f32)>(egui::Id::new(("section size", index, section))))
-        .unwrap_or_else(|| layout.size(section))
 }
 
 /// The tempo display's size (its own slider), as BUTTON_SCALE.
@@ -180,44 +98,65 @@ pub(super) fn set_ring_scale(percent: u32) {
     RING_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// How big the tempo display (the ring with the BPM) is at most.
-fn ring_size() -> f32 {
-    140.0 * f32::from_bits(RING_SCALE.load(std::sync::atomic::Ordering::Relaxed)) * TEMPO_SCALE.get()
+/// How big the tempo display (the ring with the BPM) is at most; as a
+/// platter it is bigger.
+pub(super) fn ring_size(platter: bool) -> f32 {
+    let size = if platter { 230.0 } else { 150.0 };
+    size * f32::from_bits(RING_SCALE.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-/// The side column's width: the buttons' size, wider for a big tempo
-/// display.
-fn side_width() -> f32 {
-    let ring = 140.0 * f32::from_bits(RING_SCALE.load(std::sync::atomic::Ordering::Relaxed));
-    (base(SIDE_WIDTH).max(ring + 2.0 * base(PANEL_MARGIN)) * SIDE_SCALE.get())
-        .max(ring_size() + 2.0 * base(PANEL_MARGIN))
-}
-
-/// A deck button lit while `on`, as wide as the section is stretched.
+/// A deck button lit while `on`, filling its place.
 fn toggle(ui: &mut Ui, on: bool, label: Text) -> egui::Response {
     toggle_in(ui, on, label, crate::skin::accent())
 }
 
 fn toggle_in(ui: &mut Ui, on: bool, label: Text, accent: Color32) -> egui::Response {
-    crate::widgets::lit_button_stretched(ui, label, on, accent, 12.0, 10.0, Some((sx(1.0), sx(ROW_HEIGHT))))
+    crate::widgets::lit_button_filling(ui, label, on, accent)
 }
 
-/// A section's own width in a column (tempo, key): the column's usual
-/// width (room for an unstretched tempo display) times its width stretch;
-/// the tempo's at least its ring.
-fn column_width(section: Section) -> f32 {
-    let ring = 140.0 * f32::from_bits(RING_SCALE.load(std::sync::atomic::Ordering::Relaxed));
-    let width = base(SIDE_WIDTH).max(ring + 2.0 * base(PANEL_MARGIN)) * SECTION_X.get();
-    if section == Section::Tempo { width.max(ring_size() + 2.0 * base(PANEL_MARGIN)) } else { width }
+/// A button that is never lit, filling its place.
+fn press(ui: &mut Ui, label: Text) -> egui::Response {
+    toggle(ui, false, label)
 }
 
-/// The pads' width at most (four across), at the buttons' size.
-const PADS_WIDTH: f32 = 440.0;
+/// What the button of a one-button control says.
+pub(super) fn toggle_label(element: DeckElement) -> Text {
+    use DeckElement as E;
+    match element {
+        E::Sync => tr("BEAT SYNC"),
+        E::Master => keep!("MASTER"),
+        E::Quantize => keep!("Q"),
+        E::MasterTempo => keep!("MT"),
+        E::Vinyl => tr("VINYL"),
+        E::Slip => keep!("SLIP"),
+        E::QueueMode => keep!("QUEUE"),
+        E::PadShift => keep!("SHIFT"),
+        E::Gate => tr("GATE"),
+        E::GridEdit => tr("GRID"),
+        _ => keep!(""),
+    }
+}
+
+/// A section's name on its chip and while it is dragged.
+pub(super) fn section_name(section: Section) -> Text {
+    section.label()
+}
 
 impl RofLoxBoxApp {
-    /// One deck's controls; `mirror` (a deck in the right column) puts the
-    /// side column on its left.
-    pub(super) fn deck_ui(&mut self, ui: &mut Ui, index: usize, compact: bool, mirror: bool) {
+    /// How high a deck is when nothing limits it, for decks in rows.
+    pub(super) fn usual_deck_height(&self, width: f32) -> f32 {
+        set_button_scale(self.config.prefs.button_scale);
+        set_ring_scale(self.config.prefs.tempo_display_scale);
+        let layout = self.config.deck_layout(self.config.four_decks);
+        let (sizes, inner) = (Sizes { layout }, width - 2.0 * FRAME);
+        let shown = |s| layout.section_shown(s);
+        let height = layout.panes.usual_height(inner, base(f32::from(layout.gap)), &sizes, &shown);
+        height + 2.0 * FRAME + if self.editing_layout { 60.0 } else { 0.0 }
+    }
+
+    /// One deck's controls, filling `ui`; `mirror` (a deck in the right
+    /// column) draws it left for right, unless the layout says not to.
+    pub(super) fn deck_ui(&mut self, ui: &mut Ui, index: usize, mirror: bool) {
         if self.engine.is_none() {
             ui.label(tr("No audio output"));
             return;
@@ -226,24 +165,29 @@ impl RofLoxBoxApp {
         set_ring_scale(self.config.prefs.tempo_display_scale);
         let four = self.config.four_decks;
         let layout = self.config.deck_layout(four).clone();
-        TEMPO_SCALE.set(live_size(ui, index, Section::Tempo, &layout).0);
-        SIDE_SCALE.set(
-            layout.side.iter().map(|&sec| live_size(ui, index, sec, &layout).0).fold(1.0f32, f32::max).max(
-                if layout.side.is_empty() { 1.0 } else { 0.5 },
-            ),
-        );
         let editing = self.editing_layout;
-        let has_side = editing || layout.side.iter().any(|s| layout.section_shown(*s));
-        let main_width = if has_side {
-            // And the side panels' outlines.
-            let between = s(SIDE_SPACE) + 2.0;
-            (ui.available_width() - side_width() - between).max(220.0)
-        } else {
-            ui.available_width()
+        let mirror = mirror && layout.mirror;
+        let (whole, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let sizes = Sizes { layout: &layout };
+        let place = |area| {
+            let shown = |s| layout.section_shown(s);
+            let mut placed = layout.panes.place(area, base(f32::from(layout.gap)), mirror, &sizes, &shown);
+            for (section, rect) in &mut placed.sections {
+                *rect = sizes.own_size(*section, *rect, mirror, &placed.sized);
+            }
+            placed
         };
-        let mut moved: Move = None;
-        // The line under the deck name's buttons set to one side.
-        let mut align: Option<bool> = None;
+        let mut area = whole;
+        let mut placed = place(area);
+        // Editing: what isn't shown on top, to drag in. (Twice, as the strip
+        // itself takes room.)
+        let mut strip = None;
+        for _ in 0..if editing { 2 } else { 0 } {
+            let chips = Strip::new(ui, &layout, &placed.left_out, whole);
+            area = whole.with_min_y((whole.top() + chips.height).min(whole.bottom() - 24.0));
+            placed = place(area);
+            strip = Some(chips);
+        }
         let stem_model = self.stem_model().is_some();
         let other = (index + 2) % rofloxbox_audio::DECKS;
         let other_deck = (!four)
@@ -256,7 +200,6 @@ impl RofLoxBoxApp {
             cue_held: &mut self.cue_held[index],
             pad_held: &mut self.pad_held[index],
             index,
-            compact,
             is_master: self.master == Some(index),
             needle_lock: self.config.prefs.needle_lock,
             end_warning: f64::from(self.config.prefs.track_end_warning),
@@ -264,128 +207,28 @@ impl RofLoxBoxApp {
             tempo_ranges: self.config.prefs.tempo_ranges.clone(),
             stem_model,
             live_stems: self.config.prefs.live_stems,
-            pads_shown: layout.is_shown(DeckElement::Pads),
-            round_size: None,
+            pads_shown: layout.is_shown(DeckElement::Pads)
+                && placed.sections.iter().any(|(s, _)| *s == Section::Pads),
             other_deck,
             layout: &layout,
-            editing,
+            // Dragged to a size, it fills that.
+            ring: ring_size(layout.platter)
+                * if placed.sized.iter().any(|(s, _)| *s == Section::Tempo) { 3.0 } else { 1.0 },
             out: DeckOut::default(),
         };
-        // The overview across the whole deck on top, when the layout says so.
-        let wide = layout.overview_wide && layout.is_shown(DeckElement::Overview);
-        let top = wide.then(|| {
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| draw_element(ui, DeckElement::Overview, &mut parts),
-            )
-            .response
-            .rect
-        });
-        let area = ui.horizontal_top(|ui| {
-            // The side column outside: on the right of a left deck, on the
-            // left of a right one, so the two decks mirror each other.
-            for main in if mirror { [false, true] } else { [true, false] } {
-                if main {
-                    ui.allocate_ui_with_layout(
-                        vec2(main_width, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(main_width);
-                            ui.spacing_mut().item_spacing.y = s(SECTION_GAP);
-                            // Editing: what goes by EJECT, apart, to drag
-                            // (only the transport and SHIFT / GATE / GRID fit).
-                            if editing {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(s(SECTION_GAP), s(SECTION_GAP));
-                                    ui.label(RichText::new(tr("Under the deck name:")).small().weak());
-                                    for &section in &layout.header {
-                                        place_section(ui, section, &layout, &mut parts, editing, &mut moved);
-                                    }
-                                    drop_zone(ui, keep!("+"), 22.0, Some(Place::Header), &mut moved);
-                                    ui.separator();
-                                    for (right, label) in [(false, tr("◀ Left")), (true, tr("Right ▶"))] {
-                                        if ui.selectable_label(layout.header_right == right, label).clicked() {
-                                            align = Some(right);
-                                        }
-                                    }
-                                });
-                            }
-                            for (r, row) in layout.main.iter().enumerate() {
-                                let row: Vec<Section> =
-                                    row.iter().copied().filter(|s| editing || layout.section_shown(*s)).collect();
-                                if row.is_empty() {
-                                    continue;
-                                }
-                                // Sections side by side; one that no longer fits
-                                // goes to the next line whole.
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(s(SECTION_GAP), s(SECTION_GAP));
-                                    for &section in &row {
-                                        keep_together(ui, (index, section), |ui| {
-                                            place_section(ui, section, &layout, &mut parts, editing, &mut moved);
-                                        });
-                                    }
-                                    if editing {
-                                        drop_zone(ui, keep!("+"), 22.0, Some(Place::RowEnd(r)), &mut moved);
-                                    }
-                                });
-                            }
-                            if editing {
-                                ui.horizontal(|ui| {
-                                    drop_zone(ui, tr("New row"), 120.0, Some(Place::NewRow), &mut moved);
-                                    drop_zone(ui, tr("Hide"), 80.0, None, &mut moved);
-                                });
-                            }
-                        },
-                    );
-                } else if has_side {
-                    if !mirror {
-                        ui.add_space((s(SIDE_SPACE) - ui.spacing().item_spacing.x).max(0.0));
-                    }
-                    ui.allocate_ui_with_layout(
-                        vec2(side_width(), 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(side_width());
-                            ui.spacing_mut().item_spacing.y = s(SECTION_GAP);
-                            // The column by the mixer is drawn mirrored on a
-                            // right deck: everything in it left for right.
-                            set_mirrored(ui, mirror);
-                            set_in_side(ui, true);
-                            for &section in layout.side.iter().filter(|s| editing || layout.section_shown(**s)) {
-                                if mirror {
-                                    // Snapped to the far side, as the left deck's
-                                    // are to theirs (mirrored).
-                                    against_far_side(ui, (index, "side", section), |ui| {
-                                        place_section(ui, section, &layout, &mut parts, editing, &mut moved);
-                                    });
-                                } else {
-                                    place_section(ui, section, &layout, &mut parts, editing, &mut moved);
-                                }
-                            }
-                            set_mirrored(ui, false);
-                            set_in_side(ui, false);
-                            if editing {
-                                drop_zone(ui, keep!("+"), side_width() - 4.0, Some(Place::SideEnd), &mut moved);
-                            }
-                        },
-                    );
-                    if mirror {
-                        ui.add_space((s(SIDE_SPACE) - ui.spacing().item_spacing.x).max(0.0));
-                    }
+        for (section, rect) in &placed.sections {
+            inside(ui, *rect, ("section", index, section), |ui| {
+                if editing {
+                    ui.disable();
                 }
-            }
-        });
-        let area = match top {
-            Some(top) => area.response.rect.union(top),
-            None => area.response.rect,
-        };
+                draw_section(ui, *section, &mut parts);
+            });
+        }
 
         let out = parts.out;
         let ctx = ui.ctx().clone();
         // Tracks dragged from a list or another deck load onto the deck they are dropped on.
-        self.deck_drop_target(ui, area, ui.id().with(("track drop", index)), index);
+        self.deck_drop_target(ui, whole, ui.id().with(("track drop", index)), index);
         if out.drag_track {
             self.start_deck_drag(&ctx, index);
         }
@@ -422,31 +265,32 @@ impl RofLoxBoxApp {
         if let Some(deck) = out.switch_to {
             self.active_decks[deck % 2] = deck;
         }
-        if let Some((section, size)) = out.resized {
-            self.config.deck_layout_mut(four).set_size(section, size);
-            self.config.save();
-        }
-        if let Some(right) = align {
-            self.config.deck_layout_mut(four).header_right = right;
-            self.config.save();
-        }
-        if let Some((section, place)) = moved {
-            let layout = self.config.deck_layout_mut(four);
-            match place {
-                Some(place) => layout.move_to(section, place),
-                None => layout.set_section_shown(section, false),
+        let change = strip.and_then(|strip| {
+            super::deck_edit::edit(ui, index, area, &strip, &layout, &placed, mirror)
+        });
+        let Some(change) = change else { return };
+        let layout = self.config.deck_layout_mut(four);
+        match change {
+            Change::Move(section, place) => layout.move_to(section, place),
+            Change::Hide(section) => layout.set_section_shown(section, false),
+            Change::Resize(panes, done) => {
+                layout.panes = panes;
+                if !done {
+                    return;
+                }
             }
-            self.config.save();
         }
+        self.config.save();
     }
 }
 
 /// A tempo step of − and + by the BPM: 0.02 % of the original tempo.
 const TEMPO_NUDGE_STEP: f64 = 0.0002;
 
-/// rekordbox's jog display: a ring (its mark turns with the music, once
-/// per 1.8 s as a record does) round the BPM in big, the tempo in % and the
-/// range, and − + for tiny tempo steps.
+/// The tempo in a ring (its mark turns with the music, once per 1.8 s as a
+/// record does), or on a white platter with a hand: the BPM in big, the
+/// tempo in % and the range, and − + for tiny tempo steps. Where it is
+/// small, less of it; in a low place only the BPM and tempo.
 #[allow(clippy::too_many_arguments)]
 fn tempo_display(
     ui: &mut Ui,
@@ -456,30 +300,65 @@ fn tempo_display(
     position: f64,
     index: usize,
     ranges: &[TempoRange],
+    platter: bool,
+    most: f32,
     status: &mut Option<Text>,
 ) {
-    let size = ui.available_width().min(ring_size());
-    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let place = ui.max_rect();
+    let size = place.width().min(place.height()).min(most);
+    if size < 60.0 {
+        tempo_line(ui, deck);
+        return;
+    }
+    let rect = Rect::from_center_size(place.center(), vec2(size, size));
+    let response: egui::Response = ui.interact(rect, egui::Id::new(("tempo", index)), Sense::click());
     // Double-click: type the BPM.
     let edit_id = egui::Id::new(("tempo edit", index));
     let mut editing: Option<String> = ui.data(|d| d.get_temp(edit_id));
     if response.double_clicked() && deck.track.is_some() {
         editing = Some(deck.current_bpm().map(crate::deck::format_bpm).unwrap_or_default().into());
     }
-    let response = response.on_hover_text(tr("Double-click to type the BPM"));
+    response.on_hover_text(tr("Double-click to type the BPM"));
     let painter = ui.painter_at(rect.expand(2.0));
     let center = rect.center();
     let radius = size / 2.0 - 2.0;
     let color = crate::skin::deck(index);
-    painter.circle_stroke(center, radius, Stroke::new(3.0_f32, crate::skin::gray(70)));
-    painter.circle_stroke(center, radius - 5.0, Stroke::new(2.0_f32, color));
     // The mark, turning as a record at 33⅓ does (one turn in 1.8 s).
     let turn = (position / 1.8).fract() as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-    let mark = center + vec2(turn.cos(), turn.sin()) * (radius - 1.0);
-    painter.circle_filled(mark, 4.0, if playing { Color32::WHITE } else { crate::skin::gray(150) });
-    let weak = ui.visuals().weak_text_color();
-    let strong = ui.visuals().strong_text_color();
-    painter.write(center - vec2(0.0, size * 0.25), egui::Align2::CENTER_CENTER, keep!("BPM"), egui::FontId::proportional(10.0), weak);
+    let way = vec2(turn.cos(), turn.sin());
+    let (weak, strong, text_color);
+    if platter {
+        painter.circle(center, radius, Color32::from_gray(238), Stroke::new(3.0_f32, color));
+        painter.circle_stroke(center, radius * 0.74, Stroke::new(1.0_f32, Color32::from_gray(200)));
+        let hand = [center + way * radius * 0.76, center + way * (radius - 3.0)];
+        painter.line_segment(hand, Stroke::new((size * 0.06).max(4.0), Color32::BLACK));
+        painter.line_segment(hand, Stroke::new((size * 0.025).max(2.0), Color32::from_rgb(250, 205, 40)));
+        weak = Color32::from_gray(120);
+        strong = Color32::from_gray(15);
+        text_color = Color32::from_gray(50);
+    } else {
+        painter.circle_stroke(center, radius, Stroke::new(3.0_f32, crate::skin::gray(70)));
+        painter.circle_stroke(center, radius - 5.0, Stroke::new(2.0_f32, color));
+        let mark = center + way * (radius - 1.0);
+        painter.circle_filled(mark, 4.0, if playing { Color32::WHITE } else { crate::skin::gray(150) });
+        weak = ui.visuals().weak_text_color();
+        strong = ui.visuals().strong_text_color();
+        text_color = ui.visuals().text_color();
+    }
+    // What there is room for.
+    let (all, times) = (size >= 100.0, platter && size >= 140.0 && deck.track.is_some());
+    if all && !times {
+        let above = center - vec2(0.0, size * 0.25);
+        painter.write(above, egui::Align2::CENTER_CENTER, keep!("BPM"), egui::FontId::proportional(10.0), weak);
+    }
+    if times {
+        let length = deck.track.as_ref().map_or(0.0, |t| t.duration);
+        let font = egui::FontId::monospace(size * 0.075);
+        let (played, left) = (format_time(position), keep!("-{}", format_time(length - position)));
+        let up = |by: f32| center - vec2(0.0, size * by);
+        painter.write(up(0.26), egui::Align2::CENTER_CENTER, played, font.clone(), text_color);
+        painter.write(up(0.175), egui::Align2::CENTER_CENTER, left, font, weak);
+    }
     match deck.current_bpm() {
         _ if editing.is_some() => {}
         Some(bpm) => {
@@ -505,27 +384,16 @@ fn tempo_display(
     }
     let percent = (deck.tempo_ratio() - 1.0) * 100.0;
     let line = center.y + size * 0.15;
-    // The tempo left of the range (right of it when mirrored).
-    let (first, second) = if mirrored(ui) {
-        (egui::Align2::LEFT_CENTER, egui::Align2::RIGHT_CENTER)
+    // The tempo left of the range.
+    let font = egui::FontId::proportional((size * 0.08).clamp(8.0, 13.0));
+    let tempo = keep!("{percent:+.2}%");
+    if all {
+        painter.write(pos2(center.x - 2.0, line), egui::Align2::RIGHT_CENTER, tempo, font.clone(), text_color);
+        let green = if platter { Color32::from_rgb(30, 120, 40) } else { Color32::from_rgb(110, 200, 110) };
+        painter.write(pos2(center.x + 6.0, line), egui::Align2::LEFT_CENTER, deck.tempo_range.label(), font, green);
     } else {
-        (egui::Align2::RIGHT_CENTER, egui::Align2::LEFT_CENTER)
-    };
-    let away = if mirrored(ui) { 4.0 } else { -4.0 };
-    painter.write(
-        egui::pos2(center.x + away, line),
-        first,
-        keep!("{percent:+.2}%"),
-        egui::FontId::proportional(11.0),
-        ui.visuals().text_color(),
-    );
-    painter.write(
-        egui::pos2(center.x - away, line),
-        second,
-        deck.tempo_range.label(),
-        egui::FontId::proportional(11.0),
-        Color32::from_rgb(110, 200, 110),
-    );
+        painter.write(pos2(center.x, line), egui::Align2::CENTER_CENTER, tempo, font, text_color);
+    }
     // Clicking the tempo and range: the next of the saved ranges.
     let line_rect = egui::Rect::from_center_size(egui::pos2(center.x, line), vec2(size * 0.8, size * 0.12));
     let cycle = ui
@@ -545,15 +413,13 @@ fn tempo_display(
     let small = |text: Text| egui::Button::new(egui::RichText::new(text).size((size * 0.06).clamp(10.0, 14.0))).small();
     let step = (TEMPO_NUDGE_STEP / deck.tempo_range.fraction()) as f32;
     let hover = if deck.tempo_fader_active() { tr("Tempo −0.02 %") } else { tr("Follows the master (SYNC)") };
-    // + on the left when mirrored.
-    let side = if mirrored(ui) { -1.0 } else { 1.0 };
-    let minus = egui::Rect::from_center_size(egui::pos2(center.x - side * button.x * 0.6, y), button);
-    if ui.put(minus, small(keep!("−"))).on_hover_text(hover).clicked() {
+    let minus = egui::Rect::from_center_size(egui::pos2(center.x - button.x * 0.6, y), button);
+    if all && ui.put(minus, small(keep!("−"))).on_hover_text(hover).clicked() {
         deck.set_tempo_fader(deck.tempo_fader - step, engine);
     }
     let hover = if deck.tempo_fader_active() { tr("Tempo +0.02 %") } else { tr("Follows the master (SYNC)") };
-    let plus = egui::Rect::from_center_size(egui::pos2(center.x + side * button.x * 0.6, y), button);
-    if ui.put(plus, small(keep!("+"))).on_hover_text(hover).clicked() {
+    let plus = egui::Rect::from_center_size(egui::pos2(center.x + button.x * 0.6, y), button);
+    if all && ui.put(plus, small(keep!("+"))).on_hover_text(hover).clicked() {
         deck.set_tempo_fader(deck.tempo_fader + step, engine);
     }
     // The BPM being typed, where it shows: Enter sets it, Esc (or clicking
@@ -586,413 +452,520 @@ fn tempo_display(
             ui.data_mut(|d| d.insert_temp(edit_id, text));
         }
     }
-    let _ = response;
-    // − + were put inside the ring: what comes next goes under all of it.
-    ui.advance_cursor_after_rect(rect);
 }
 
-/// Inside a section's panel, around its controls.
-const PANEL_MARGIN: f32 = 8.0;
-
-/// A section of a deck's controls: a panel with its name, controls a row
-/// tall and spaced alike.
-fn panel(ui: &mut Ui, title: Text, contents: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(ui.visuals().faint_bg_color)
-        .stroke(Stroke::new(1.0_f32, crate::skin::gray(48)))
-        .corner_radius(crate::skin::corner(6.0))
-        .inner_margin(egui::Margin::symmetric(s(PANEL_MARGIN) as i8, 6))
-        .show_in(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(s(GAP), s(GAP));
-            ui.spacing_mut().interact_size.y = sy(ROW_HEIGHT);
-            // Its name above its controls, whatever the row around it.
-            ui.vertical(|ui| {
-                if !title.is_empty() {
-                    ui.label(RichText::new(title).small().weak());
-                }
-                contents(ui);
-            });
-        });
-}
-
-/// Draws `contents` (a section) whole: when it no longer fits on the line
-/// (as wide as it was last frame, or measured unseen the first time), it
-/// starts the next one, never half on each.
-fn keep_together(ui: &mut Ui, key: impl std::hash::Hash, mut contents: impl FnMut(&mut Ui)) {
-    let id = egui::Id::new(("keep together", key));
-    let width = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or_else(|| {
-        let builder = UiBuilder::new()
-            .id_salt(("measure", id))
-            .max_rect(ui.max_rect())
-            .layout(egui::Layout::left_to_right(egui::Align::Min))
-            .sizing_pass()
-            .invisible();
-        let mut measure = ui.new_child(builder);
-        contents(&mut (&mut measure).into());
-        measure.min_rect().width()
-    });
-    let at_line_start = ui.cursor().min.x <= ui.max_rect().left() + 1.0;
-    if !at_line_start && ui.max_rect().right() - ui.cursor().min.x < width {
-        ui.end_row();
+/// The BPM and tempo on a line, where there is no room for the ring.
+fn tempo_line(ui: &Ui, deck: &Deck) {
+    let rect = ui.max_rect();
+    let size = (rect.height() * 0.8).min(rect.width() * 0.2).clamp(9.0, 24.0);
+    let bpm = deck.current_bpm().map_or(keep!("—"), crate::deck::format_bpm);
+    let tempo = keep!("{:+.2}%", (deck.tempo_ratio() - 1.0) * 100.0);
+    let strong = ui.visuals().strong_text_color();
+    let painter = ui.painter_at(rect);
+    let below = rect.height() >= size * 1.9;
+    let up = if below { size * 0.4 } else { 0.0 };
+    let wide = rect.width() >= size * 6.5;
+    if !below && wide {
+        let font = egui::FontId::proportional(size);
+        painter.write(rect.left_center(), egui::Align2::LEFT_CENTER, bpm, font, strong);
+        let font = egui::FontId::proportional(size * 0.6);
+        painter.write(rect.right_center(), egui::Align2::RIGHT_CENTER, tempo, font, ui.visuals().text_color());
+        return;
     }
-    let rect = ui.scope(|ui| contents(ui)).response.rect;
-    ui.data_mut(|d| d.insert_temp(id, rect.width()));
+    let center = rect.center();
+    painter.write(center - vec2(0.0, up), egui::Align2::CENTER_CENTER, bpm, egui::FontId::proportional(size), strong);
+    if below {
+        let at = center + vec2(0.0, size * 0.6);
+        let font = egui::FontId::proportional((size * 0.6).max(8.0));
+        painter.write(at, egui::Align2::CENTER_CENTER, tempo, font, ui.visuals().text_color());
+    }
 }
 
-/// Whether the controls being drawn are in a right deck's column by the
-/// mixer, drawn mirrored (left for right).
-fn mirrored(ui: &Ui) -> bool {
-    ui.data(|d| d.get_temp::<bool>(egui::Id::new("deck mirrored"))).unwrap_or(false)
+/// Draws in `rect`, whatever comes around it; nothing sticks out of it.
+fn inside<R>(ui: &mut Ui, rect: Rect, salt: impl std::hash::Hash, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let builder = UiBuilder::new().id_salt(salt).max_rect(rect);
+    let mut child = ui.new_child(builder.layout(egui::Layout::top_down(egui::Align::Min)));
+    child.shrink_clip_rect(rect.expand(1.0));
+    contents(&mut (&mut child).into())
 }
 
-fn set_mirrored(ui: &Ui, on: bool) {
-    ui.data_mut(|d| d.insert_temp(egui::Id::new("deck mirrored"), on));
+/// A place filled by the one thing drawn in it.
+fn fill_cell(ui: &mut Ui, rect: Rect, salt: impl std::hash::Hash, contents: impl FnOnce(&mut Ui)) {
+    let builder = UiBuilder::new().id_salt(salt).max_rect(rect);
+    let layout = egui::Layout::centered_and_justified(egui::Direction::LeftToRight);
+    let mut child = ui.new_child(builder.layout(layout));
+    child.shrink_clip_rect(rect.expand(1.0));
+    child.spacing_mut().button_padding.x = 2.0;
+    child.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    contents(&mut (&mut child).into());
 }
 
-/// Whether the controls being drawn are in the side column.
-fn in_side(ui: &Ui) -> bool {
-    ui.data(|d| d.get_temp::<bool>(egui::Id::new("deck side"))).unwrap_or(false)
+/// `rect` in parts side by side, as wide as their weights.
+fn beside(rect: Rect, weights: &[f32]) -> Vec<Rect> {
+    let gap = base(GAP).min(rect.width() * 0.02);
+    let room = rect.width() - gap * (weights.len() as f32 - 1.0);
+    let all: f32 = weights.iter().sum();
+    let mut x = rect.left();
+    let part = |weight: &f32| {
+        let part = Rect::from_min_max(pos2(x, rect.top()), pos2(x + room * weight / all, rect.bottom()));
+        x = part.right() + gap;
+        part
+    };
+    weights.iter().map(part).collect()
 }
 
-fn set_in_side(ui: &Ui, on: bool) {
-    ui.data_mut(|d| d.insert_temp(egui::Id::new("deck side"), on));
+/// `rect` in parts one on the other, as high as their weights.
+fn stacked(rect: Rect, weights: &[f32]) -> Vec<Rect> {
+    let gap = base(GAP).min(rect.height() * 0.04);
+    let room = rect.height() - gap * (weights.len() as f32 - 1.0);
+    let all: f32 = weights.iter().sum();
+    let mut y = rect.top();
+    let part = |weight: &f32| {
+        let part = Rect::from_min_max(pos2(rect.left(), y), pos2(rect.right(), y + room * weight / all));
+        y = part.bottom() + gap;
+        part
+    };
+    weights.iter().map(part).collect()
 }
 
-/// Draws `contents` against the right edge: as much space before it as it
-/// leaves (its width as last frame).
-fn against_far_side(ui: &mut Ui, key: impl std::hash::Hash, contents: impl FnOnce(&mut Ui)) {
-    let id = egui::Id::new(("far side", key));
-    let width: Option<f32> = ui.data(|d| d.get_temp(id));
-    ui.horizontal(|ui| {
-        if let Some(width) = width {
-            ui.add_space((ui.available_width() - width).max(0.0));
-        }
-        let rect = ui.scope(contents).response.rect;
-        ui.data_mut(|d| d.insert_temp(id, rect.width()));
-    });
-}
-
-/// Parts of a control side by side, each `weight` units wide and a row
-/// tall, filled by `part` (buttons fill their part).
+/// Parts of a control side by side, filling its place; `part` fills each.
 fn split(ui: &mut Ui, weights: &[f32], mut part: impl FnMut(&mut Ui, usize)) {
-    let mut order: Vec<usize> = (0..weights.len()).collect();
-    if mirrored(ui) {
-        order.reverse();
+    for (i, rect) in beside(ui.max_rect(), weights).into_iter().enumerate() {
+        fill_cell(ui, rect, i, |ui| part(ui, i));
     }
-    ui.horizontal(|ui| {
-        for i in order {
-            let weight = &weights[i];
-            let size = vec2(sx(UNIT) * weight + s(GAP) * (weight - 1.0).max(0.0), sy(ROW_HEIGHT));
-            let layout = egui::Layout::centered_and_justified(egui::Direction::LeftToRight);
-            ui.allocate_ui_with_layout(size, layout, |ui| part(ui, i));
-        }
+}
+
+/// Around a deck, for its frame.
+pub(super) const FRAME: f32 = 4.0;
+
+/// A section in the place `ui` is.
+fn draw_section(ui: &mut Ui, section: Section, p: &mut Parts<'_>) {
+    let rect = ui.max_rect();
+    match section {
+        Section::Track => return track_bar(ui, p),
+        Section::Overview => return draw_element(ui, DeckElement::Overview, p),
+        Section::Space(..) => return,
+        _ => {}
+    }
+    let outline = Stroke::new(1.0_f32, crate::skin::gray(48));
+    let fill = ui.visuals().faint_bg_color;
+    ui.painter().rect(rect, crate::skin::corner(6.0), fill, outline, egui::StrokeKind::Inside);
+    let inner = rect.shrink(base(PAD));
+    inside(ui, inner, "inner", |ui| match section {
+        Section::Play => play_buttons(ui, p),
+        Section::Pads => pads_section(ui, p),
+        Section::Tempo => draw_element(ui, DeckElement::TempoDisplay, p),
+        Section::Fader => fader_section(ui, p),
+        _ => button_section(ui, section, p),
     });
 }
 
-/// Parts one under another, each a row tall and as wide as there is room.
-fn stack(ui: &mut Ui, rows: usize, mut part: impl FnMut(&mut Ui, usize)) {
-    ui.vertical(|ui| {
-        for i in 0..rows {
-            let size = vec2(ui.available_width(), sy(ROW_HEIGHT));
-            let layout = egui::Layout::centered_and_justified(egui::Direction::LeftToRight);
-            ui.allocate_ui_with_layout(size, layout, |ui| part(ui, i));
+/// Buttons in as many lines as it takes, filling their place.
+fn button_section(ui: &mut Ui, section: Section, p: &mut Parts<'_>) {
+    let mut rect = ui.max_rect();
+    let elements = shown(p.layout, section);
+    let lines = button_lines(&elements, !p.layout.filled, rect.width(), rect.height());
+    let count = lines.len() as f32;
+    let title = section.title();
+    if !title.is_empty() && rect.height() >= base(count * LINE[0] + (count - 1.0) * GAP + TITLE) {
+        let font = egui::FontId::proportional(9.5);
+        let color = ui.visuals().weak_text_color();
+        ui.painter().write(rect.left_top(), egui::Align2::LEFT_TOP, title, font, color);
+        rect.min.y += base(TITLE);
+    }
+    // The beat loops twice as high, where there is room for all of them.
+    let roomy = rect.height() >= base((count + 1.0) * (LINE[0] + GAP));
+    let weight = |line: &std::ops::Range<usize>| {
+        if roomy && elements[line.clone()].contains(&DeckElement::BeatLoops) { 2.0 } else { 1.0 }
+    };
+    let weights: Vec<f32> = lines.iter().map(weight).collect();
+    let most = base(weights.iter().sum::<f32>() * (LINE[2] + GAP));
+    if rect.height() > most {
+        rect = Rect::from_center_size(rect.center(), vec2(rect.width(), most));
+    }
+    for (row, line) in stacked(rect, &weights).into_iter().zip(lines) {
+        let widths: Vec<f32> = elements[line.clone()].iter().map(|e| units(*e)).collect();
+        for (cell, &element) in beside(row, &widths).into_iter().zip(&elements[line]) {
+            fill_cell(ui, cell, element.label().to_string(), |ui| draw_element(ui, element, p));
         }
-    });
-}
-
-/// Draws a section's shown controls, line by line: the track's as they
-/// are, the others in a panel (narrow ones as a column of wide buttons).
-fn draw_section(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Parts<'_>) {
-    // At the section's own size.
-    let (x, y) = live_size(ui, p.index, section, layout);
-    if p.editing || in_side(ui) || section == Section::Track {
-        sized((x, y), || draw_section_sized(ui, section, layout, p));
-        return;
-    }
-    // Narrower where the deck is too narrow for it. Its full width is
-    // measured only while drawn at full size, so that the two don't chase
-    // each other.
-    let id = egui::Id::new((
-        "section width",
-        p.index,
-        section,
-        x.to_bits(),
-        y.to_bits(),
-        s(1.0).to_bits(),
-        &layout.hidden,
-    ));
-    let room = ui.max_rect().width();
-    let full = ui.data(|d| d.get_temp::<f32>(id)).filter(|&full| full > room + 1.0);
-    // A little less than its share: margins and gaps stay as they are.
-    let fit = full.map_or(1.0, |full| (room / full * 0.96).max(0.6));
-    let drawn = ui.scope(|ui| sized((x * fit, y), || draw_section_sized(ui, section, layout, p)));
-    if full.is_none() {
-        ui.data_mut(|d| d.insert_temp(id, drawn.response.rect.width()));
     }
 }
 
-fn draw_section_sized(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Parts<'_>) {
-    let lines: Vec<Vec<DeckElement>> = section
-        .lines()
-        .iter()
-        .map(|line| {
-            line.iter()
-                .copied()
-                // Drawn under the whole deck instead.
-                .filter(|e| {
-                    layout.is_shown(*e)
-                        && !(layout.overview_wide && *e == DeckElement::Overview)
-                })
-                .collect::<Vec<_>>()
-        })
-        .filter(|line| !line.is_empty())
+/// CUE and Play as big as fits: side by side, or one on the other.
+fn play_buttons(ui: &mut Ui, p: &mut Parts<'_>) {
+    let elements = shown(p.layout, Section::Play);
+    let (rect, count) = (ui.max_rect(), elements.len().max(1) as f32);
+    let gap = base(GAP);
+    let across = ((rect.width() - gap * (count - 1.0)) / count).min(rect.height());
+    let down = ((rect.height() - gap * (count - 1.0)) / count).min(rect.width());
+    let (size, step) = if across >= down {
+        (across, vec2(across + gap, 0.0))
+    } else {
+        (down, vec2(0.0, down + gap))
+    };
+    let first = rect.center() - step * (count - 1.0) / 2.0;
+    for (i, element) in elements.into_iter().enumerate() {
+        let place = Rect::from_center_size(first + step * i as f32, vec2(size, size));
+        inside(ui, place, i, |ui| draw_element(ui, element, p));
+    }
+}
+
+/// The pads, with their modes over them, or beside them where that is
+/// usual.
+fn pads_section(ui: &mut Ui, p: &mut Parts<'_>) {
+    let rect = ui.max_rect();
+    let modes = p.layout.is_shown(DeckElement::PadModes);
+    let pads = p.layout.is_shown(DeckElement::Pads);
+    let gap = base(GAP);
+    let (tabs, rest) = match (modes, pads) {
+        (false, _) => (None, rect),
+        (true, false) => (Some(rect), rect),
+        (true, true) if p.layout.platter && rect.height() >= 130.0 && rect.width() >= 250.0 => {
+            let width = base(38.0);
+            let tabs = rect.with_max_x(rect.left() + width);
+            (Some(tabs), rect.with_min_x(tabs.right() + gap))
+        }
+        (true, true) => {
+            let height = (rect.height() * 0.18).clamp(16.0, base(28.0));
+            let tabs = rect.with_max_y(rect.top() + height);
+            (Some(tabs), rect.with_min_y(tabs.bottom() + gap))
+        }
+    };
+    if let Some(tabs) = tabs {
+        inside(ui, tabs, "modes", |ui| draw_element(ui, DeckElement::PadModes, p));
+    }
+    if pads {
+        inside(ui, rest, "pads", |ui| draw_element(ui, DeckElement::Pads, p));
+    }
+}
+
+/// The tempo fader as high as there is room, with its buttons.
+fn fader_section(ui: &mut Ui, p: &mut Parts<'_>) {
+    use DeckElement as E;
+    let rect = ui.max_rect();
+    let elements = shown(p.layout, Section::Fader);
+    // The range on top, the rest under the fader.
+    let order: Vec<E> = [E::TempoRange, E::TempoFader, E::Nudge, E::TempoReset]
+        .into_iter()
+        .filter(|e| elements.contains(e))
         .collect();
-    if section == Section::Track {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            // The deck's name hidden: what goes by EJECT on a line of its own.
-            if !layout.is_shown(DeckElement::Header) {
-                header_box(ui, p);
-            }
-            for line in &lines {
-                ui.horizontal_wrapped(|ui| {
-                    for &element in line {
-                        draw_element(ui, element, p);
-                    }
-                });
-            }
-        });
-        return;
-    }
-    // Every control hidden (seen only while editing the layout): say so.
-    if lines.is_empty() {
-        panel(ui, section.title(), |ui| {
-            ui.label(RichText::new(fill(tr("{}: all hidden"), &[&section.label()])).small().weak())
-                .on_hover_text(tr("Show its controls in View → Deck elements"));
-        });
-        return;
-    }
-    // In the side column, CUE and Play fill it, as wide as its other panels.
-    p.round_size = None;
-    let fill_column = section == Section::Play && in_side(ui);
-    if fill_column {
-        let inner = column_width(section) - 2.0 * s(PANEL_MARGIN);
-        let across = if layout.is_stacked(section) { 1.0 } else { 2.0 };
-        p.round_size = Some((inner - s(GAP) * (across - 1.0)) / across);
-    }
-    panel(ui, section.title(), |ui| {
-        if fill_column {
-            ui.set_width(column_width(section) - 2.0 * s(PANEL_MARGIN));
+    let buttons = order.iter().filter(|e| **e != E::TempoFader).count() as f32;
+    let gap = base(GAP);
+    let fader = order.contains(&E::TempoFader);
+    let line = if fader { base(24.0).min(rect.height() * 0.2) } else { rect.height() };
+    let line = line.min((rect.height() - gap * (buttons - 1.0)) / buttons.max(1.0)).min(base(34.0));
+    let slider = rect.height() - buttons * (line + gap);
+    let mut y = rect.top();
+    for element in order {
+        let height = if element == E::TempoFader { slider } else { line };
+        let mut place = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), height));
+        if element == E::TempoFader {
+            // egui draws a slider at the left of its place.
+            place = Rect::from_center_size(place.center(), vec2(ui.spacing().interact_size.y, height));
         }
-        if layout.is_stacked(section) {
-            // One on the other: two lines tall.
-            ui.vertical(|ui| {
-                for &element in lines.iter().flatten() {
-                    draw_element(ui, element, p);
-                }
-            });
-        } else if section.narrow() {
-            ui.set_width(column_width(section) - 2.0 * s(PANEL_MARGIN));
-            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| {
-                for &element in lines.iter().flatten() {
-                    draw_element(ui, element, p);
-                }
-            });
+        fill_cell(ui, place, element.label().to_string(), |ui| draw_element(ui, element, p));
+        y += height + gap;
+    }
+}
+
+/// The track's bar: the deck, the title and artist on the left, the BPM and
+/// times on the right, in one to three lines as fits.
+fn track_bar(ui: &mut Ui, p: &mut Parts<'_>) {
+    let rect = ui.max_rect();
+    let color = crate::skin::deck(p.index);
+    ui.painter().rect_filled(rect, crate::skin::corner(4.0), ui.visuals().faint_bg_color);
+    let edge = rect.with_max_x(rect.left() + 3.0);
+    ui.painter().rect_filled(edge, crate::skin::corner(2.0), color);
+    let inner = Rect::from_min_max(rect.min + vec2(8.0, 1.0), rect.max - vec2(5.0, 1.0));
+    if rect.height() >= BIG_TRACK - 6.0 {
+        let rows = stacked(inner, &[18.0, 23.0, 17.0, 28.0]);
+        bar_line(ui, rows[0], p, eject, deck_name);
+        bar_line(ui, rows[1], p, |_, _| {}, |ui, p| title(ui, p, 18.0, false));
+        bar_line(ui, rows[2], p, |_, _| {}, artist);
+        bar_line(ui, rows[3], p, |_, _| {}, |ui, p| {
+            bpm(ui, p, 24.0);
+            times(ui, p, 19.0);
+            details(ui, p);
+        });
+        return;
+    }
+    let lines = match rect.height() {
+        h if h >= 58.0 && rect.width() < NARROW_TRACK => 3,
+        h if h >= 38.0 => 2,
+        _ => 1,
+    };
+    let rows = stacked(inner, &vec![1.0; lines]);
+    match lines {
+        1 => bar_line(
+            ui,
+            rows[0],
+            p,
+            |ui, p| {
+                eject(ui, p);
+                times(ui, p, 15.0);
+                bpm(ui, p, 15.0);
+            },
+            |ui, p| {
+                deck_name(ui, p);
+                title(ui, p, 14.0, true);
+            },
+        ),
+        2 => {
+            bar_line(
+                ui,
+                rows[0],
+                p,
+                |ui, p| {
+                    eject(ui, p);
+                    times(ui, p, 17.0);
+                    bpm(ui, p, 19.0);
+                },
+                |ui, p| {
+                    deck_name(ui, p);
+                    title(ui, p, 16.0, false);
+                },
+            );
+            bar_line(ui, rows[1], p, details, artist);
+        }
+        _ => {
+            bar_line(ui, rows[0], p, eject, deck_name);
+            bar_line(ui, rows[1], p, |_, _| {}, |ui, p| title(ui, p, 14.0, true));
+            bar_line(ui, rows[2], p, |ui, p| times(ui, p, 14.0), |ui, p| bpm(ui, p, 15.0));
+        }
+    }
+}
+
+/// A line of the track's bar: `right` against its right side, and `left` in
+/// what that leaves.
+fn bar_line(
+    ui: &mut Ui,
+    rect: Rect,
+    p: &mut Parts<'_>,
+    right: impl FnOnce(&mut Ui, &mut Parts<'_>),
+    left: impl FnOnce(&mut Ui, &mut Parts<'_>),
+) {
+    let mut line = |salt: &str, rect: Rect, layout: egui::Layout| {
+        let mut child = ui.new_child(UiBuilder::new().id_salt((salt, rect.top() as i32)).max_rect(rect).layout(layout));
+        child.shrink_clip_rect(rect.expand2(vec2(1.0, 3.0)));
+        child.spacing_mut().interact_size.y = rect.height().min(18.0);
+        child.spacing_mut().button_padding.y = 0.0;
+        child.spacing_mut().item_spacing.x = 7.0;
+        child
+    };
+    let mut child = line("right", rect, egui::Layout::right_to_left(egui::Align::Center));
+    right(&mut (&mut child).into(), p);
+    let used = child.min_rect();
+    let edge = if used.width() > 1.0 { used.left() - 8.0 } else { rect.right() };
+    let rest = rect.with_max_x(edge.max(rect.left()));
+    let mut child = line("left", rest, egui::Layout::left_to_right(egui::Align::Center));
+    left(&mut (&mut child).into(), p);
+}
+
+fn deck_name(ui: &mut Ui, p: &mut Parts<'_>) {
+    let index = p.index;
+    if p.layout.is_shown(DeckElement::Header) {
+        let name = if ui.available_width() > 260.0 {
+            fill(tr("DECK {}"), &[&(index + 1)])
         } else {
-            // CUE then Play on every deck, mirrored or not.
-            let flip = mirrored(ui) && section != Section::Play;
-            for line in &lines {
-                ui.horizontal(|ui| {
-                    let mut line = line.clone();
-                    if flip {
-                        line.reverse();
-                    }
-                    for element in line {
-                        draw_element(ui, element, p);
-                    }
-                });
+            keep!("{}", index + 1)
+        };
+        ui.label(RichText::new(name).strong().color(crate::skin::deck(index)));
+        // Two decks shown: the other deck on this side, lit while it plays
+        // unseen.
+        if let Some((other, playing)) = p.other_deck {
+            let label = RichText::new(keep!("⇄ {}", other + 1)).small().strong();
+            let label = if playing { label.color(crate::skin::deck(other)) } else { label.weak() };
+            let hint = if playing {
+                fill(tr("Show deck {} (playing)"), &[&(other + 1)])
+            } else {
+                fill(tr("Show deck {} here"), &[&(other + 1)])
+            };
+            if ui.small_button(label).on_hover_text(hint).clicked() {
+                p.out.switch_to = Some(other);
             }
+        }
+        if p.deck.sync {
+            ui.label(RichText::new(tr("SYNC")).small().strong().color(crate::skin::accent()));
+        }
+        if p.is_master {
+            ui.label(RichText::new(tr("MASTER")).small().strong().color(CUE_COLOR));
+        }
+    }
+    if let Some(title) = p.deck.loading_title() {
+        ui.spinner();
+        let loading = fill(tr("Loading {}…"), &[&data(title.to_owned())]);
+        ui.add(egui::Label::new(loading).truncate());
+    }
+}
+
+fn eject(ui: &mut Ui, p: &mut Parts<'_>) {
+    if p.deck.track.is_none() || !p.layout.is_shown(DeckElement::Header) {
+        return;
+    }
+    let locked = p.load_lock && p.engine.is_playing(p.index);
+    let hint = if locked {
+        tr("Eject/Load Lock: stop the deck first")
+    } else {
+        tr("Take the track off this deck")
+    };
+    let button = egui::Button::new(RichText::new(keep!("⏏")).size(12.0));
+    let eject = ui.add_enabled(!locked, button).on_hover_text(&hint).on_disabled_hover_text(hint);
+    p.out.eject = eject.clicked();
+}
+
+/// The title, dragged to a playlist or another deck; with the artist after
+/// it when `artist`.
+fn title(ui: &mut Ui, p: &mut Parts<'_>, size: f32, artist: bool) {
+    if artist && let Some(err) = &p.deck.error {
+        ui.add(egui::Label::new(RichText::new(err).color(WARN)).truncate()).on_hover_text(err);
+        return;
+    }
+    if !p.layout.is_shown(DeckElement::Title) || p.deck.loading_title().is_some() {
+        return;
+    }
+    let Some(track) = &p.deck.track else {
+        let empty = if artist { tr("Empty — double-click a track in the library") } else { tr("Empty") };
+        ui.add(egui::Label::new(RichText::new(empty).size(size).weak()).truncate());
+        return;
+    };
+    let text = if artist && !track.artist.is_empty() {
+        keep!("{} — {}", track.title, track.artist)
+    } else {
+        data(&track.title)
+    };
+    let label = egui::Label::new(RichText::new(text).size(size).strong()).truncate().selectable(false);
+    let response = ui
+        .add(label.sense(Sense::drag()))
+        .on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text(tr("Drag to a playlist, deck or channel"));
+    p.out.drag_track |= response.drag_started();
+}
+
+fn artist(ui: &mut Ui, p: &mut Parts<'_>) {
+    if let Some(err) = &p.deck.error {
+        ui.add(egui::Label::new(RichText::new(err).color(WARN)).truncate()).on_hover_text(err);
+        return;
+    }
+    if !p.layout.is_shown(DeckElement::Title) {
+        return;
+    }
+    let text = match &p.deck.track {
+        Some(track) => RichText::new(data(&track.artist)),
+        None => RichText::new(tr("Double-click a track in the library")).weak(),
+    };
+    ui.add(egui::Label::new(text).truncate().selectable(false));
+}
+
+fn bpm(ui: &mut Ui, p: &mut Parts<'_>, size: f32) {
+    if !p.layout.is_shown(DeckElement::Info) {
+        return;
+    }
+    let text = match &p.deck.track {
+        Some(_) => RichText::new(crate::deck::format_bpm(p.deck.current_bpm().unwrap_or(0.0))),
+        None => RichText::new(keep!("---.--")).weak(),
+    };
+    ui.label(text.size(size).monospace().strong()).on_hover_text(tr("BPM"));
+    if p.deck.track.is_some() && p.deck.is_analysing() {
+        ui.spinner().on_hover_text(tr("Detecting the beat grid and key"));
+    }
+}
+
+/// The time played and left.
+fn times(ui: &mut Ui, p: &mut Parts<'_>, size: f32) {
+    let Some(track) = &p.deck.track else { return };
+    if !p.layout.is_shown(DeckElement::Info) {
+        return;
+    }
+    let position = p.engine.position_secs(p.index);
+    let left = track.duration - position;
+    let remaining = RichText::new(keep!("-{}", format_time(left))).size(size).monospace();
+    let remaining = match end_warning(ui, p.end_warning, left, p.engine.is_playing(p.index)) {
+        Some(true) => remaining.color(RED),
+        _ => remaining.weak(),
+    };
+    let played = RichText::new(format_time(position)).size(size).monospace();
+    if ui.layout().prefer_right_to_left() {
+        ui.label(remaining);
+        if ui.available_width() > 200.0 {
+            ui.label(played);
+        }
+    } else {
+        ui.label(played);
+        ui.label(remaining);
+    }
+}
+
+/// From the right: the key, the tempo, the gain, and the bars, as many as
+/// there is room for.
+fn details(ui: &mut Ui, p: &mut Parts<'_>) {
+    let deck = &mut *p.deck;
+    let Some(track) = &deck.track else { return };
+    if !p.layout.is_shown(DeckElement::Info) {
+        return;
+    }
+    // The artist keeps some of the line.
+    const ARTIST: f32 = 90.0;
+    if let Some(heard) = deck.heard_key() {
+        // The key heard now; the shift in semitones when there is one.
+        let shifted = deck.key() != Some(heard);
+        let mut text = format_key(heard, deck.prefs.key_notation);
+        if deck.key_shift != 0 {
+            text += data(format!(" {:+}", deck.key_shift));
+        }
+        let color = if deck.key_synced {
+            crate::skin::accent()
+        } else if shifted {
+            WARN
+        } else {
+            ui.visuals().text_color()
+        };
+        ui.label(RichText::new(text).monospace().color(color));
+    } else if let Some(key) = &track.key {
+        ui.label(RichText::new(display_key(key, deck.prefs.key_notation)).monospace());
+    }
+    ui.label(RichText::new(keep!("{:+.2}%", (deck.tempo_ratio() - 1.0) * 100.0)).monospace());
+    let position = p.engine.position_secs(p.index);
+    if ui.available_width() > ARTIST + 60.0 {
+        let (bar, beat) = track.bar_and_beat(position);
+        ui.label(RichText::new(keep!("{bar}.{beat}")).monospace()).on_hover_text(tr("Bar and beat"));
+    }
+    if ui.available_width() > ARTIST + 80.0
+        && let Some(beats) = track.beats_to_next_memory(position)
+    {
+        let color = if beats <= 16 { CUE_COLOR } else { ui.visuals().weak_text_color() };
+        let bars = fill(tr("{} Bars"), &[&crate::deck::bars_label(beats)]);
+        ui.label(RichText::new(bars).small().monospace().color(color))
+            .on_hover_text(tr("Bars.beats to the next memory cue"));
+    }
+    if !deck.prefs.auto_gain || ui.available_width() < ARTIST + 60.0 {
+        return;
+    }
+    let mut gain = track.gain_db;
+    let response = ui
+        .add(
+            egui::DragValue::new(&mut gain)
+                .range(crate::deck::TRACK_GAIN_DB)
+                .speed(0.05)
+                .fixed_decimals(1)
+                .custom_formatter(|v, _| format!("{v:+.1} dB")),
+        )
+        .on_hover_text(tr("Track gain: drag; right-click to re-measure"));
+    let mut measured = None;
+    response.context_menu(|ui| {
+        if ui.button(tr("Measure again")).clicked() {
+            measured = deck.measured_gain_db();
+            ui.close();
+        }
+        if ui.button(tr("0 dB")).clicked() {
+            measured = Some(0.0);
+            ui.close();
         }
     });
-}
-
-/// Draws a section; while editing, as a box to drag (whole) onto another
-/// section (in front of it, or behind it on its right half) or a drop zone.
-fn place_section(
-    ui: &mut Ui,
-    section: Section,
-    layout: &DeckLayout,
-    p: &mut Parts<'_>,
-    editing: bool,
-    moved: &mut Move,
-) {
-    if !editing {
-        draw_section(ui, section, layout, p);
-        return;
-    }
-    let id = egui::Id::new(("deck section", p.index, section));
-    let response = ui
-        .dnd_drag_source(id, section, |ui| {
-            egui::Frame::new()
-                .stroke(Stroke::new(1.0_f32, crate::skin::gray(110)))
-                .corner_radius(crate::skin::corner(6.0))
-                .inner_margin(2.0)
-                .show_in(ui, |ui| {
-                    ui.add_enabled_ui(false, |ui| draw_section(ui, section, layout, p));
-                });
-        })
-        .response
-        .on_hover_text(fill(tr("{} — drag to move"), &[&section.label()]));
-    // While dragging, nothing counts as hovered; use the pointer itself.
-    let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
-    let after = pointer.is_some_and(|pos| pos.x > response.rect.center().x);
-    if response.dnd_hover_payload::<Section>().is_some() {
-        // Show where it would land.
-        let x = if after { response.rect.right() } else { response.rect.left() };
-        ui.painter().vline(x, response.rect.y_range(), Stroke::new(3.0_f32, crate::skin::accent()));
-    }
-    if let Some(dragged) = crate::widgets::dropped::<Section>(&response) {
-        *moved = Some((*dragged, Some(Place::Next { to: section, after })));
-    }
-    // Nothing shown in it: nothing to make bigger.
-    if section.resizable() && layout.section_shown(section) {
-        resize_edges(ui, section, layout, p, response.rect);
+    if let Some(db) = measured.or(response.changed().then_some(gain)) {
+        deck.set_track_gain(db, p.engine);
     }
 }
 
-/// The right and bottom edges of a section being edited: drag one to make
-/// the section wider or narrower, taller or shorter (50–200 %), double-click
-/// it to put that way back to 100 %.
-fn resize_edges(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Parts<'_>, rect: egui::Rect) {
-    if section.round() {
-        resize_corner(ui, section, layout, p, rect);
-        return;
-    }
-    let live = egui::Id::new(("section size", p.index, section));
-    for across in [true, false] {
-        // A strip along the edge, short of the corner so the two don't meet.
-        let (thick, inset) = (8.0, 10.0);
-        let strip = if across {
-            egui::Rect::from_min_max(
-                egui::pos2(rect.right() - thick, rect.top() + inset),
-                egui::pos2(rect.right(), rect.bottom() - inset),
-            )
-        } else {
-            egui::Rect::from_min_max(
-                egui::pos2(rect.left() + inset, rect.bottom() - thick),
-                egui::pos2(rect.right() - inset, rect.bottom()),
-            )
-        };
-        let id = egui::Id::new(("section edge", p.index, section, across));
-        let (cursor, what) = if across {
-            (egui::CursorIcon::ResizeHorizontal, tr("wider or narrower"))
-        } else {
-            (egui::CursorIcon::ResizeVertical, tr("taller or shorter"))
-        };
-        let handle = ui
-            .interact(strip, id, Sense::click_and_drag())
-            .on_hover_cursor(cursor)
-            .on_hover_text(fill(tr("Drag to make {} {} (double-click: 100 %)"), &[&section.label(), &what]));
-        let hot = handle.hovered() || handle.dragged();
-        let color = if hot { crate::skin::accent() } else { crate::skin::gray(110) };
-        // A grip in the middle of the edge; the whole edge lit while held.
-        let c = strip.center();
-        let (grip, line) = if across {
-            (
-                [egui::pos2(rect.right() - 3.0, c.y - 12.0), egui::pos2(rect.right() - 3.0, c.y + 12.0)],
-                [egui::pos2(rect.right() - 1.0, rect.top()), egui::pos2(rect.right() - 1.0, rect.bottom())],
-            )
-        } else {
-            (
-                [egui::pos2(c.x - 12.0, rect.bottom() - 3.0), egui::pos2(c.x + 12.0, rect.bottom() - 3.0)],
-                [egui::pos2(rect.left(), rect.bottom() - 1.0), egui::pos2(rect.right(), rect.bottom() - 1.0)],
-            )
-        };
-        ui.painter().line_segment(grip, Stroke::new(3.0_f32, color));
-        if hot {
-            ui.painter().line_segment(line, Stroke::new(1.5_f32, crate::skin::accent()));
-        }
-        let now = live_size(ui, p.index, section, layout);
-        if handle.double_clicked() {
-            let size = if across { (1.0, now.1) } else { (now.0, 1.0) };
-            p.out.resized = Some((section, size));
-            ui.data_mut(|d| d.remove::<(f32, f32)>(live));
-            return;
-        }
-        if handle.dragged()
-            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-        {
-            // The edge goes where the pointer is, along its own way only: the
-            // size scales by how far the pointer is from the section's left
-            // (top) compared with its right (bottom) edge. In 5 % steps, held
-            // at 100 % near it.
-            let (from, to, at, was) = if across {
-                (rect.left(), rect.right(), pos.x, now.0)
-            } else {
-                (rect.top(), rect.bottom(), pos.y, now.1)
-            };
-            let ratio = (at - from) / (to - from).max(1.0);
-            let wanted = (was * ratio).clamp(0.5, 2.0);
-            let v = if (wanted - 1.0).abs() < 0.04 { 1.0 } else { (wanted * 20.0).round() / 20.0 };
-            let size = if across { (v, now.1) } else { (now.0, v) };
-            ui.data_mut(|d| d.insert_temp(live, size));
-            ui.ctx().request_repaint();
-        }
-        if handle.drag_stopped() {
-            if let Some(size) = ui.data(|d| d.get_temp::<(f32, f32)>(live)) {
-                p.out.resized = Some((section, size));
-            }
-            ui.data_mut(|d| d.remove::<(f32, f32)>(live));
-        }
-    }
-}
-
-/// The corner of round buttons being edited: they grow and shrink the same
-/// both ways (a circle stretched one way only would not change), as far as
-/// the pointer is along the diagonal from their top left. Double-click: 100 %.
-fn resize_corner(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Parts<'_>, rect: egui::Rect) {
-    let live = egui::Id::new(("section size", p.index, section));
-    let size = 14.0;
-    let corner = egui::Rect::from_min_size(rect.right_bottom() - vec2(size, size), vec2(size, size));
-    let handle = ui
-        .interact(corner, egui::Id::new(("section corner", p.index, section)), Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
-        .on_hover_text(fill(tr("Drag to make {} bigger or smaller (double-click: 100 %)"), &[&section.label()]));
-    let color = if handle.hovered() || handle.dragged() { crate::skin::accent() } else { crate::skin::gray(140) };
-    for k in 1..=3 {
-        let o = k as f32 * 3.5;
-        ui.painter().line_segment(
-            [egui::pos2(corner.right() - o, corner.bottom() - 1.0), egui::pos2(corner.right() - 1.0, corner.bottom() - o)],
-            Stroke::new(1.5_f32, color),
-        );
-    }
-    if handle.double_clicked() {
-        p.out.resized = Some((section, (1.0, 1.0)));
-        ui.data_mut(|d| d.remove::<(f32, f32)>(live));
-        return;
-    }
-    if handle.dragged()
-        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-    {
-        let now = live_size(ui, p.index, section, layout);
-        let was = now.0.min(now.1);
-        let (to_pointer, to_corner) = (pos - rect.left_top(), rect.right_bottom() - rect.left_top());
-        let ratio = to_pointer.dot(to_corner) / to_corner.length_sq().max(1.0);
-        let wanted = (was * ratio).clamp(0.5, 2.0);
-        let v = if (wanted - 1.0).abs() < 0.04 { 1.0 } else { (wanted * 20.0).round() / 20.0 };
-        ui.data_mut(|d| d.insert_temp(live, (v, v)));
-        ui.ctx().request_repaint();
-    }
-    if handle.drag_stopped() {
-        if let Some(size) = ui.data(|d| d.get_temp::<(f32, f32)>(live)) {
-            p.out.resized = Some((section, size));
-        }
-        ui.data_mut(|d| d.remove::<(f32, f32)>(live));
-    }
-}
-
-/// A target for dropping sections: the end of a row, a new row, the side
-/// column, or `None` to hide them.
 /// A white outline and, in the top corner, how many times it is queued.
 fn queued_badge(ui: &Ui, rect: egui::Rect, times: usize) {
     let painter = ui.painter();
@@ -1094,23 +1067,6 @@ fn section_labels(
     (clicked, held)
 }
 
-fn drop_zone(ui: &mut Ui, text: Text, width: f32, place: Option<Place>, moved: &mut Move) {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
-    let hovered = response.dnd_hover_payload::<Section>().is_some();
-    let color = if hovered { crate::skin::accent() } else { crate::skin::gray(70) };
-    ui.painter().rect_stroke(rect, crate::skin::corner(3.0), Stroke::new(1.0_f32, color), egui::StrokeKind::Inside);
-    ui.painter().write(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
-        egui::FontId::proportional(11.0),
-        color,
-    );
-    if let Some(dragged) = crate::widgets::dropped::<Section>(&response) {
-        *moved = Some((*dragged, place));
-    }
-}
-
 /// Track End Warning for a deck `remaining` seconds from the end: `None`
 /// when off or not near the end, else whether the blink is lit now. Once a
 /// second, twice a second in the last 10.
@@ -1122,278 +1078,28 @@ fn end_warning(ui: &Ui, warning: f64, remaining: f64, playing: bool) -> Option<b
     Some((ui.input(|i| i.time) * rate).fract() < 0.5)
 }
 
-/// The sections that go by EJECT (transport, SHIFT / GATE / GRID), in a
-/// line, or in several with `wrap`, `gap` between them; returns how wide it is.
-fn header_line(ui: &mut Ui, shown: &[Section], gap: f32, wrap: bool, p: &mut Parts<'_>) -> f32 {
-    let layout = p.layout;
-    let contents = |ui: &mut Ui| {
-        ui.spacing_mut().item_spacing.x = s(GAP);
-        ui.spacing_mut().interact_size.y = sy(ROW_HEIGHT) * 0.8;
-        for (i, &section) in shown.iter().enumerate() {
-            if i > 0 {
-                ui.add_space(gap);
-            }
-            // At the section's own size.
-            sized(live_size(ui, p.index, section, layout), || {
-                ui.spacing_mut().item_spacing.x = s(GAP);
-                ui.spacing_mut().interact_size.y = sy(ROW_HEIGHT) * 0.8;
-                for element in section.elements().filter(|e| layout.is_shown(*e)) {
-                    draw_element(ui, element, p);
-                }
-            });
-        }
-    };
-    let line = if wrap { ui.horizontal_wrapped(contents) } else { ui.horizontal(contents) };
-    line.response.rect.width()
-}
-
-/// The line under the deck's name with its buttons (transport, SHIFT /
-/// GATE / GRID), against its right or left side as the layout says
-/// (mirrored on a right deck). Wrapped where the deck is too narrow for it.
-/// Not while editing (its sections are shown apart then).
-fn header_box(ui: &mut Ui, p: &mut Parts<'_>) {
-    let layout = p.layout;
-    let shown: Vec<Section> = layout.header.iter().copied().filter(|s| layout.section_shown(*s)).collect();
-    if p.editing || shown.is_empty() {
-        return;
-    }
-    // How wide these buttons are at this size, once they were on one line:
-    // against the right side, a line too long would push the deck's other
-    // contents out on the left.
-    let sizes: Vec<_> = shown
-        .iter()
-        .map(|&section| {
-            let (x, y) = live_size(ui, p.index, section, layout);
-            (section, x.to_bits(), y.to_bits())
-        })
-        .collect();
-    let id = egui::Id::new(("header line", p.index, sizes, &layout.hidden, s(1.0).to_bits()));
-    let width = ui.data(|d| d.get_temp::<f32>(id));
-    let over = width.map_or(0.0, |w| w - ui.available_width());
-    // Slightly too long: the gaps between the sections close up first.
-    let gaps = (shown.len() - 1) as f32;
-    let tight = over > 0.0 && over <= s(SECTION_GAP) * gaps;
-    let gap = if tight { s(SECTION_GAP) - over / gaps } else { s(SECTION_GAP) };
-    if over > 0.0 && !tight {
-        header_line(ui, &shown, gap, true, p);
-        return;
-    }
-    let right = layout.header_right != mirrored(ui);
-    let direction = if right {
-        egui::Layout::right_to_left(egui::Align::Center)
-    } else {
-        egui::Layout::left_to_right(egui::Align::Center)
-    };
-    ui.horizontal(|ui| {
-        ui.with_layout(direction, |ui| {
-            let width = header_line(ui, &shown, gap, false, p);
-            if !tight {
-                ui.data_mut(|d| d.insert_temp(id, width));
-            }
-        });
-    });
-}
-
 fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
     use DeckElement as E;
-    let compact = p.compact;
     let index = p.index;
     let deck = &mut *p.deck;
     let engine = &mut *p.engine;
     let playing = engine.is_playing(index);
     let position = engine.position_secs(index);
-    let big = if compact { vec2(sx(60.0), s(32.0)) } else { vec2(sx(76.0), s(44.0)) };
     match element {
-        E::Header => {
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(fill(tr("DECK {}"), &[&(index + 1)]))
-                            .strong()
-                            .color(crate::skin::deck(index)),
-                    );
-                    // Two decks shown: the other deck on this side, lit
-                    // while it plays unseen.
-                    if let Some((other, playing)) = p.other_deck {
-                        let label = RichText::new(keep!("⇄ {}", other + 1)).small().strong();
-                        let label = if playing { label.color(crate::skin::deck(other)) } else { label.weak() };
-                        let hint = if playing {
-                            crate::lang::fill(tr("Show deck {} (playing)"), &[&(other + 1)])
-                        } else {
-                            crate::lang::fill(tr("Show deck {} here"), &[&(other + 1)])
-                        };
-                        if ui.small_button(label).on_hover_text(hint).clicked() {
-                            p.out.switch_to = Some(other);
-                        }
-                    }
-                    if p.deck.sync {
-                        ui.label(RichText::new(tr("SYNC")).small().strong().color(crate::skin::accent()));
-                    }
-                    if p.is_master {
-                        ui.label(RichText::new(tr("MASTER")).small().strong().color(CUE_COLOR));
-                    }
-                    if let Some(title) = p.deck.loading_title() {
-                        ui.spinner();
-                        ui.label(fill(tr("Loading {}…"), &[&data(title.to_owned())]));
-                    }
-                    if p.deck.track.is_some() {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let locked = p.load_lock && p.engine.is_playing(index);
-                            let hint = if locked {
-                                tr("Eject/Load Lock: stop the deck first")
-                            } else {
-                                tr("Take the track off this deck")
-                            };
-                            let eject = ui
-                                .add_enabled(!locked, egui::Button::new(RichText::new(tr("EJECT")).small()))
-                                .on_hover_text(&hint)
-                                .on_disabled_hover_text(hint);
-                            p.out.eject = eject.clicked();
-                        });
-                    }
-                });
-                header_box(ui, p);
-                if let Some(err) = &p.deck.error {
-                    ui.colored_label(WARN, err);
-                }
-            });
-        }
-        E::Title => match &deck.track {
-            Some(track) => {
-                // Dragging the title takes the track to a playlist or another deck.
-                let response = if compact {
-                    ui.label(RichText::new(keep!("{} — {}", track.title, track.artist)).strong())
-                } else {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(data(&track.title)).size(18.0).strong());
-                        ui.label(data(&track.artist));
-                    })
-                    .response
-                };
-                let response = response
-                    .interact(Sense::drag())
-                    .on_hover_cursor(egui::CursorIcon::Grab)
-                    .on_hover_text(tr("Drag to a playlist, deck or channel"));
-                p.out.drag_track |= response.drag_started();
-            }
-            // As tall as a loaded one's, so every deck is the same size.
-            None if compact => {
-                ui.label(RichText::new(tr("Empty — double-click a track in the library")).weak());
-            }
-            None => {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(tr("Empty")).size(18.0).weak());
-                    ui.label(RichText::new(tr("Double-click a track in the library")).weak());
-                });
-            }
-        },
-        E::Info => {
-            let size = if compact { 20.0 } else { 26.0 };
-            let Some(track) = &deck.track else {
-                // Placeholders, as tall as the values.
-                ui.label(RichText::new(keep!("---.--")).size(size).monospace().weak());
-                ui.label(RichText::new(tr("BPM")).weak());
-                return;
-            };
-            ui.label(
-                RichText::new(crate::deck::format_bpm(deck.current_bpm().unwrap_or(0.0)))
-                    .size(size)
-                    .monospace(),
-            );
-            ui.label(tr("BPM"));
-            if deck.is_analysing() {
-                ui.spinner().on_hover_text(tr("Detecting the beat grid and key"));
-            }
-            ui.separator();
-            ui.label(
-                RichText::new(keep!("{:+.2}%", (deck.tempo_ratio() - 1.0) * 100.0)).monospace(),
-            );
-            if let Some(heard) = deck.heard_key() {
-                ui.separator();
-                // The key heard now; the shift in semitones when there is one.
-                let shifted = deck.key() != Some(heard);
-                let mut text = format_key(heard, deck.prefs.key_notation);
-                if deck.key_shift != 0 {
-                    text += data(format!(" {:+}", deck.key_shift));
-                }
-                let color = if deck.key_synced {
-                    crate::skin::accent()
-                } else if shifted {
-                    WARN
-                } else {
-                    ui.visuals().text_color()
-                };
-                ui.label(RichText::new(text).monospace().color(color));
-            } else if let Some(key) = &track.key {
-                ui.separator();
-                ui.label(RichText::new(display_key(key, deck.prefs.key_notation)).monospace());
-            }
-            let mut new_gain = None;
-            if deck.prefs.auto_gain {
-                ui.separator();
-                let mut gain = track.gain_db;
-                let response = ui
-                    .add(
-                        egui::DragValue::new(&mut gain)
-                            .range(crate::deck::TRACK_GAIN_DB)
-                            .speed(0.05)
-                            .fixed_decimals(1)
-                            .custom_formatter(|v, _| format!("{v:+.1} dB")),
-                    )
-                    .on_hover_text(tr("Track gain: drag; right-click to re-measure"));
-                let mut measured = None;
-                response.context_menu(|ui| {
-                    if ui.button(tr("Measure again")).clicked() {
-                        measured = deck.measured_gain_db();
-                        ui.close();
-                    }
-                    if ui.button(tr("0 dB")).clicked() {
-                        measured = Some(0.0);
-                        ui.close();
-                    }
-                });
-                new_gain = measured.or(response.changed().then_some(gain));
-            }
-            ui.separator();
-            let size = if compact { 15.0 } else { 20.0 };
-            ui.label(RichText::new(format_time(position)).size(size).monospace());
-            let remaining =
-                RichText::new(keep!("-{}", format_time(track.duration - position))).size(size).monospace();
-            ui.label(match end_warning(ui, p.end_warning, track.duration - position, playing) {
-                Some(true) => remaining.color(RED),
-                _ => remaining.weak(),
-            });
-            // Bar counter, and bars until the next memory cue, like rekordbox.
-            ui.separator();
-            let (bar, beat) = track.bar_and_beat(position);
-            ui.label(RichText::new(keep!("{bar}.{beat}")).size(size).monospace())
-                .on_hover_text(tr("Bar and beat"));
-            if let Some(beats) = track.beats_to_next_memory(position) {
-                let soon = beats <= 16;
-                let color = if soon { CUE_COLOR } else { ui.visuals().weak_text_color() };
-                ui.label(
-                    RichText::new(fill(tr("{} Bars"), &[&crate::deck::bars_label(beats)]))
-                        .size(size * 0.8)
-                        .monospace()
-                        .color(color),
-                )
-                .on_hover_text(tr("Bars.beats to the next memory cue"));
-            }
-            if let Some(db) = new_gain {
-                deck.set_track_gain(db, engine);
-            }
-        }
+        // In the track's bar.
+        E::Header | E::Title | E::Info => {}
         E::Overview => {
-            let height = if compact { 28.0 } else { 44.0 };
-            let width = ui.available_width().max(160.0);
-            // Below it, with stems, which parts of the track have them (room
-            // kept without, so every deck is the same size).
-            let strip_height = if compact { 3.0 } else { 4.0 };
-            // The sections as labels to click (room kept without them too).
-            let labels_height = if compact { 16.0 } else { 20.0 };
-            let below = labels_height + 2.0 + strip_height + 2.0;
+            let place = ui.max_rect();
+            let width = place.width();
+            // Below it the sections as labels to click, and with stems which
+            // parts of the track have them (room kept without them, so every
+            // deck looks the same). Without the labels where it is low.
+            let labels_height = if place.height() < 46.0 { 0.0 } else { (place.height() * 0.28).clamp(15.0, 20.0) };
+            let strip_height = 3.0;
+            let below = strip_height + 2.0 + if labels_height > 0.0 { labels_height + 2.0 } else { 0.0 };
+            let height = place.height() - below;
             let Some(track) = &deck.track else {
-                let (whole, _) = ui.allocate_exact_size(vec2(width, height + below), Sense::hover());
+                let (whole, _) = ui.allocate_exact_size(place.size(), Sense::hover());
                 let rect = egui::Rect::from_min_size(whole.min, vec2(width, height));
                 ui.painter().rect_filled(rect, crate::skin::corner(2.0), ui.visuals().extreme_bg_color);
                 return;
@@ -1402,7 +1108,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 crate::deck::Stems::Ready(layers) => Some((layers.clone(), strip_height)),
                 _ => None,
             };
-            let (whole, response) = ui.allocate_exact_size(vec2(width, height + below), Sense::click_and_drag());
+            let (whole, response) = ui.allocate_exact_size(place.size(), Sense::click_and_drag());
             let rect = egui::Rect::from_min_size(whole.min, vec2(width, height));
             let hot_cues = hot_cue_marks(track);
             let markers = Markers {
@@ -1425,15 +1131,18 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 vec2(width, labels_height),
             );
             let id = ui.id().with(("section labels", index));
-            let (clicked, held) =
-                section_labels(ui, labels, track, &deck.section_queue, shown, deck.hot_cue_gate, id);
-            if !track.sections.is_empty() {
+            let (clicked, held) = if labels_height > 0.0 {
+                section_labels(ui, labels, track, &deck.section_queue, shown, deck.hot_cue_gate, id)
+            } else {
+                (None, None)
+            };
+            if !track.sections.is_empty() && labels_height > 0.0 {
                 let target = crate::tour::Target::SectionLabels;
                 crate::tour::mark_first(ui.ctx(), labels, target, false);
             }
             if let Some((layers, h)) = &strip {
                 let under = egui::Rect::from_min_size(
-                    labels.left_bottom() + vec2(0.0, 2.0),
+                    pos2(place.left(), place.bottom() - *h),
                     vec2(width, *h),
                 );
                 stems_strip(ui, under, layers);
@@ -1476,7 +1185,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         E::Cue => {
             // Lit while held, or paused at the cue point (like a CDJ).
             let at_cue = deck.track.is_some() && !playing && (position - deck.cue_point).abs() < crate::deck::AT_CUE;
-            let size = p.round_size.unwrap_or(big.y);
+            let size = ui.max_rect().width().min(ui.max_rect().height());
             let cue = round_button(ui, RoundIcon::Text(keep!("CUE")), CUE_COLOR, at_cue || *p.cue_held, size);
             let held = cue.is_pointer_button_down_on();
             if held && !*p.cue_held {
@@ -1488,7 +1197,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         }
         E::Play => {
             let icon = if playing { RoundIcon::Pause } else { RoundIcon::Play };
-            let size = p.round_size.unwrap_or(big.y);
+            let size = ui.max_rect().width().min(ui.max_rect().height());
             if round_button(ui, icon, PLAY_COLOR, playing, size).clicked() {
                 p.out.play = true;
             }
@@ -1537,7 +1246,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             let (in_adj, out_adj) =
                 (adjusting(crate::deck::LoopEdge::In), adjusting(crate::deck::LoopEdge::Out));
             let adjust_tip = tr("During a loop: move this end with the jog; press again when done");
-            split(ui, &[1.2, 1.2, 1.8], |ui, i| match i {
+            split(ui, &[1.0, 1.0, 1.3], |ui, i| match i {
                 0 => {
                     let lit = in_adj || (deck.loop_in.is_some() && !looping);
                     let label = if in_adj { keep!("IN ADJ") } else { keep!("IN") };
@@ -1564,28 +1273,44 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             split(ui, &[1.0, 1.0], |ui, i| {
                 let (label, factor, hover) =
                     if i == 0 { (keep!("½"), 0.5, tr("Halve the loop")) } else { (keep!("×2"), 2.0, tr("Double the loop")) };
-                if ui.button(label).on_hover_text(hover).clicked() {
+                if press(ui, label).on_hover_text(hover).clicked() {
                     deck.resize_loop(factor, engine);
                 }
             });
         }
         E::BeatLoops => {
-            const BEATS: [f64; 4] = [1.0, 4.0, 8.0, 16.0];
-            split(ui, &[1.0; 4], |ui, i| {
-                {
-                    let beats = BEATS[i];
-                    if ui.button(keep!("{beats}")).on_hover_text(fill(tr("{}-beat loop"), &[&beats])).clicked() {
-                        deck.beat_loop(beats, engine);
-                    }
-                }
-            });
+            const BEATS: [f64; 8] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
+            const FEW: [f64; 4] = [1.0, 4.0, 8.0, 16.0];
+            // All of them on one or two lines where there is the room.
+            let place = ui.max_rect();
+            let lines: Vec<&[f64]> = if place.height() >= base(2.0 * LINE[0]) {
+                BEATS.chunks(4).collect()
+            } else if place.width() >= base(8.0 * 32.0) {
+                vec![&BEATS]
+            } else {
+                vec![&FEW]
+            };
+            let now = deck.loop_region.filter(|_| deck.loop_active).zip(deck.track.as_ref());
+            let now = now.map(|((from, to), track)| (to - from) * track.bpm / 60.0);
+            for (rect, line) in stacked(place, &vec![1.0; lines.len()]).into_iter().zip(lines) {
+                inside(ui, rect, ("loops", rect.top() as i32), |ui| {
+                    split(ui, &vec![1.0; line.len()], |ui, i| {
+                        let beats = line[i];
+                        let lit = now.is_some_and(|now| (now / beats - 1.0).abs() < 0.02);
+                        let button = toggle_in(ui, lit, beats_label(beats), CUE_COLOR);
+                        if button.on_hover_text(fill(tr("{}-beat loop"), &[&beats_label(beats)])).clicked() {
+                            deck.beat_loop(beats, engine);
+                        }
+                    });
+                });
+            }
         }
         E::BeatJump => {
             // JUMP ◀ − 4 beats + ▶: the arrows jump, − and + set how far.
             let size = deck.jump_size;
-            split(ui, &[1.0, 1.0, 2.2, 1.0, 1.0], |ui, i| match i + 1 {
+            split(ui, &[1.0, 0.8, 2.2, 0.8, 1.0], |ui, i| match i + 1 {
                 1 => {
-                    if ui.button(keep!("◀")).on_hover_text(tr("Jump back")).clicked() {
+                    if press(ui, keep!("◀")).on_hover_text(tr("Jump back")).clicked() {
                         deck.beat_jump(-deck.jump_size, engine);
                     }
                 }
@@ -1596,7 +1321,13 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                     }
                 }
                 3 => {
-                    let beats = if size == 1.0 { tr("1 beat") } else { crate::lang::fill(tr("{} beats"), &[&beats_label(size)]) };
+                    let beats = if ui.max_rect().width() < 62.0 {
+                        beats_label(size)
+                    } else if size == 1.0 {
+                        tr("1 beat")
+                    } else {
+                        fill(tr("{} beats"), &[&beats_label(size)])
+                    };
                     ui.label(RichText::new(beats).monospace())
                         .on_hover_text(tr("How far ◀ ▶ jump"));
                 }
@@ -1607,7 +1338,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                     }
                 }
                 _ => {
-                    if ui.button(keep!("▶")).on_hover_text(tr("Jump forward")).clicked() {
+                    if press(ui, keep!("▶")).on_hover_text(tr("Jump forward")).clicked() {
                         deck.beat_jump(deck.jump_size, engine);
                     }
                 }
@@ -1625,12 +1356,12 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             // ◀ MEMORY ▶, as on a CDJ.
             split(ui, &[1.0, 1.0], |ui, i| match i {
                 0 => {
-                    if ui.button(keep!("◀")).on_hover_text(tr("Previous memory cue")).clicked() {
+                    if press(ui, keep!("◀")).on_hover_text(tr("Previous memory cue")).clicked() {
                         deck.memory_call(false, engine);
                     }
                 }
                 _ => {
-                    if ui.button(keep!("▶")).on_hover_text(tr("Next memory cue")).clicked() {
+                    if press(ui, keep!("▶")).on_hover_text(tr("Next memory cue")).clicked() {
                         deck.memory_call(true, engine);
                     }
                 }
@@ -1639,12 +1370,12 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         E::MemorySet => {
             split(ui, &[1.2, 1.8], |ui, i| {
                 if i == 0 {
-                    let set = ui.button(tr("SET"));
+                    let set = press(ui, tr("SET"));
                     if set.on_hover_text(tr("Save the cue or loop as a memory cue")).clicked() {
                         deck.memory_set(engine);
                     }
                 } else {
-                    let delete = ui.button(tr("DELETE"));
+                    let delete = press(ui, tr("DELETE"));
                     if delete.on_hover_text(tr("Delete the memory cue here")).clicked() {
                         deck.memory_delete();
                     }
@@ -1652,31 +1383,33 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             });
         }
         E::PadModes => {
-            // Pad modes like rekordbox; the controller's mode buttons switch them too.
-            // Narrower where the deck is, as the pads are.
-            let room = (ui.available_width() - 8.0 * s(GAP)) / 9.0;
-            let fits = if room > sx(UNIT) { (room + s(GAP)) / (sx(UNIT) + s(GAP)) } else { room / sx(UNIT) };
-            let weight = fits.clamp(0.6, if compact { 1.0 } else { 1.3 });
-            // Then the memory list, in the pads' place.
-            split(ui, &[weight; 9], |ui, i| {
-                let Some(&mode) = PadMode::ALL.get(i) else {
-                    let label = RichText::new(tr("MEM")).small();
-                    let hover = tr("MEMORY: the track's memory cues and loops, and which loop is active");
-                    if ui.selectable_label(deck.memory_list && !deck.grid_edit, label).on_hover_text(hover).clicked() {
+            // The controller's mode buttons switch them too. Then the memory
+            // list, in the pads' place.
+            let place = ui.max_rect();
+            let cells = if place.height() > place.width() {
+                stacked(place, &[1.0; 9])
+            } else {
+                beside(place, &[1.0; 9])
+            };
+            for (i, cell) in cells.into_iter().enumerate() {
+                fill_cell(ui, cell, i, |ui| {
+                    let Some(&mode) = PadMode::ALL.get(i) else {
+                        let hover = tr("MEMORY: the track's memory cues and loops, and which loop is active");
+                        let lit = deck.memory_list && !deck.grid_edit;
+                        if toggle(ui, lit, tr("MEM")).on_hover_text(hover).clicked() {
+                            deck.grid_edit = false;
+                            deck.memory_list = !deck.memory_list;
+                        }
+                        return;
+                    };
+                    let lit = deck.pad_mode == mode && !deck.grid_edit && !deck.memory_list;
+                    if toggle(ui, lit, pad_mode_short(mode)).on_hover_text(mode.label()).clicked() {
                         deck.grid_edit = false;
-                        deck.memory_list = !deck.memory_list;
+                        deck.set_pad_mode(mode);
                     }
-                    return;
-                };
-                let label = RichText::new(pad_mode_short(mode)).small();
-                let lit = deck.pad_mode == mode && !deck.grid_edit && !deck.memory_list;
-                if ui.selectable_label(lit, label).on_hover_text(mode.label()).clicked() {
-                    deck.grid_edit = false;
-                    deck.set_pad_mode(mode);
-                }
-            });
+                });
+            }
         }
-        E::PadShift if deck.grid_edit => {}
         E::PadShift => {
             // SHIFT works like the controller's: latch it on screen or hold
             // the keyboard's Shift key. (The pads' ◀ ▶ are under them.)
@@ -1688,39 +1421,47 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
         }
         E::Pads if deck.grid_edit => {
-            let pads = PadBox::new(ui, compact);
-            pads.show_in(ui, |ui| grid_editor(ui, deck, position, index, compact, &mut p.out));
+            let pads = PadBox::new(ui, p.layout.platter, false);
+            pads.show_in(ui, |ui| {
+                pads.settings(ui, |ui| grid_editor(ui, deck, position, index, &mut p.out));
+            });
         }
         E::Pads if deck.memory_list => {
-            let pads = PadBox::new(ui, compact);
-            pads.show_in(ui, |ui| memory_list(ui, deck, engine, position, &pads, compact, &mut p.out));
+            let pads = PadBox::new(ui, p.layout.platter, true);
+            pads.show_in(ui, |ui| memory_list(ui, deck, engine, position, &pads, &mut p.out));
         }
         E::Pads if deck.pad_mode == PadMode::PadFx => {
             let shift_held = deck.screen_shift || ui.input(|i| i.modifiers.shift);
-            pad_fx_area(ui, deck, p.effects, p.pad_held, &mut p.out, shift_held, index, compact);
+            pad_fx_area(ui, deck, p.effects, p.pad_held, &mut p.out, shift_held, index, p.layout.platter);
         }
         E::Pads if deck.pad_mode == PadMode::Stems => {
-            stems_pads(ui, deck, engine, &mut p.out, p.stem_model, p.live_stems, compact);
+            stems_pads(ui, deck, engine, &mut p.out, p.stem_model, p.live_stems, p.layout.platter);
         }
         E::Pads => {
             let shift_held = deck.screen_shift || ui.input(|i| i.modifiers.shift);
-            let pads = PadBox::new(ui, compact);
+            // Hot cues have nothing to set under them.
+            let settings = deck.pad_mode != PadMode::HotCue
+                && deck.pad_mode.parameter_action(true, shift_held).is_some();
+            let pads = PadBox::new(ui, p.layout.platter, settings);
             pads.show_in(ui, |ui| {
-                for row in [0..4, 4..8] {
+                for row in pads.rows() {
                     ui.horizontal(|ui| {
                         for slot in row {
                             let face = pad_face(deck, slot, shift_held, p.effects, engine, index);
                             let text = RichText::new(face.label)
                                 .strong()
-                                .size(if compact { 11.0 } else { 13.0 });
+                                .size(pads.text);
                             // Held pads must keep counting as held past egui's click time.
+                            let (text, fill) = pads.face(text, face.fill);
                             let button = egui::Button::new(text)
-                                .fill(face.fill)
+                                .fill(fill)
                                 .min_size(pads.pad)
+                                .truncate()
                                 .sense(Sense::click_and_drag());
                             let response = ui
                                 .add_enabled(deck.track.is_some() || deck.pad_mode == PadMode::Sampler, button)
                                 .on_hover_text(face.hover);
+                            pads.bar(ui, response.rect, face.fill);
                             // A hot cue queued: outlined, with how many times.
                             let queued = crate::deck::Queued::HotCue(slot);
                             let times = deck.times_queued(queued);
@@ -1748,7 +1489,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 let mode = deck.pad_mode;
                 let (down, up) =
                     (mode.parameter_action(false, shift_held), mode.parameter_action(true, shift_held));
-                if (down.is_some() || up.is_some()) && mode != PadMode::HotCue {
+                if pads.footer && (down.is_some() || up.is_some()) && mode != PadMode::HotCue {
                     let caption = pad_parameter_caption(deck, p.effects, shift_held);
                     let (less, more) = match mode {
                         PadMode::BeatJump if shift_held => (tr("Shorter jumps (÷16)"), tr("Longer jumps (×16)")),
@@ -1757,7 +1498,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                         _ => (tr("Previous"), tr("Next")),
                     };
                     ui.horizontal(|ui| {
-                        let side = (pads.size.x - 3.0 * s(PAD_GAP)) / 4.0;
+                        let side = (pads.size.x - 3.0 * PAD_GAP) / 4.0;
                         let arrow = |ui: &mut Ui, label: Text, action: Option<DeckAction>, hover: Text| {
                             let button = egui::Button::new(RichText::new(label).strong()).min_size(vec2(side, 0.0));
                             ui.add_enabled(action.is_some(), button).on_hover_text(hover).clicked()
@@ -1766,7 +1507,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                             p.out.pad_events.extend([(action, true), (action, false)]);
                         }
                         ui.add_sized(
-                            vec2(2.0 * side + s(PAD_GAP), ui.spacing().interact_size.y),
+                            vec2(2.0 * side + PAD_GAP, ui.spacing().interact_size.y),
                             egui::Label::new(RichText::new(caption).small().monospace()),
                         );
                         if arrow(ui, keep!(">"), up, more) && let Some(action) = up {
@@ -1780,7 +1521,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             {
                 let mut range = deck.tempo_range;
                 egui::ComboBox::from_id_salt(("range", index))
-                    .worded(range.label())
+                    .worded(RichText::new(range.label()).size(11.0))
                     .width(ui.available_width())
                     .choices(ui, |ui| {
                         for &option in &p.tempo_ranges {
@@ -1804,18 +1545,18 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             {
                 split(ui, &[1.0, 1.0, 1.0], |ui, i| match i {
                     0 => {
-                        if ui.button(keep!("−")).on_hover_text(tr("Key down a semitone")).clicked() {
+                        if press(ui, keep!("−")).on_hover_text(tr("Key down a semitone")).clicked() {
                             deck.set_key_shift(deck.key_shift - 1, engine);
                         }
                     }
                     1 => {
-                        let shift = ui.button(keep!("{:+}", deck.key_shift));
+                        let shift = press(ui, keep!("{:+}", deck.key_shift));
                         if shift.on_hover_text(tr("Semitones; click to reset")).clicked() {
                             deck.set_key_shift(0, engine);
                         }
                     }
                     _ => {
-                        if ui.button(keep!("+")).on_hover_text(tr("Key up a semitone")).clicked() {
+                        if press(ui, keep!("+")).on_hover_text(tr("Key up a semitone")).clicked() {
                             deck.set_key_shift(deck.key_shift + 1, engine);
                         }
                     }
@@ -1823,12 +1564,12 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
         }
         E::KeySyncTap => {
-            stack(ui, 2, |ui, row| {
-                if row == 0 {
+            split(ui, &[1.6, 1.0], |ui, i| {
+                if i == 0 {
                     p.out.key_sync = toggle(ui, deck.key_synced, tr("KEY SYNC"))
                         .on_hover_text(tr("Match the master's key"))
                         .clicked();
-                } else if ui.button(tr("TAP")).on_hover_text(tr("Tap the BPM")).clicked()
+                } else if press(ui, tr("TAP")).on_hover_text(tr("Tap the BPM")).clicked()
                     && let Some(bpm) = deck.tap_bpm()
                 {
                     p.out.status = Some(fill(tr("Deck {}: BPM set to {} by tapping"), &[&(index + 1), &keep!("{:.2}", bpm)]));
@@ -1845,13 +1586,23 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
             // Without the pads on screen, the editor opens under the button.
             if deck.grid_edit && !p.pads_shown {
-                ui.vertical(|ui| grid_editor(ui, deck, position, index, compact, &mut p.out));
+                let at = ui.max_rect().left_bottom() + vec2(0.0, 4.0);
+                egui::Area::new(egui::Id::new(("grid editor", index)))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(at)
+                    .show_in(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show_in(ui, |ui| {
+                            ui.set_width(300.0);
+                            ui.set_max_height(110.0);
+                            grid_editor(ui, deck, position, index, &mut p.out);
+                        });
+                    });
             }
         }
         E::TempoFader => {
             // Like on a CDJ, pulling the fader down makes the track faster.
             let mut fader = -deck.tempo_fader;
-            ui.spacing_mut().slider_width = sy(if compact { 110.0 } else { 170.0 });
+            ui.spacing_mut().slider_width = ui.available_height();
             let slider = ui.add_enabled(
                 deck.tempo_fader_active(),
                 Slider::new(&mut fader, -1.0..=1.0).vertical().show_value(false),
@@ -1863,27 +1614,21 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         }
         E::TempoDisplay => {
             let ranges = p.tempo_ranges.clone();
-            tempo_display(ui, deck, engine, playing, position, index, &ranges, &mut p.out.status);
+            tempo_display(ui, deck, engine, playing, position, index, &ranges, p.layout.platter, p.ring, &mut p.out.status);
         }
         E::TempoReset => {
-            if ui.button(tr("RESET")).on_hover_text(tr("Tempo back to ±0")).clicked() {
+            if press(ui, tr("RESET")).on_hover_text(tr("Tempo back to ±0")).clicked() {
                 deck.reset_tempo(engine);
             }
         }
         E::Nudge => {
-            stack(ui, 2, |ui, row| {
-                if row == 0 {
-                    caption(ui, keep!("NUDGE"));
-                    return;
-                }
-                split(ui, &[1.0, 1.0], |ui, i| {
+            split(ui, &[1.0, 1.0], |ui, i| {
                     let (label, steps, hover) =
                         if i == 0 { (keep!("−"), -3, tr("Nudge slower (hold)")) } else { (keep!("+"), 3, tr("Nudge faster (hold)")) };
                     let button = ui.add(egui::Button::new(label).sense(Sense::click_and_drag()));
                     if button.on_hover_text(hover).is_pointer_button_down_on() {
                         deck.jog(steps, engine);
                     }
-                });
             });
         }
     }
@@ -1895,7 +1640,6 @@ fn grid_editor(
     deck: &mut Deck,
     position: f64,
     index: usize,
-    compact: bool,
     out: &mut DeckOut,
 ) {
     let Some(track) = &deck.track else {
@@ -1903,11 +1647,11 @@ fn grid_editor(
         return;
     };
     let (straight, old_bpm) = (track.grid_is_straight(), track.grid_bpm());
-    let size = if compact { 12.0 } else { 14.0 };
     let width = ui.available_width();
-    let row_height = if compact { 24.0 } else { 30.0 };
+    let row_height = ((ui.available_height() - 2.0 * PAD_GAP) / 3.0).clamp(18.0, 32.0);
+    let size = (row_height * 0.5).min(14.0);
     let wide =
-        |ui: &mut Ui, n: f32| vec2((ui.available_width() - (n - 1.0) * s(PAD_GAP)) / n, row_height);
+        |ui: &mut Ui, n: f32| vec2((ui.available_width() - (n - 1.0) * PAD_GAP) / n, row_height);
     let mut edited = false;
     ui.add_enabled_ui(straight, |ui| {
         ui.set_width(width);
@@ -1916,7 +1660,7 @@ fn grid_editor(
             let renumber = wide(ui, 4.0);
             let start = egui::Button::new(RichText::new(tr("GRID STARTS HERE")).strong().size(size))
                 .fill(CUE_COLOR.gamma_multiply(0.35))
-                .min_size(vec2(ui.available_width() - renumber.x - s(PAD_GAP), row_height));
+                .min_size(vec2(ui.available_width() - renumber.x - PAD_GAP, row_height));
             if ui
                 .add(start)
                 .on_hover_text(tr("Beat 1 here"))
@@ -2065,14 +1809,21 @@ fn stems_pads(
     out: &mut DeckOut,
     stem_model: bool,
     live_stems: bool,
-    compact: bool,
+    bars: bool,
 ) {
     use crate::deck::Stems;
-    let pads = PadBox::new(ui, compact);
-    let size = if compact { 11.0 } else { 13.0 };
+    let pads = PadBox::new(ui, bars, false);
+    let size = pads.text;
     let loaded = deck.track.is_some();
     let ready = matches!(deck.stems, Stems::Ready(_));
+    let line = if pads.one_line {
+        egui::Layout::left_to_right(egui::Align::Min)
+    } else {
+        egui::Layout::top_down(egui::Align::Min)
+    };
+    // Both rows on one line where it is low.
     pads.show_in(ui, |ui| {
+        ui.with_layout(line, |ui| {
         ui.horizontal(|ui| {
             for (part, label) in rofloxbox_control::STEM_PARTS.iter().enumerate() {
                 let color = STEM_COLORS[part];
@@ -2136,6 +1887,7 @@ fn stems_pads(
                 ui.add_enabled(false, egui::Button::new(keep!("")).fill(crate::skin::gray(22)).min_size(pads.pad));
             }
         });
+        });
     });
 }
 
@@ -2149,11 +1901,6 @@ fn pad_fx_color(kind: rofloxbox_audio::BeatFxKind) -> Color32 {
         K::Flanger | K::Phaser | K::Filter | K::Helix => Color32::from_rgb(70, 175, 145),
         K::Trans | K::Pitch | K::MobiusSaw | K::MobiusTri => Color32::from_rgb(185, 125, 235),
     }
-}
-
-/// A small name in front of (or above) a group of buttons.
-fn caption(ui: &mut Ui, text: Text) {
-    ui.label(RichText::new(text).small().weak());
 }
 
 /// The pads' box, the same in every pad mode: as tall as the Pad FX
@@ -2170,7 +1917,6 @@ fn memory_list(
     engine: &mut Engine,
     position: f64,
     pads: &PadBox,
-    compact: bool,
     out: &mut DeckOut,
 ) {
     let Some(track) = &deck.track else {
@@ -2183,8 +1929,8 @@ fn memory_list(
         points.iter().map(|&(s, e)| e.is_some_and(|e| track.is_active_loop((s, e)))).collect();
     // The one playback is at or past last.
     let here = points.iter().rposition(|p| p.0 <= position + 0.005);
-    let size = if compact { 11.0 } else { 13.0 };
     let row = pads.row;
+    let size = (row * 0.5).clamp(10.0, 13.0);
     let mut call = None;
     let mut remove = None;
     let mut set_active = None;
@@ -2205,7 +1951,7 @@ fn memory_list(
                 ui.horizontal(|ui| {
                     let width = ui.available_width();
                     let (active_w, delete_w) = (width * 0.24, row);
-                    let main = width - active_w - delete_w - 2.0 * s(PAD_GAP);
+                    let main = width - active_w - delete_w - 2.0 * PAD_GAP;
                     let what = match end {
                         Some(end) if bpm > 0.0 => {
                             let beats = ((end - start) * bpm / 60.0 * 100.0).round() / 100.0;
@@ -2248,7 +1994,7 @@ fn memory_list(
             }
         });
     ui.horizontal(|ui| {
-        let side = (pads.size.x - 3.0 * s(PAD_GAP)) / 4.0;
+        let side = (pads.size.x - 3.0 * PAD_GAP) / 4.0;
         let store = egui::Button::new(RichText::new(tr("MEMORY")).strong()).min_size(vec2(side, 0.0));
         if ui.add(store).on_hover_text(tr("Store the cue point, or the loop playing")).clicked() {
             deck.memory_set(engine);
@@ -2279,32 +2025,82 @@ struct PadBox {
     /// The pads' (or settings') part, above the bottom row.
     body: f32,
     pad: egui::Vec2,
+    /// The pads' text size.
+    text: f32,
+    /// All eight on one line, where it is low and wide.
+    one_line: bool,
+    /// Room for the row under the pads.
+    footer: bool,
+    /// Dark pads with their colour as a bar at the bottom.
+    bars: bool,
 }
 
 const PAD_GAP: f32 = 3.0;
 
 impl PadBox {
-    fn new(ui: &Ui, compact: bool) -> Self {
-        // At the buttons' size; narrower when the row is.
-        let width = ui.available_width().min(sx(PADS_WIDTH)).max(sx(200.0));
-        // Four settings rows (two columns of four pads), whatever the width,
-        // so the pads keep their shape on small screens.
-        let row = sy(if compact { 22.0 } else { 26.0 });
-        let body = 4.0 * row + 3.0 * s(PAD_GAP);
-        let footer = ui.spacing().interact_size.y;
+    /// Filling `ui`; with a row `under` the pads where there is room.
+    fn new(ui: &Ui, bars: bool, under_them: bool) -> Self {
+        let size = ui.max_rect().size();
+        let under = ui.spacing().interact_size.y.min(20.0);
+        let footer = under_them && size.y >= base(52.0) + under;
+        let body = if footer { size.y - under - PAD_GAP } else { size.y };
+        let one_line = body < base(49.0);
+        let (across, down) = if one_line { (8.0, 1.0) } else { (4.0, 2.0) };
+        let pad = vec2(
+            (size.x - (across - 1.0) * PAD_GAP) / across,
+            (body - (down - 1.0) * PAD_GAP) / down,
+        );
         Self {
-            size: vec2(width, body + s(PAD_GAP) + footer),
-            row,
+            size,
+            row: ((body - 3.0 * PAD_GAP) / 4.0).clamp(18.0, 30.0),
             body,
-            pad: vec2((width - 3.0 * s(PAD_GAP)) / 4.0, (body - s(PAD_GAP)) / 2.0),
+            pad,
+            text: (pad.y * 0.32).min(pad.x * 0.18).clamp(9.0, 15.0),
+            one_line,
+            footer,
+            bars,
         }
+    }
+
+    /// The pads of each line.
+    fn rows(&self) -> Vec<std::ops::Range<usize>> {
+        if self.one_line { std::iter::once(0..8).collect() } else { vec![0..4, 4..8] }
+    }
+
+    /// A pad's text and colour as drawn.
+    fn face(&self, text: egui::Rich, fill: Color32) -> (egui::Rich, Color32) {
+        if self.bars {
+            (text.color(Color32::from_gray(230)), Color32::from_gray(14))
+        } else {
+            (text, fill)
+        }
+    }
+
+    /// The colour of a pad drawn dark.
+    fn bar(&self, ui: &Ui, pad: Rect, color: Color32) {
+        if self.bars {
+            let bar = pad.shrink(2.0);
+            let bar = bar.with_min_y(bar.bottom() - (pad.height() * 0.12).clamp(3.0, 7.0));
+            ui.painter().rect_filled(bar, crate::skin::corner(2.0), color.to_opaque());
+        }
+    }
+
+    /// Draws settings in the pads' place, scrolled where they don't fit.
+    fn settings(&self, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+        egui::ScrollArea::vertical()
+            .id_salt("pad settings")
+            .max_height(self.body)
+            // As high as the pads, so that the row under them stays put.
+            .auto_shrink([false, false])
+            .show_in(ui, contents);
     }
 
     /// Draws `contents` in the box, with the pads' spacing.
     fn show_in(&self, ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-        ui.allocate_ui_with_layout(self.size, egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_min_size(self.size);
-            ui.spacing_mut().item_spacing = vec2(s(PAD_GAP), s(PAD_GAP));
+        inside(ui, ui.max_rect(), "pads", |ui| {
+            ui.spacing_mut().item_spacing = vec2(PAD_GAP, PAD_GAP);
+            ui.spacing_mut().interact_size.y = ui.spacing().interact_size.y.min(20.0);
+            ui.spacing_mut().button_padding.x = 2.0;
             contents(ui);
         });
     }
@@ -2322,25 +2118,27 @@ fn pad_fx_area(
     out: &mut DeckOut,
     shift_held: bool,
     index: usize,
-    compact: bool,
+    bars: bool,
 ) {
-    let pads = PadBox::new(ui, compact);
-    let PadBox { row, body, pad, .. } = pads;
+    let pads = PadBox::new(ui, bars, true);
+    let row = pads.row;
     pads.show_in(ui, |ui| {
         let shift = if shift_held { 8 } else { 0 };
         let page = usize::from(deck.pad_fx_page) * 8;
         if deck.pad_fx_settings {
-            pad_fx_settings(ui, deck, effects, pad_held, out, shift_held, index, row, body);
+            pads.settings(ui, |ui| {
+                pad_fx_settings(ui, deck, effects, pad_held, out, shift_held, index, row, 4.0 * row + 3.0 * PAD_GAP);
+            });
         } else {
-            for pads in [0..4, 4..8] {
+            for slots in pads.rows() {
                 ui.horizontal(|ui| {
-                    for slot in pads {
+                    for slot in slots {
                         let fx = (slot + shift + page) % 16;
                         let set = effects.pad_slot(fx);
                         let lit = effects.pad == Some((index, fx as u8));
                         let text = RichText::new(set.short())
                             .strong()
-                            .size(if compact { 11.0 } else { 13.0 })
+                            .size(pads.text)
                             .color(if lit { Color32::WHITE } else { pad_fx_color(set.effect) });
                         let button = egui::Button::new(text)
                             .fill(if lit {
@@ -2348,7 +2146,7 @@ fn pad_fx_area(
                             } else {
                                 crate::skin::gray(30)
                             })
-                            .min_size(pad)
+                            .min_size(pads.pad)
                             .sense(Sense::click_and_drag());
                         let response =
                             ui.add_enabled(deck.track.is_some(), button).on_hover_text(fill(tr("Pad {}: hold {}; Shift {}"), &[&(char::from(b'A' + fx as u8)), &set.label(), &(effects.pad_slot((fx + 8) % 16).label())]));
@@ -2364,6 +2162,9 @@ fn pad_fx_area(
                     }
                 });
             }
+        }
+        if !pads.footer {
+            return;
         }
         ui.horizontal(|ui| {
             for (n, label) in [keep!("1"), keep!("2")].into_iter().enumerate() {
@@ -2511,108 +2312,4 @@ fn pad_fx_settings(
             }
         },
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Each section's drawn size (width, height) at a stretch, in the main
-    /// area (900 wide) or the side column.
-    fn measure(engine: &mut Engine, section: Section, side: bool, stretch: (f32, f32)) -> (f32, f32) {
-        let ctx = egui::Context::default();
-        let mut layout = DeckLayout::everything();
-        layout.set_size(section, stretch);
-        let effects = Effects::default();
-        let mut deck = Deck::new(0);
-        let (mut cue_held, mut pad_held) = (false, [None; 8]);
-        let mut size = (0.0, 0.0);
-        for _ in 0..3 {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 1000.0))),
-                ..Default::default()
-            };
-            let _ = ctx.run(input, |ctx| {
-                use crate::gui::ShowOn as _;
-                egui::CentralPanel::default().show_in(ctx, |ui| {
-                    set_in_side(ui, side);
-                    SIDE_SCALE.set(if side { layout.size(section).0.max(1.0) } else { 1.0 });
-                    TEMPO_SCALE.set(layout.size(Section::Tempo).0);
-                    let width = if side { side_width() } else { 900.0 };
-                    let mut p = Parts {
-                        deck: &mut deck,
-                        engine: &mut *engine,
-                        effects: &effects,
-                        cue_held: &mut cue_held,
-                        pad_held: &mut pad_held,
-                        index: 0,
-                        compact: false,
-                        is_master: false,
-                        needle_lock: false,
-                        end_warning: 0.0,
-                        load_lock: false,
-                        tempo_ranges: vec![],
-                        stem_model: false,
-                        live_stems: false,
-                        pads_shown: true,
-                        round_size: None,
-                        other_deck: None,
-                        layout: &layout,
-                        editing: false,
-                        out: DeckOut::default(),
-                    };
-                    let r = ui
-                        .allocate_ui_with_layout(
-                            vec2(width, 900.0),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                ui.set_max_width(width);
-                                draw_section(ui, section, &layout, &mut p)
-                            },
-                        )
-                        .response
-                        .rect;
-                    size = (r.width().round(), r.height().round());
-                });
-            });
-        }
-        size
-    }
-
-    /// Run by hand (it opens the audio output): prints each section's size
-    /// at 50 / 100 / 200 % each way, and checks that each way does
-    /// something.
-    #[test]
-    #[ignore]
-    fn every_section_stretches() {
-        let mut engine = Engine::start(&rofloxbox_audio::AudioOptions::default()).expect("audio output");
-        let mut bad = vec![];
-        for section in Section::ALL.into_iter().filter(|s| s.resizable()) {
-            for side in [false, true] {
-                // Round buttons are stretched both ways at once.
-                let (big, small) = if section.round() { ((2.0, 2.0), (0.5, 0.5)) } else { ((2.0, 1.0), (0.5, 1.0)) };
-                let (tall_s, short_s) = if section.round() { (big, small) } else { ((1.0, 2.0), (1.0, 0.5)) };
-                let one = measure(&mut engine, section, side, (1.0, 1.0));
-                let wide = measure(&mut engine, section, side, big);
-                let narrow = measure(&mut engine, section, side, small);
-                let tall = measure(&mut engine, section, side, tall_s);
-                let short = measure(&mut engine, section, side, short_s);
-                println!(
-                    "{:<20} {:<5} 100%: {:>4}x{:<4} w200: {:>4}x{:<4} w50: {:>4}x{:<4} h200: {:>4}x{:<4} h50: {:>4}x{:<4}",
-                    section.label(),
-                    if side { "side" } else { "main" },
-                    one.0, one.1, wide.0, wide.1, narrow.0, narrow.1, tall.0, tall.1, short.0, short.1
-                );
-                if wide.0 < one.0 * 1.3 || narrow.0 > one.0 - 8.0 {
-                    bad.push(format!("{} ({}) width", section.label(), if side { "side" } else { "main" }));
-                }
-                // Shorter only as far as the buttons' text allows (one row
-                // under a title: a few points).
-                if tall.1 < one.1 * 1.3 || short.1 > one.1 - 5.0 {
-                    bad.push(format!("{} ({}) height", section.label(), if side { "side" } else { "main" }));
-                }
-            }
-        }
-        assert!(bad.is_empty(), "stretching does little: {bad:#?}");
-    }
 }

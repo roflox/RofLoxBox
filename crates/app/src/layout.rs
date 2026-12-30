@@ -1,32 +1,41 @@
-//! Which deck controls are shown, and where: rows in the main area of a
-//! deck and a column beside it. Saved in the config; edited from the View
-//! menu and by dragging in layout-editing mode.
+//! Which deck controls are shown, and where: sections in panes that share
+//! the deck's space ([`crate::panes`]). Saved in the config; edited from the
+//! View menu and by dragging in layout-editing mode.
 
 use crate::lang::{Msg, Text, keep, msg, tr};
+use crate::panes::{Edge, Pane, Part};
 use serde::{Deserialize, Serialize};
 
-/// A section of a deck's controls: drawn as one panel, moved as one in
-/// the layout editor; its controls can be hidden one by one.
+/// A section of a deck's controls: drawn and moved as one; its controls can
+/// be hidden one by one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Section {
-    /// Name, title, info, overview: not in a panel.
+    /// The bar with the deck's name, the title and its times.
     Track,
-    /// CUE and Play: side by side, or one on the other ([`DeckLayout::stacked`]).
+    Overview,
+    /// CUE and Play: side by side or one on the other, as fits.
     Play,
     Transport,
-    /// SHIFT, GATE and GRID (next to the transport by default).
+    /// SHIFT, GATE and GRID.
     Functions,
     Loop,
     Jump,
     Memory,
     Pads,
+    /// The BPM in its ring.
     Tempo,
+    /// The tempo fader, with its range and nudge.
+    Fader,
     Key,
+    /// Nothing: room left between others (which one, and how much of its row
+    /// or column, in thousandths).
+    Space(u8, u16),
 }
 
 impl Section {
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 12] = [
         Self::Track,
+        Self::Overview,
         Self::Play,
         Self::Transport,
         Self::Functions,
@@ -35,18 +44,18 @@ impl Section {
         Self::Memory,
         Self::Pads,
         Self::Tempo,
+        Self::Fader,
         Self::Key,
     ];
 
     /// The name on its panel ("" for none).
     pub fn title(self) -> Text {
         match self {
-            Self::Track | Self::Play | Self::Transport | Self::Functions | Self::Pads => keep!(""),
             Self::Loop => keep!("LOOP"),
             Self::Jump => keep!("BEAT JUMP"),
             Self::Memory => keep!("MEMORY"),
-            Self::Tempo => keep!("TEMPO"),
             Self::Key => keep!("KEY"),
+            _ => keep!(""),
         }
     }
 
@@ -54,6 +63,7 @@ impl Section {
     pub fn label(self) -> Text {
         match self {
             Self::Track => tr("Track info"),
+            Self::Overview => tr("Overview waveform"),
             Self::Play => tr("CUE / Play"),
             Self::Transport => tr("Transport"),
             Self::Functions => keep!("SHIFT / GATE / GRID"),
@@ -62,17 +72,19 @@ impl Section {
             Self::Memory => tr("Memory"),
             Self::Pads => tr("Pads"),
             Self::Tempo => tr("Tempo"),
+            Self::Fader => tr("Tempo fader"),
             Self::Key => tr("Key"),
+            Self::Space(..) => tr("Empty space"),
         }
     }
 
-    /// Its controls, line by line, as they are arranged in it.
-    pub fn lines(self) -> &'static [&'static [DeckElement]] {
+    pub fn elements(self) -> &'static [DeckElement] {
         use DeckElement as E;
         match self {
-            Self::Track => &[&[E::Header], &[E::Title], &[E::Info], &[E::Overview]],
-            Self::Play => &[&[E::Cue, E::Play]],
-            Self::Transport => &[&[
+            Self::Track => &[E::Header, E::Title, E::Info],
+            Self::Overview => &[E::Overview],
+            Self::Play => &[E::Cue, E::Play],
+            Self::Transport => &[
                 E::Sync,
                 E::Master,
                 E::Quantize,
@@ -80,53 +92,17 @@ impl Section {
                 E::Vinyl,
                 E::Slip,
                 E::QueueMode,
-            ]],
-            Self::Loop => &[&[E::LoopInOut, E::LoopResize, E::BeatLoops]],
-            Self::Jump => &[&[E::BeatJump]],
-            Self::Memory => &[&[E::MemoryCall, E::MemorySet]],
-            Self::Functions => &[&[E::PadShift, E::Gate, E::GridEdit]],
-            Self::Pads => &[&[E::PadModes], &[E::Pads]],
-            Self::Tempo => &[
-                &[E::TempoDisplay],
-                &[E::TempoRange],
-                &[E::TempoFader],
-                &[E::TempoReset],
-                &[E::Nudge],
             ],
-            Self::Key => &[&[E::KeyShift], &[E::KeySyncTap]],
+            Self::Functions => &[E::PadShift, E::Gate, E::GridEdit],
+            Self::Loop => &[E::LoopInOut, E::LoopResize, E::BeatLoops],
+            Self::Jump => &[E::BeatJump],
+            Self::Memory => &[E::MemoryCall, E::MemorySet],
+            Self::Pads => &[E::PadModes, E::Pads],
+            Self::Tempo => &[E::TempoDisplay],
+            Self::Fader => &[E::TempoFader, E::TempoRange, E::TempoReset, E::Nudge],
+            Self::Key => &[E::KeyShift, E::KeySyncTap],
+            Self::Space(..) => &[],
         }
-    }
-
-    /// A column of buttons as wide as the side column, wherever it is.
-    pub fn narrow(self) -> bool {
-        matches!(self, Self::Tempo | Self::Key)
-    }
-
-    /// Whether it can go in the track info's top line, by EJECT (a row of
-    /// small buttons).
-    pub fn fits_header(self) -> bool {
-        matches!(self, Self::Transport | Self::Functions)
-    }
-
-    /// Whether its size can be changed (its edges while editing the
-    /// layout): not the track info, which is text and the overview.
-    pub fn resizable(self) -> bool {
-        self != Self::Track
-    }
-
-    /// Whether it is round buttons (CUE, Play): sized the same both ways,
-    /// by its corner rather than its edges.
-    pub fn round(self) -> bool {
-        self == Self::Play
-    }
-
-    /// Whether it can be drawn one on the other instead of side by side.
-    pub fn can_stack(self) -> bool {
-        self == Self::Play
-    }
-
-    pub fn elements(self) -> impl Iterator<Item = DeckElement> {
-        self.lines().iter().flat_map(|line| line.iter().copied())
     }
 }
 
@@ -205,8 +181,9 @@ impl DeckElement {
     ];
 
     /// Groups for the View menu, as the decks' sections: (name, elements).
-    pub const GROUPS: [(Msg, &'static [DeckElement]); 10] = [
-        (msg("Track info"), &[Self::Header, Self::Title, Self::Info, Self::Overview]),
+    pub const GROUPS: [(Msg, &'static [DeckElement]); 12] = [
+        (msg("Track info"), &[Self::Header, Self::Title, Self::Info]),
+        (msg("Overview waveform"), &[Self::Overview]),
         (msg("CUE / Play"), &[Self::Cue, Self::Play]),
         (
             msg("Transport"),
@@ -225,15 +202,10 @@ impl DeckElement {
         (msg("Memory"), &[Self::MemoryCall, Self::MemorySet]),
         (msg("SHIFT / GATE / GRID"), &[Self::PadShift, Self::Gate, Self::GridEdit]),
         (msg("Pads"), &[Self::PadModes, Self::Pads]),
+        (msg("Tempo"), &[Self::TempoDisplay]),
         (
-            msg("Tempo"),
-            &[
-                Self::TempoDisplay,
-                Self::TempoRange,
-                Self::TempoFader,
-                Self::TempoReset,
-                Self::Nudge,
-            ],
+            msg("Tempo fader"),
+            &[Self::TempoFader, Self::TempoRange, Self::TempoReset, Self::Nudge],
         ),
         (msg("Key"), &[Self::KeyShift, Self::KeySyncTap]),
     ];
@@ -278,17 +250,10 @@ impl DeckElement {
 /// Where a moved section goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
-    /// In front of (or, with `after`, behind) another section.
-    Next { to: Section, after: bool },
-    /// At the end of a main-area row.
-    RowEnd(usize),
-    /// On a new row at the bottom of the main area.
-    NewRow,
-    /// At the bottom of the side column.
-    SideEnd,
-    /// In the track info's top line, by EJECT (only sections that
-    /// [`Section::fits_header`]).
-    Header,
+    /// At an edge of another section.
+    By(Section, Edge),
+    /// Along an edge of the whole deck.
+    Outside(Edge),
 }
 
 fn yes() -> bool {
@@ -300,41 +265,52 @@ fn is_yes(value: &bool) -> bool {
     *value
 }
 
+fn usual_gap() -> u8 {
+    6
+}
+
+/// Panes of a layout saved without any: [`DeckLayout::repair`] makes them.
+fn no_panes() -> Pane {
+    Pane::Column(Vec::new())
+}
+
 /// Where a deck's sections are, and the controls not shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeckLayout {
-    /// Rows of the main area, top to bottom: sections side by side.
-    pub main: Vec<Vec<Section>>,
-    /// The column beside it (tempo and key by default).
-    pub side: Vec<Section>,
-    /// On a line of their own under the deck's name, above the title
-    /// (transport and SHIFT / GATE / GRID by default; layouts saved before
-    /// take them there too).
-    pub header: Vec<Section>,
-    /// That line's buttons against its right side (else its left; mirrored
-    /// on a right deck).
-    pub header_right: bool,
-    /// Sections drawn wider or narrower, taller or shorter (percent across,
-    /// percent down; 100 when not listed), set by dragging their right or
-    /// bottom edge while editing the layout.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stretch: Vec<(Section, u16, u16)>,
-    /// Controls not shown; a section with none shown is not drawn.
+    /// Controls not shown; a section with none shown takes no room.
     pub hidden: Vec<DeckElement>,
-    /// Sections drawn one on the other (CUE over Play) rather than side by
-    /// side.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stacked: Vec<Section>,
-    /// The overview waveform (with its section labels) on a line of its own
-    /// on top of the deck, as wide as the whole deck, side column included
-    /// (the default, also for layouts saved before it could be chosen).
-    #[serde(default = "yes", skip_serializing_if = "is_yes")]
-    pub overview_wide: bool,
     /// Master Tempo (MT) is with the transport buttons. Layouts saved while
     /// it was in the tempo panel show it there once (see [`Self::repair`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mt_in_transport: bool,
+    /// The right deck is drawn left for right.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub mirror: bool,
+    /// The tempo as a white platter with a hand that turns.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub platter: bool,
+    /// Buttons and pads fill the deck, instead of being at their own size.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filled: bool,
+    /// Sections with their controls one on the other: CUE over Play.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stacked: Vec<Section>,
+    /// Room between sections, in points.
+    #[serde(default = "usual_gap")]
+    pub gap: u8,
+    #[serde(default = "no_panes")]
+    pub panes: Pane,
+    /// Where sections were in layouts saved before there were panes: rows,
+    /// the column beside them, and the line under the deck's name.
+    #[serde(default, skip_serializing, rename = "main")]
+    old_rows: Vec<Vec<Section>>,
+    #[serde(default, skip_serializing, rename = "side")]
+    old_side: Vec<Section>,
+    #[serde(default, skip_serializing, rename = "header")]
+    old_header: Vec<Section>,
+    #[serde(default = "yes", skip_serializing, rename = "overview_wide")]
+    old_overview_wide: bool,
 }
 
 /// The "Advanced" preset for two decks: the controller does the transport, loops, memory
@@ -519,7 +495,16 @@ impl LayoutPreset {
             ),
             preset(
                 &tr("Serato style: Vertical"),
-                DeckLayout::platter(four),
+                DeckLayout::platter(),
+                ViewSettings {
+                    vertical_waveforms: true,
+                    show_mixer: false,
+                    ..ViewSettings::default()
+                },
+            ),
+            preset(
+                &tr("Vertical with ring"),
+                DeckLayout::ring(),
                 ViewSettings {
                     vertical_waveforms: true,
                     show_mixer: false,
@@ -554,6 +539,7 @@ impl LayoutPreset {
             Some(tr("What you need to mix, and nothing more.")),
             Some(tr("Decks in rows, each with its waveform beside it, and a big library. The mixer is your controller.")),
             Some(tr("Upright waveforms between two platters. The mixer is your controller.")),
+            Some(tr("Upright waveforms between the decks, with the BPM ring beside the pads.")),
             Some(tr("Adds beat grid editing, waveform settings and more deck buttons.")),
             None,
             Some(tr("Every control there is, with effects, the sampler, loops and memory cues.")),
@@ -564,24 +550,34 @@ impl LayoutPreset {
 }
 
 impl DeckLayout {
-    /// Every control shown.
+    /// Every control shown: the track, the tempo and CUE and Play beside it by
+    /// the mixer, and the rest under it.
     pub fn everything() -> Self {
         use Section as S;
+        Self::of_rows(
+            vec![vec![S::Track], vec![S::Loop], vec![S::Jump, S::Memory], vec![S::Pads]],
+            vec![S::Tempo, S::Play, S::Key],
+        )
+    }
+
+    /// Every control: the overview on top, then rows with a column by the
+    /// mixer, the transport under the track.
+    fn of_rows(rows: Vec<Vec<Section>>, side: Vec<Section>) -> Self {
+        let mut panes = from_rows(rows, side, Vec::new(), true);
+        panes.keep(&mut |_| true);
         Self {
-            main: vec![
-                vec![S::Track],
-                vec![S::Loop],
-                vec![S::Jump, S::Memory],
-                vec![S::Pads],
-            ],
-            side: vec![S::Tempo, S::Play, S::Key],
-            header: vec![S::Transport, S::Functions],
-            header_right: true,
-            stretch: Vec::new(),
+            panes,
             hidden: Vec::new(),
-            stacked: Vec::new(),
-            overview_wide: true,
             mt_in_transport: true,
+            mirror: true,
+            platter: false,
+            filled: false,
+            gap: usual_gap(),
+            stacked: Vec::new(),
+            old_rows: Vec::new(),
+            old_side: Vec::new(),
+            old_header: Vec::new(),
+            old_overview_wide: true,
         }
     }
 
@@ -599,9 +595,10 @@ impl DeckLayout {
     /// tempo and CUE and Play.
     pub fn simple() -> Self {
         use {DeckElement as E, Section as S};
+        let rows = vec![vec![S::Track], vec![S::Pads], vec![S::Loop, S::Jump], vec![S::Memory]];
         let mut layout = Self {
-            main: vec![vec![S::Track], vec![S::Pads], vec![S::Loop, S::Jump], vec![S::Memory]],
-            ..Self::default()
+            hidden: Self::default().hidden,
+            ..Self::of_rows(rows, vec![S::Tempo, S::Play, S::Key])
         };
         for element in [E::Slip, E::QueueMode, E::Vinyl, E::Gate, E::GridEdit] {
             layout.set_shown(element, false);
@@ -609,21 +606,56 @@ impl DeckLayout {
         layout
     }
 
-    /// The tempo ring as the deck's platter, CUE over Play on its left and
-    /// the pads on its right; loops and beat jump under them.
-    fn platter(four: bool) -> Self {
+    /// A platter by the waveforms, the tempo fader outside, the pads between
+    /// them with loops and beat jump under them.
+    fn platter() -> Self {
         use {DeckElement as E, Section as S};
+        let middle = Pane::Column(vec![
+            Pane::One(S::Pads).at(200),
+            Pane::row([S::Loop.into(), S::Jump.into()]).at(100),
+            Pane::row([S::Functions.into(), S::Memory.into(), S::Key.into()]).at(50),
+        ]);
+        let platter = Pane::Column(vec![
+            Pane::Row(vec![Pane::One(S::Transport).at(100), Pane::One(S::Play).at(70)]).at(40),
+            Pane::One(S::Tempo).at(300),
+        ]);
         Self {
-            main: vec![
-                vec![S::Track],
-                vec![S::Play, S::Tempo, S::Pads],
-                vec![S::Loop, S::Jump],
-                vec![S::Memory],
+            panes: Pane::column([
+                S::Track.into(),
+                S::Overview.into(),
+                Pane::Row(vec![Pane::One(S::Fader).at(40), middle.at(130), platter.at(120)]),
+            ]),
+            hidden: vec![
+                E::LoopResize,
+                E::MemoryCall,
+                E::MemorySet,
+                E::PadShift,
+                E::Gate,
+                E::GridEdit,
+                E::KeyShift,
+                E::KeySyncTap,
+                E::Vinyl,
+                E::QueueMode,
+                E::TempoReset,
+                E::Nudge,
             ],
-            side: vec![S::Key],
-            // So that the three fit side by side: with four decks, whose
-            // columns are narrower, the pads give way.
-            stretch: vec![if four { (S::Pads, 85, 85) } else { (S::Tempo, 115, 115) }],
+            platter: true,
+            filled: true,
+            ..Self::everything()
+        }
+    }
+
+    /// The tempo ring as the platter, CUE over Play on its left and the pads
+    /// on its right; loops and beat jump under them.
+    fn ring() -> Self {
+        use {DeckElement as E, Section as S};
+        let rows = vec![
+            vec![S::Track],
+            vec![S::Play, S::Tempo, S::Pads],
+            vec![S::Loop, S::Jump],
+            vec![S::Memory],
+        ];
+        Self {
             hidden: vec![
                 E::LoopResize,
                 E::MemoryCall,
@@ -637,24 +669,27 @@ impl DeckLayout {
                 E::Nudge,
             ],
             stacked: vec![S::Play],
-            ..Self::everything()
+            ..Self::of_rows(rows, vec![S::Key])
         }
     }
 
     /// As low as it gets, for decks in rows: the track, and a line with CUE,
-    /// Play, loops and beat jump. Four rows go without the deck's name and
-    /// the overview, so that the library keeps some room.
+    /// Play, loops and beat jump. Four rows go without the overview, so that
+    /// the library keeps some room.
     fn row(four: bool) -> Self {
         use {DeckElement as E, Section as S};
+        let sized = |section: S, size| Part { size: Some(size), ..Pane::One(section).at(100) };
+        let line = Pane::Row(vec![sized(S::Play, 100), Pane::One(S::Loop).at(100), Pane::One(S::Jump).at(100)]);
+        let more = Pane::row([S::Memory.into(), S::Key.into()]);
         let mut layout = Self {
-            main: vec![
-                vec![S::Track],
-                vec![S::Play, S::Loop, S::Jump],
-                vec![S::Pads],
-                vec![S::Memory],
-            ],
-            side: vec![S::Tempo, S::Key],
-            stretch: vec![(S::Play, 65, 65)],
+            panes: Pane::Column(vec![
+                Pane::One(S::Overview).at(100),
+                sized(S::Track, 46),
+                Pane::row([S::Transport.into(), S::Functions.into()]).at(100),
+                line.at(100),
+                Pane::row([S::Pads.into(), S::Fader.into(), S::Tempo.into()]).at(100),
+                more.at(100),
+            ]),
             hidden: vec![
                 E::LoopInOut,
                 E::LoopResize,
@@ -674,7 +709,6 @@ impl DeckLayout {
             ..Self::everything()
         };
         if four {
-            layout.set_shown(E::Header, false);
             layout.set_shown(E::Overview, false);
         }
         layout
@@ -693,11 +727,11 @@ impl DeckLayout {
 
     /// Whether any of a section's controls is shown.
     pub fn section_shown(&self, section: Section) -> bool {
-        section.elements().any(|e| self.is_shown(e))
+        matches!(section, Section::Space(..)) || section.elements().iter().any(|e| self.is_shown(*e))
     }
 
-    /// Drops duplicates and empty rows, and puts back sections a saved
-    /// layout lacks (where the full layout has them).
+    /// Makes the panes of a layout saved before there were any, drops
+    /// duplicates, and puts back sections a saved layout lacks.
     pub fn repair(&mut self) {
         // MT moved from the tempo panel to the transport buttons: shown in
         // its new place, whether or not it was hidden in the old one.
@@ -705,141 +739,91 @@ impl DeckLayout {
             self.set_shown(DeckElement::MasterTempo, true);
             self.mt_in_transport = true;
         }
+        let rows = std::mem::take(&mut self.old_rows);
+        let side = std::mem::take(&mut self.old_side);
+        let header = std::mem::take(&mut self.old_header);
+        let wide = std::mem::replace(&mut self.old_overview_wide, true);
+        if self.panes.is_empty() {
+            self.panes = if rows.iter().all(Vec::is_empty) {
+                Self::everything().panes
+            } else {
+                from_rows(rows, side, header, wide)
+            };
+        }
         let mut seen = Vec::new();
-        self.header.retain(|s| {
-            let new = s.fits_header() && !seen.contains(s);
-            seen.push(*s);
+        self.panes.keep(&mut |section| {
+            let new = !seen.contains(&section);
+            seen.push(section);
             new
         });
-        for row in &mut self.main {
-            row.retain(|s| {
-                let new = !seen.contains(s);
-                seen.push(*s);
-                new
-            });
-        }
-        self.side.retain(|s| {
-            let new = !seen.contains(s);
-            seen.push(*s);
-            new
-        });
-        self.main.retain(|row| !row.is_empty());
-        let everything = Self::everything();
         for section in Section::ALL.into_iter().filter(|s| !seen.contains(s)) {
-            if everything.header.contains(&section) {
-                self.header.push(section);
-                continue;
-            }
-            if everything.side.contains(&section) {
-                self.side.push(section);
-                continue;
-            }
-            // Next to a neighbour it has in the full layout, else on a row
-            // of its own.
-            let row = everything.main.iter().find(|row| row.contains(&section));
-            let placed = row.and_then(|row| {
-                let at = row.iter().position(|s| *s == section)?;
-                row.iter().enumerate().filter(|(i, _)| *i != at).find_map(|(i, neighbour)| {
-                    let r = self.main.iter().position(|r| r.contains(neighbour))?;
-                    let k = self.main[r].iter().position(|s| s == neighbour)?;
-                    Some((r, if i < at { k + 1 } else { k }))
-                })
-            });
-            match placed {
-                Some((r, k)) => self.main[r].insert(k, section),
-                None => self.main.push(vec![section]),
-            }
+            self.panes.insert_outside(section, Edge::Bottom);
         }
     }
 
-    fn remove(&mut self, section: Section) {
-        for row in &mut self.main {
-            row.retain(|s| *s != section);
-        }
-        self.side.retain(|s| *s != section);
-        self.header.retain(|s| *s != section);
-    }
-
-    /// Moves a section.
+    /// Moves a section, showing it if it was hidden.
     pub fn move_to(&mut self, section: Section, place: Place) {
-        if matches!(place, Place::Next { to, .. } if to == section)
-            || place == Place::Header && !section.fits_header()
-        {
-            return;
-        }
-        // Emptied rows are dropped only at the end, so row numbers hold.
-        self.remove(section);
         match place {
-            Place::Next { to, after } => {
-                let offset = usize::from(after);
-                if let Some(row) = self.main.iter_mut().find(|r| r.contains(&to)) {
-                    let at = row.iter().position(|s| *s == to).unwrap_or(0) + offset;
-                    row.insert(at, section);
-                } else if let Some(at) = self.side.iter().position(|s| *s == to) {
-                    self.side.insert(at + offset, section);
-                } else if let Some(at) = self.header.iter().position(|s| *s == to) {
-                    // Only what fits there; others go on a row of their own.
-                    if section.fits_header() {
-                        self.header.insert(at + offset, section);
-                    } else {
-                        self.main.push(vec![section]);
-                    }
-                } else {
-                    self.main.push(vec![section]);
-                }
-            }
-            Place::RowEnd(row) if row < self.main.len() => self.main[row].push(section),
-            Place::RowEnd(_) | Place::NewRow => self.main.push(vec![section]),
-            Place::SideEnd => self.side.push(section),
-            Place::Header => self.header.push(section),
+            Place::By(to, edge) => self.panes.insert(section, to, edge),
+            Place::Outside(edge) => self.panes.insert_outside(section, edge),
         }
-        self.main.retain(|row| !row.is_empty());
-    }
-
-    /// A section's size across and down (1.0 as usual).
-    pub fn size(&self, section: Section) -> (f32, f32) {
-        self.stretch
-            .iter()
-            .find(|s| s.0 == section)
-            .map_or((1.0, 1.0), |s| (f32::from(s.1) / 100.0, f32::from(s.2) / 100.0))
-    }
-
-    /// Sets a section's size across and down (each 0.5–2.0; 1.0 both ways
-    /// forgets it).
-    pub fn set_size(&mut self, section: Section, (x, y): (f32, f32)) {
-        self.stretch.retain(|s| s.0 != section);
-        let percent = |v: f32| (v.clamp(0.5, 2.0) * 100.0).round() as u16;
-        let (x, y) = (percent(x), percent(y));
-        if (x, y) != (100, 100) {
-            self.stretch.push((section, x, y));
+        if !self.section_shown(section) {
+            self.set_section_shown(section, true);
         }
     }
 
-    pub fn is_stacked(&self, section: Section) -> bool {
-        self.stacked.contains(&section)
-    }
-
-    pub fn set_stacked(&mut self, section: Section, stacked: bool) {
-        self.stacked.retain(|s| *s != section);
-        if stacked {
-            self.stacked.push(section);
-        }
+    /// An empty space to put somewhere.
+    pub fn new_space(&self) -> Section {
+        let used = self.panes.sections();
+        let free = (0..u8::MAX).find(|id| !used.iter().any(|s| matches!(s, Section::Space(i, _) if i == id)));
+        Section::Space(free.unwrap_or(u8::MAX), 150)
     }
 
     /// Hides (or shows again) all of a section's controls.
     pub fn set_section_shown(&mut self, section: Section, shown: bool) {
-        for element in section.elements() {
+        if matches!(section, Section::Space(..)) && !shown {
+            self.panes.remove(section);
+        }
+        for &element in section.elements() {
             self.set_shown(element, shown);
         }
     }
+}
+
+/// The panes of a layout of rows with a column beside them.
+/// (`wide`: the overview across all of it, on top).
+fn from_rows(rows: Vec<Vec<Section>>, side: Vec<Section>, header: Vec<Section>, wide: bool) -> Pane {
+    use Section as S;
+    // The overview was in the track's section, the fader in the tempo's.
+    let one = |section| match section {
+        S::Track if !wide => Pane::column([S::Track.into(), S::Overview.into()]),
+        S::Tempo => Pane::row([S::Fader.into(), S::Tempo.into()]),
+        other => Pane::One(other),
+    };
+    // Saved before the line under the name was: its buttons were in rows.
+    let header = if header.is_empty() { vec![S::Transport, S::Functions] } else { header };
+    let rows = rows.into_iter().map(|row| row.into_iter().filter(|s| !header.contains(s)).collect());
+    let rows: Vec<Vec<S>> = rows.filter(|row: &Vec<S>| !row.is_empty()).collect();
+    let (top, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.contains(&S::Track));
+    let row = |row: Vec<S>| Pane::row(row.into_iter().map(one));
+    // The transport has the most buttons.
+    let share = |s: &S| if *s == S::Transport { 250 } else { 100 };
+    let header = Pane::Row(header.iter().map(|s| Pane::One(*s).at(share(s))).collect());
+    let main = Pane::column(std::iter::once(header).chain(rest.into_iter().map(row)));
+    // The tempo stands beside the title too, not only beside the buttons.
+    let main = Pane::column(top.into_iter().map(row).chain([main]));
+    let body = if side.is_empty() {
+        main
+    } else {
+        Pane::Row(vec![main.at(250), Pane::column(side.into_iter().map(one)).at(60)])
+    };
+    if wide { Pane::column([S::Overview.into(), body]) } else { body }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The overview goes across the top of the deck unless turned off, also
-    /// in layouts saved before that could be chosen; turned off, it stays.
     /// MT, hidden while it was in the tempo panel, shows with the transport
     /// buttons once; hidden there later, it stays hidden.
     #[test]
@@ -847,23 +831,11 @@ mod tests {
         let mut old: DeckLayout = toml::from_str("hidden = [\"MasterTempo\"]").unwrap();
         old.repair();
         assert!(old.is_shown(DeckElement::MasterTempo) && old.mt_in_transport);
-        assert!(Section::Transport.lines()[0].contains(&DeckElement::MasterTempo));
+        assert!(Section::Transport.elements().contains(&DeckElement::MasterTempo));
         old.set_shown(DeckElement::MasterTempo, false);
         let mut again: DeckLayout = toml::from_str(&toml::to_string(&old).unwrap()).unwrap();
         again.repair();
         assert!(!again.is_shown(DeckElement::MasterTempo));
-    }
-
-    #[test]
-    fn the_overview_is_wide_unless_turned_off() {
-        assert!(DeckLayout::default().overview_wide && DeckLayout::four_decks().overview_wide);
-        let saved_before: DeckLayout = toml::from_str("header_right = true").unwrap();
-        assert!(saved_before.overview_wide);
-        let off = DeckLayout { overview_wide: false, ..DeckLayout::default() };
-        let back: DeckLayout = toml::from_str(&toml::to_string(&off).unwrap()).unwrap();
-        assert!(!back.overview_wide);
-        let on = toml::to_string(&DeckLayout::default()).unwrap();
-        assert!(!on.contains("overview_wide"), "the default isn't written");
     }
 
     #[test]
@@ -888,8 +860,8 @@ mod tests {
     #[test]
     fn groups_are_sections() {
         for (_, elements) in DeckElement::GROUPS {
-            let section = Section::ALL.into_iter().find(|s| s.elements().any(|e| e == elements[0]));
-            let own: Vec<DeckElement> = section.unwrap().elements().collect();
+            let section = Section::ALL.into_iter().find(|s| s.elements().contains(&elements[0]));
+            let own: Vec<DeckElement> = section.unwrap().elements().to_vec();
             assert!(elements.iter().all(|e| own.contains(e)) && own.len() == elements.len(), "{elements:?}");
         }
     }
@@ -911,7 +883,7 @@ mod tests {
 
     #[test]
     fn sections_hold_every_element_once() {
-        let all: Vec<DeckElement> = Section::ALL.iter().flat_map(|s| s.elements()).collect();
+        let all: Vec<DeckElement> = Section::ALL.iter().flat_map(|s| s.elements().iter().copied()).collect();
         assert_eq!(all.len(), DeckElement::ALL.len());
         assert!(DeckElement::ALL.iter().all(|e| all.contains(e)));
     }
@@ -927,17 +899,16 @@ mod tests {
     #[test]
     fn moving_sections() {
         use Section as S;
-        let mut layout = DeckLayout::everything();
-        layout.move_to(S::Memory, Place::Next { to: S::Loop, after: true });
-        assert_eq!(layout.main[1], vec![S::Loop, S::Memory]);
-        assert_eq!(layout.main[2], vec![S::Jump]);
-        layout.move_to(S::Tempo, Place::NewRow);
-        assert_eq!(layout.main.last().unwrap(), &vec![S::Tempo]);
-        assert_eq!(layout.side, vec![S::Play, S::Key]);
-        // A row left empty goes.
-        layout.move_to(S::Jump, Place::SideEnd);
-        assert!(!layout.main.iter().any(|r| r.is_empty()));
-        assert_eq!(layout.side.last(), Some(&S::Jump));
+        let mut layout = DeckLayout::simple();
+        assert!(!layout.section_shown(S::Loop));
+        layout.move_to(S::Loop, Place::By(S::Pads, Edge::Top));
+        assert!(layout.section_shown(S::Loop));
+        let order = layout.panes.sections();
+        let at = |s| order.iter().position(|o| *o == s).unwrap();
+        assert_eq!(at(S::Loop) + 1, at(S::Pads));
+        layout.move_to(S::Jump, Place::Outside(Edge::Bottom));
+        assert_eq!(layout.panes.sections().last(), Some(&S::Jump));
+        assert_eq!(layout.panes.sections().len(), S::ALL.len());
         layout.set_section_shown(S::Pads, false);
         assert!(!layout.section_shown(S::Pads));
     }
@@ -946,73 +917,48 @@ mod tests {
     fn repair_puts_back_missing_sections() {
         use Section as S;
         let mut layout = DeckLayout {
-            main: vec![vec![S::Loop, S::Loop]],
-            side: vec![],
-            header: vec![],
-            header_right: true,
-            stretch: vec![],
-            hidden: vec![],
-            stacked: vec![],
-            overview_wide: true,
-            mt_in_transport: true,
+            panes: Pane::row([S::Loop.into(), S::Loop.into()]),
+            ..DeckLayout::everything()
         };
         layout.repair();
-        assert_eq!(layout.main[0], vec![S::Loop]);
-        let all: usize =
-            layout.main.iter().map(Vec::len).sum::<usize>() + layout.side.len() + layout.header.len();
-        assert_eq!(all, Section::ALL.len());
-        assert!(layout.side.contains(&S::Tempo));
-        // One the full layout has by another goes back next to it.
-        let mut layout = DeckLayout::everything();
-        layout.remove(S::Memory);
-        layout.repair();
-        assert_eq!(layout.main[2], vec![S::Jump, S::Memory]);
+        let mut all = layout.panes.sections();
+        assert_eq!(all[0], S::Loop);
+        all.sort_by_key(|s| S::ALL.iter().position(|o| o == s));
+        assert_eq!(all, S::ALL);
     }
 
-    /// Transport and SHIFT / GATE / GRID go by EJECT by default (layouts
-    /// saved before too); only they can go there, and they can leave.
+    /// Layouts saved as rows with a column beside them keep their order.
     #[test]
-    fn the_header_takes_the_transport() {
+    fn old_layouts_become_panes() {
         use Section as S;
-        assert_eq!(DeckLayout::default().header, vec![S::Transport, S::Functions]);
-        // Saved before the header was: theirs come off the rows.
-        let saved = r#"{"main":[["Track"],["Play","Transport","Functions"],["Loop"],["Jump","Memory"],["Pads"]],"side":["Tempo","Key"],"hidden":[]}"#;
+        let saved = r#"{"main":[["Track"],["Loop"],["Jump","Memory"],["Pads"]],"side":["Tempo","Play","Key"],"header":["Transport","Functions"],"header_right":true,"stretch":[["Pads",120,100]],"hidden":["Slip"]}"#;
         let mut layout: DeckLayout = serde_json::from_str(saved).unwrap();
         layout.repair();
-        assert_eq!(layout.header, vec![S::Transport, S::Functions]);
-        assert_eq!(layout.main[1], vec![S::Play]);
-        // Nothing else goes there.
-        layout.move_to(S::Loop, Place::Header);
-        assert!(!layout.header.contains(&S::Loop));
-        layout.move_to(S::Loop, Place::Next { to: S::Transport, after: true });
-        assert!(!layout.header.contains(&S::Loop));
-        // Moved away, and back.
-        layout.move_to(S::Transport, Place::NewRow);
-        assert_eq!(layout.header, vec![S::Functions]);
-        assert_eq!(layout.main.last().unwrap(), &vec![S::Transport]);
-        layout.move_to(S::Transport, Place::Header);
-        assert_eq!(layout.header, vec![S::Functions, S::Transport]);
-        // Saved moved away, it stays away.
-        layout.move_to(S::Functions, Place::SideEnd);
-        let mut again: DeckLayout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(
+            layout.panes.sections(),
+            [
+                S::Overview,
+                S::Track,
+                S::Transport,
+                S::Functions,
+                S::Loop,
+                S::Jump,
+                S::Memory,
+                S::Pads,
+                S::Fader,
+                S::Tempo,
+                S::Play,
+                S::Key
+            ]
+        );
+        assert!(!layout.is_shown(DeckElement::Slip));
+        let mut again: DeckLayout = toml::from_str(&toml::to_string(&layout).unwrap()).unwrap();
         again.repair();
-        assert_eq!(again.header, vec![S::Transport]);
-    }
-
-    /// A section's size: kept in percent, within 50–200 %, 100 % forgotten.
-    #[test]
-    fn section_sizes() {
-        use Section as S;
-        let mut layout = DeckLayout::default();
-        assert_eq!(layout.size(S::Pads), (1.0, 1.0));
-        layout.set_size(S::Pads, (1.25, 1.0));
-        layout.set_size(S::Tempo, (9.0, 0.1));
-        assert_eq!(layout.size(S::Pads), (1.25, 1.0));
-        assert_eq!(layout.size(S::Tempo), (2.0, 0.5));
-        layout.set_size(S::Pads, (1.0, 1.0));
-        assert_eq!(layout.stretch, vec![(S::Tempo, 200, 50)]);
-        let again: DeckLayout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
-        assert_eq!(again.size(S::Tempo), (2.0, 0.5));
+        assert_eq!(again, layout);
+        // Hardly anything saved: the usual one.
+        let mut bare: DeckLayout = toml::from_str("hidden = []").unwrap();
+        bare.repair();
+        assert_eq!(bare.panes, DeckLayout::everything().panes);
     }
 
     /// A built-in preset is a whole layout: loading it from the config

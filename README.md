@@ -1,18 +1,38 @@
 # RofLoxBox
 
-A DJ app for macOS, Windows and Linux, written in Rust: two or four decks,
-a full mixer with effects, live stems, track sections you can play and
-queue, a library that is your rekordbox library and works with Pioneer DJ /
-AlphaTheta gear, and a recorder that keeps every move of a set so you can
-fix it afterwards in a small DAW. No subscriptions,
-accounts, telemetry or ads. See [PLAN.md](PLAN.md) for scope, ground rules
-and roadmap.
+A free DJ app for Windows, macOS and Linux: two or four decks, a full mixer
+with effects, live stems, track sections you can play and queue, and a
+library that is your rekordbox library. No subscriptions, accounts, telemetry
+or ads.
 
-![Performance view: two decks with sectioned waveforms, pads and the library](docs/screenshots/performance.png)
-*Performance view*
+<p align="center">
+  <a href="https://github.com/roflox/RofLoxBox/releases/latest/download/RofLoxBox-windows-x64-setup.exe"><img src="docs/buttons/windows.svg" alt="Download for Windows" height="68"></a>
+  <a href="https://github.com/roflox/RofLoxBox/releases/latest/download/RofLoxBox-macos.dmg"><img src="docs/buttons/macos.svg" alt="Download for macOS" height="68"></a>
+  <a href="https://github.com/roflox/RofLoxBox/releases/latest/download/RofLoxBox-linux-arm64.tar.gz"><img src="docs/buttons/linux.svg" alt="Download for Linux" height="68"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/roflox/RofLoxBox/releases/latest"><img src="https://img.shields.io/github/v/release/roflox/RofLoxBox?label=latest%20version" alt="Latest version"></a><br>
+  The buttons always get the latest version.
+  <a href="https://github.com/roflox/RofLoxBox/releases/latest">What's in it, and other files</a> ·
+  <a href="https://github.com/roflox/RofLoxBox/releases">older versions</a>
+</p>
 
-![EDIT view](docs/screenshots/edit.png)
-*EDIT view*
+- **Windows** may warn that the app is unknown, because it isn't signed:
+  **More info → Run anyway**.
+- **macOS**: drag the app into Applications, then right-click it → **Open**
+  the first time.
+- **Linux**: the download is for ARM64. On an Intel or AMD computer,
+  [build it yourself](#building-and-running).
+
+**Coming from rekordbox?** [Back up your library first](#disclaimer-back-up-your-rekordbox-library-first).
+
+![Two decks playing, with colored hot cues, sections and the library](docs/screenshots/performance.png)
+
+**Contents:** [Views and skins](#views-and-skins) ·
+[Decks](#decks) · [Sections](#sections) · [Mixer and effects](#mixer-and-effects) ·
+[Stems](#stems) · [Library](#library) · [Layout editing](#layout-editing) ·
+[Controllers](#controllers-and-keyboard) · [Recording and EDIT](#recording-and-edit-mode-work-in-progress) ·
+[Building](#building-and-running)
 
 ## Disclaimer: back up your rekordbox library first
 
@@ -42,6 +62,28 @@ changes back to rekordbox**, make a backup of the library in rekordbox:
 the first start, sections and queuing, cues by sections, stems, EDIT and
 controllers.
 
+### Views and skins
+
+Pick a ready-made view, for two or four decks, and make it yours from there.
+The first start shows each one with example tracks loaded; later they are
+under **View → View presets**.
+
+![Choosing a view and colors at the first start](docs/screenshots/setup.png)
+*The first start: a view, colors and corners*
+
+| Serato style: Vertical | Serato style: Stack |
+| --- | --- |
+| ![Upright waveforms between two platters](docs/screenshots/serato-vertical.png) | ![Decks in rows with their waveforms beside them, and a big library](docs/screenshots/serato-stack.png) |
+
+![Four decks with every control](docs/screenshots/four-decks.png)
+*Everything, with four decks*
+
+Six **skins**, each with square, slightly rounded or round corners, dark or
+light (**Settings → View**):
+
+![Neon, Midnight, Ember, Forest, Carbon, and Original in light](docs/screenshots/skins.jpg)
+*Neon, Midnight, Ember; Forest, Carbon, and Original in light*
+
 ### Decks
 
 - Two or four decks with scrolling and overview waveforms (rekordbox's RGB
@@ -60,6 +102,8 @@ controllers.
 - The track overview runs across the whole deck, at its top.
 
 ### Sections
+
+![Waveforms and overviews with their sections and hot cues](docs/screenshots/sections.png)
 
 - Every track is split into **sections** (intro, build-up, drop, break,
   outro), shown on the waveforms and as labels under the overview. They
@@ -97,6 +141,8 @@ controllers.
   there, drag the cue to move it. Memory cues too, also one at every section
   or before every drop (**Add memory cue**, *every*, *Any section*). A
   Build/Drop leading into a drop can count as part of it.
+
+  ![The cue template window, with six colored hot cues placed by sections](docs/screenshots/cue-templates.png)
 
 ### Mixer and effects
 
@@ -171,11 +217,23 @@ The screen is yours to arrange, all from the **View** menu:
   which parts of the mixer and FX strip appear.
 - **Deck elements**: tick which controls each deck shows (separately for
   the 2-deck and 4-deck layouts).
-- **Edit deck layout (drag elements)**: drag a control onto another (left or
-  right half), onto **+** at the end of a row or the side column, onto
-  **New row**, or onto **Hide**. In the same mode, drag the decks, the
-  waveforms or the mixer by their bar onto an edge of another block to
-  rearrange the whole screen (or pick one under **Screen arrangement**).
+- **Edit deck layout (drag sections)**:
+  - Drag a section to an edge of another one, or of the whole deck: what
+    lights up is where it lands. The right deck mirrors the left.
+  - Drag the lines between sections to resize them; double-click for the usual
+    size.
+  - The strip on top has the hidden sections, to drag in, and a place to drag
+    one to hide it. Sections a small deck has no room for are orange there.
+  - **Empty space** in the strip goes between sections like one: what is
+    between two of them stays there with room around it, in any window.
+  - Drag the decks, the waveforms or the mixer by their bar onto an edge of
+    another block to rearrange the whole screen (or pick one under **Screen
+    arrangement**).
+
+  ![Editing the layout: outlined sections, lines to drag and the strip on top](docs/screenshots/layout.png)
+- At the bottom of **Deck elements**: the space between sections, CUE over
+  Play, buttons that fill the deck, mirroring the right deck, and the tempo as
+  a white platter instead of the ring.
 - **View presets**: save the current view under a name and switch between
   views in one click. **Export presets…** writes them to a file and
   **Import presets…** reads them back, to keep them safe or take them to
@@ -230,6 +288,8 @@ played (the tracks, every knob, fader, button and jog movement, sync, beat
 grids) and the stems the decks used. Settings → Audio → **Replay a
 session…** plays a session through the mixer again, and it comes out
 identical to the recording, sample for sample.
+
+![EDIT view: a recorded mix of two decks with its automation lanes](docs/screenshots/edit.png)
 
 **EDIT** in the top bar turns the app into a little DAW for a recorded set.
 Open a session:
@@ -301,6 +361,8 @@ Open a session:
 
 ## Building and running
 
+See [PLAN.md](PLAN.md) for scope, ground rules and roadmap.
+
 ```sh
 cargo run --release -p rofloxbox-app   # the app
 cargo test
@@ -349,7 +411,9 @@ changes to the app is marked as the version they will become:
 GitHub's machines when started by hand (Actions → Release → Run workflow)
 and publishes them as the release `v0.<n>.0`, with their SHA-256 sums.
 `scripts/publish-release.sh` uploads the builds of the pushed commit
-(`v0.<n>.0`) from `target/dist/` yourself; with `--dev` it publishes the
+(`v0.<n>.0`) from `target/dist/` yourself. Both also upload each installer under
+a name without the version (`RofLoxBox-macos.dmg`), which the download buttons
+on top of this page point at. With `--dev` it publishes the
 `-dev` builds (uncommitted changes included) as a pre-release, and
 `--draft` keeps either hidden until you publish it. Needs the GitHub CLI
 (`brew install gh && gh auth login`) and the commit pushed.

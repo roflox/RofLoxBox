@@ -232,66 +232,63 @@ pub fn lit_button_sized(
     text_size: f32,
     padding: f32,
 ) -> Response {
-    lit_button_stretched(ui, label, on, accent, text_size, padding, None)
-}
-
-/// [`lit_button_sized`] stretched across: `(by, at least)` makes it `by`
-/// times its usual width (never narrower than its text), and at least
-/// `at least` wide, whatever its height. Without, it is at least as wide
-/// as it is tall.
-pub fn lit_button_stretched(
-    ui: &mut Ui,
-    label: Text,
-    on: bool,
-    accent: Color32,
-    text_size: f32,
-    padding: f32,
-    stretch: Option<(f32, f32)>,
-) -> Response {
     let font = FontId::proportional(text_size);
     let width =
         ui.painter().one_line(label.clone(), font.clone(), Color32::WHITE).size().x;
-    // At least a button's height (the decks' sections set it); stretched
-    // ones as short as their text allows.
-    let least = if stretch.is_some() { text_size + 4.0 } else { text_size + 8.0 };
-    let height = least.max(ui.spacing().interact_size.y);
-    let wide = match stretch {
-        Some((by, least)) => ((width + padding) * by).max(width + 4.0).max(least),
-        None => (width + padding).max(height),
-    };
-    // At least its text's size; filling its cell in a justified layout
-    // (the decks' grid).
-    let (rect, response) = ui.allocate_at_least(vec2(wide, height), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let enabled = ui.is_enabled();
-        let hovered = response.hovered() && enabled;
-        let pressed = response.is_pointer_button_down_on() && enabled;
-        let visuals = ui.visuals();
-        let state = match (pressed, hovered) {
-            (true, _) => &visuals.widgets.active,
-            (false, true) => &visuals.widgets.hovered,
-            _ => &visuals.widgets.inactive,
-        };
-        let fill = if on { accent.gamma_multiply(0.25) } else { state.bg_fill };
-        let outline = if on { accent } else { state.bg_stroke.color };
-        let text = if !enabled {
-            visuals.weak_text_color()
-        } else if on {
-            accent.lerp_to_gamma(visuals.strong_text_color(), 0.35)
-        } else {
-            visuals.text_color()
-        };
-        let painter = ui.painter();
-        painter.rect(
-            rect,
-            crate::skin::corner(3.0),
-            fill,
-            Stroke::new(1.0_f32, outline),
-            StrokeKind::Inside,
-        );
-        painter.write(rect.center(), Align2::CENTER_CENTER, label, font, text);
-    }
+    let height = (text_size + 8.0).max(ui.spacing().interact_size.y);
+    let size = vec2((width + padding).max(height), height);
+    let (rect, response) = ui.allocate_at_least(size, Sense::click());
+    paint_lit_button(ui, rect, &response, label, on, accent, font);
     response
+}
+
+/// A lit button filling the place it is given, its text as large as fits.
+pub fn lit_button_filling(ui: &mut Ui, label: Text, on: bool, accent: Color32) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(ui.available_size(), Sense::click());
+    let usual = (rect.height() * 0.6).clamp(8.0, 12.0);
+    let font = FontId::proportional(usual);
+    let width = ui.painter().one_line(label.clone(), font, Color32::WHITE).size().x;
+    let fit = ((rect.width() - 4.0) / width.max(1.0)).min(1.0);
+    let font = FontId::proportional((usual * fit).max(6.0));
+    paint_lit_button(ui, rect, &response, label, on, accent, font);
+    response
+}
+
+fn paint_lit_button(
+    ui: &Ui,
+    rect: Rect,
+    response: &Response,
+    label: Text,
+    on: bool,
+    accent: Color32,
+    font: FontId,
+) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let enabled = ui.is_enabled();
+    let hovered = response.hovered() && enabled;
+    let pressed = response.is_pointer_button_down_on() && enabled;
+    let visuals = ui.visuals();
+    let state = match (pressed, hovered) {
+        (true, _) => &visuals.widgets.active,
+        (false, true) => &visuals.widgets.hovered,
+        _ => &visuals.widgets.inactive,
+    };
+    let fill = if on { accent.gamma_multiply(0.25) } else { state.bg_fill };
+    let outline = if on { accent } else { state.bg_stroke.color };
+    let text = if !enabled {
+        visuals.weak_text_color()
+    } else if on {
+        accent.lerp_to_gamma(visuals.strong_text_color(), 0.35)
+    } else {
+        visuals.text_color()
+    };
+    let painter = ui.painter();
+    let outline = Stroke::new(1.0_f32, outline);
+    painter.rect(rect, crate::skin::corner(3.0), fill, outline, StrokeKind::Inside);
+    painter.write(rect.center(), Align2::CENTER_CENTER, label, font, text);
 }
 
 /// What a round transport button shows.
