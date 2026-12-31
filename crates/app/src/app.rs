@@ -10,6 +10,7 @@ mod deck_view;
 mod explorer_view;
 mod history;
 mod hotplug;
+mod back_to_back;
 mod keyboard;
 mod library_tree;
 mod missing_files;
@@ -20,6 +21,7 @@ mod session;
 mod setup;
 mod status_bar;
 mod transfer;
+mod two_libraries;
 mod stems_view;
 mod waveform_handles;
 
@@ -44,7 +46,7 @@ use crate::gui::{
 
 use crate::browser::{Row, TableOptions, sort_rows, track_table};
 use crate::config::{AudioQuality, Config};
-use crate::controller::Controller;
+use crate::controller::{Controller, DjDecks};
 use crate::tour::{Tag as _, Target};
 use crate::deck::{
     AT_CUE, BEAT_JUMPS, Deck, DeckPrefs, HOT_CUES, LoopEdge, display_key, key_sync_shift,
@@ -131,6 +133,11 @@ pub struct RofLoxBoxApp {
     sync_sent: Option<(Option<usize>, [bool; DECKS])>,
     offsets_sent: [Option<f64>; DECKS],
     crossfader: f32,
+    /// The second DJ's, for decks 3 and 4 back to back.
+    second_crossfader: f32,
+    /// What the engine was last told of the second DJ's decks (None: not
+    /// since it started).
+    second_sent: Option<Option<rofloxbox_audio::SecondDj>>,
     master_volume: f32,
     headphone_mix: f32,
     headphone_volume: f32,
@@ -153,7 +160,15 @@ pub struct RofLoxBoxApp {
     /// More tracks selected along with `selected` (see `selection`).
     marked: std::collections::HashSet<usize>,
     focus: Focus,
-    controller: Controller,
+    /// Where the other DJ is in the library (see `two_libraries`), the half
+    /// in the fields above now, and the half the keys work.
+    other_library: two_libraries::OtherLibrary,
+    library_side: usize,
+    keys_library: usize,
+    /// The controllers: the second only while two DJs play back to back.
+    controllers: [Controller; 2],
+    /// The one whose mapping the Controller window shows.
+    edited: usize,
     show_controller: bool,
     show_prefs: bool,
     prefs_tab: PrefsTab,
@@ -322,6 +337,8 @@ impl RofLoxBoxApp {
             sync_sent: None,
             offsets_sent: [None; DECKS],
             crossfader: 0.0,
+            second_crossfader: 0.0,
+            second_sent: None,
             master_volume: 0.8,
             headphone_mix: 0.0,
             headphone_volume: 0.8,
@@ -340,7 +357,11 @@ impl RofLoxBoxApp {
             selected: None,
             marked: Default::default(),
             focus: Focus::Tracks,
-            controller: Controller::default(),
+            controllers: Default::default(),
+            edited: 0,
+            other_library: Default::default(),
+            library_side: 0,
+            keys_library: 0,
             show_controller: std::env::var_os("ROFLOXBOX_SHOW_CONTROLLER").is_some(),
             show_prefs: std::env::var_os("ROFLOXBOX_SHOW_AUDIO").is_some()
                 || std::env::var_os("ROFLOXBOX_SHOW_PREFS").is_some()
@@ -488,12 +509,14 @@ impl RofLoxBoxApp {
             .collect();
         // Tests can force a port (for example a virtual test device).
         let forced = std::env::var("ROFLOXBOX_MIDI_PORT").ok();
+        let second = app.second_port();
         let port = forced
             .clone()
             .or_else(|| app.config.midi_port.clone().filter(|p| ports.contains(p)))
             .or_else(|| {
                 ports
                     .iter()
+                    .filter(|p| second.as_ref() != Some(*p))
                     .find(|p| {
                         rekordbox::find_for_port_with(p, &[crate::config::extra_mapping_dir()])
                             .is_some()
@@ -504,11 +527,12 @@ impl RofLoxBoxApp {
         app.note_ports(ports);
         if let Some(port) = port {
             if forced.is_some() {
-                app.controller.open(&port, &cc.egui_ctx);
+                app.controllers[0].open(&port, &cc.egui_ctx);
             } else {
-                app.connect_controller(&port, &cc.egui_ctx);
+                app.connect_controller(0, &port, &cc.egui_ctx);
             }
         }
+        app.start_back_to_back(&cc.egui_ctx);
         if record_to.is_some() {
             app.toggle_recording();
         }
@@ -595,8 +619,14 @@ impl RofLoxBoxApp {
                     deck.restore(&mut engine, position, playing);
                 }
                 self.effects.apply_all(&mut engine);
-                self.controller.set_jog_sender(engine.take_jog_sender());
+                let jogs = engine
+                    .take_jog_sender()
+                    .map(|sender| std::sync::Arc::new(std::sync::Mutex::new(sender)));
+                for controller in &mut self.controllers {
+                    controller.set_jog_sender(jogs.clone());
+                }
                 self.jog_resolution = None;
+                self.second_sent = None;
                 self.engine = Some(engine);
                 self.apply_preferences();
                 let Some(mut engine) = self.engine.take() else { return };
@@ -736,15 +766,33 @@ impl RofLoxBoxApp {
     /// controller's jog sends per turn, so a turn moves the same distance on
     /// every controller.
     fn sync_jog_resolution(&mut self) {
-        let steps = self.controller.mapping().jog_steps_per_turn();
-        for deck in &mut self.decks {
-            deck.jog_steps_per_turn = f64::from(steps);
+        let steps = self.controllers[0].mapping().jog_steps_per_turn();
+        for (index, deck) in self.decks.iter_mut().enumerate() {
+            let dj = self.config.dj_of(index);
+            let controller = &self.controllers[dj];
+            deck.jog_steps_per_turn = f64::from(controller.mapping().jog_steps_per_turn());
         }
         if let Some(engine) = self.engine.as_mut()
             && self.jog_resolution != Some(steps)
         {
             engine.send(Command::SetJogResolution(f64::from(steps)));
             self.jog_resolution = Some(steps);
+        }
+        self.sync_second_dj();
+    }
+
+    /// Tells the engine what the second DJ's decks have of their own.
+    fn sync_second_dj(&mut self) {
+        let second = self.config.back_to_back.then(|| rofloxbox_audio::SecondDj {
+            decks: self.config.deck_split.decks(1),
+            crossfader: self.config.has_crossfader().then_some(self.second_crossfader),
+            jog_steps_per_turn: f64::from(self.controllers[1].mapping().jog_steps_per_turn()),
+        });
+        if let Some(engine) = self.engine.as_mut()
+            && self.second_sent != Some(second)
+            && engine.send(Command::SetSecondDj(second))
+        {
+            self.second_sent = Some(second);
         }
     }
 
@@ -827,7 +875,8 @@ impl RofLoxBoxApp {
         let mut delete = None;
         let mut relink = None;
         // Controllers to link presets to: connected now, used before, linked.
-        let mut ports: Vec<String> = self.controller.port().map(str::to_owned).into_iter().collect();
+        let mut ports: Vec<String> =
+            self.controllers.iter().filter_map(|c| c.port().map(str::to_owned)).collect();
         ports.extend(self.config.midi_port.clone());
         ports.extend(self.config.layout_presets.iter().filter_map(|p| match &p.controller {
             Some(crate::layout::ControllerLink::Port(port)) => Some(port.clone()),
@@ -1002,8 +1051,8 @@ impl RofLoxBoxApp {
         let p = &self.config.prefs;
         rofloxbox_audio::channel_gain(
             d.volume,
-            d.side,
-            self.crossfader,
+            if self.config.has_crossfader() { d.side } else { CrossfaderSide::Thru },
+            if self.config.dj_of(deck) == 1 { self.second_crossfader } else { self.crossfader },
             p.crossfader_curve.engine(),
             p.fader_curve.engine(),
         )
@@ -1228,13 +1277,14 @@ impl RofLoxBoxApp {
 
     // Controller
 
-    fn apply_event(&mut self, event: ControlEvent, ctx: &egui::Context) {
+    /// Does what controller `from` asks.
+    fn apply_event(&mut self, from: usize, event: ControlEvent, ctx: &egui::Context) {
         // A switch put on another function: every flip is a press.
         if let Value::Switched(_) = event.value
             && !matches!(event.action, Action::Deck(_, DeckAction::HeadphoneCue))
         {
             for pressed in [true, false] {
-                self.apply_event(ControlEvent { value: Value::Pressed(pressed), ..event }, ctx);
+                self.apply_event(from, ControlEvent { value: Value::Pressed(pressed), ..event }, ctx);
             }
             return;
         }
@@ -1245,7 +1295,7 @@ impl RofLoxBoxApp {
                 let action = match event.value {
                     Value::Pressed(true) => {
                         let shown = self.shown_deck(d);
-                        let shift = self.controller.shift_held();
+                        let shift = self.controllers[from].shift_held();
                         let action = self.decks[shown].pad_mode.pad_action(pad, shift);
                         if let Some(action) = action {
                             self.pads_held.insert((d, pad), action);
@@ -1262,7 +1312,83 @@ impl RofLoxBoxApp {
                 self.apply_deck_event(d, action, event.value, ctx)
             }
             Action::Deck(..) => {}
+            Action::Global(action) if self.config.back_to_back => {
+                self.apply_dj_event(from, action, event.value);
+            }
             Action::Global(action) => self.apply_global_event(action, event.value),
+        }
+    }
+
+    /// Two DJs: what on a controller is its DJ's own stays with their two
+    /// decks; the rest (browsing, effects) both share, the last one to move
+    /// something wins. The master and the headphones are the first DJ's.
+    fn apply_dj_event(&mut self, dj: usize, action: GlobalAction, value: Value) {
+        use GlobalAction as G;
+        let own = DjDecks(self.config.deck_split.decks(dj));
+        let pressed = matches!(value, Value::Pressed(true));
+        match action {
+            G::MasterVolume | G::HeadphoneMix | G::HeadphoneVolume | G::MasterCue
+                if dj == 1 => {}
+            G::Crossfader if dj == 1 => {
+                if let Value::Absolute(v) = value {
+                    self.second_crossfader = v * 2.0 - 1.0;
+                    self.sync_second_dj();
+                }
+            }
+            G::WheelScratch if pressed => self.toggle_wheel_scratch(Some(own)),
+            G::CrossfaderStartPlayA
+            | G::CrossfaderStartPlayB
+            | G::CrossfaderStartCueA
+            | G::CrossfaderStartCueB
+                if pressed =>
+            {
+                self.crossfader_start(action, Some(own));
+            }
+            G::BrowseTurn
+            | G::BrowsePress
+            | G::BrowseBack
+            | G::BrowseForward
+            | G::BrowsePageUp
+            | G::BrowsePageDown
+            | G::BrowseTop
+            | G::BrowseBottom
+            | G::SwitchFocus => {
+                let side = self.library_of(dj);
+                self.in_library(side, |app| app.apply_global_event(action, value));
+            }
+            _ => self.apply_global_event(action, value),
+        }
+    }
+
+    /// Scratching with the whole wheel, on one DJ's decks or on all.
+    fn toggle_wheel_scratch(&mut self, own: Option<DjDecks>) {
+        let Some(engine) = self.engine.as_mut() else { return };
+        let of = |d: usize| own.is_none_or(|own| own.has(d));
+        // Off once all have it, so decks that differ come together.
+        let on = !self.decks.iter().enumerate().all(|(d, deck)| !of(d) || deck.wheel_scratch);
+        for (d, deck) in self.decks.iter_mut().enumerate() {
+            if of(d) && deck.wheel_scratch != on {
+                deck.toggle_wheel_scratch(engine);
+            }
+        }
+    }
+
+    /// The crossfader left an end: the decks of its other side start.
+    fn crossfader_start(&mut self, action: GlobalAction, own: Option<DjDecks>) {
+        use GlobalAction as G;
+        if !self.config.has_crossfader() {
+            return;
+        }
+        let Some(engine) = self.engine.as_mut() else { return };
+        let side = match action {
+            G::CrossfaderStartPlayA | G::CrossfaderStartCueA => CrossfaderSide::A,
+            _ => CrossfaderSide::B,
+        };
+        let play = matches!(action, G::CrossfaderStartPlayA | G::CrossfaderStartPlayB);
+        for (d, deck) in self.decks.iter_mut().enumerate() {
+            if deck.side == side && own.is_none_or(|own| own.has(d)) {
+                deck.fader_start(play, engine);
+            }
         }
     }
 
@@ -1270,8 +1396,10 @@ impl RofLoxBoxApp {
     /// layers for decks 3 and 4) with two decks on screen works the deck
     /// shown on each side (1 or 3, 2 or 4).
     fn shown_deck(&self, d: usize) -> usize {
-        let layers = self
-            .controller
+        if self.config.back_to_back {
+            return d; // its controller's own already
+        }
+        let layers = self.controllers[0]
             .mapping()
             .bindings
             .iter()
@@ -1293,26 +1421,11 @@ impl RofLoxBoxApp {
         // mixer channel controls do not switch layers. Controllers with DECK
         // buttons say so themselves: other messages arriving just after a
         // switch (for the deck left behind) must not switch back.
-        let mixer = matches!(
-            action,
-            A::Volume
-                | A::Trim
-                | A::EqLow
-                | A::EqMid
-                | A::EqHigh
-                | A::Filter
-                | A::HeadphoneCue
-                | A::CrossfaderAssignA
-                | A::CrossfaderAssignThru
-                | A::CrossfaderAssignB
-                | A::FaderStartPlay
-                | A::FaderStartCue
-        );
+        let mixer = action.is_channel();
         let deck_buttons = self
-            .controller
-            .mapping()
-            .bindings
+            .controllers
             .iter()
+            .flat_map(|controller| &controller.mapping().bindings)
             .any(|b| matches!(b.action, Action::Deck(_, A::Select)));
         let switches = if deck_buttons { action == A::Select } else { !mixer };
         if switches && (action != A::Select || pressed) && self.active_decks[d % 2] != d {
@@ -1325,7 +1438,10 @@ impl RofLoxBoxApp {
             (A::PlayPause, _) if pressed => return self.play_pause(d),
             (A::Sync, _) if pressed => return self.toggle_sync(d),
             (A::SyncMaster, _) if pressed => return self.make_master(d),
-            (A::Load, _) if pressed => return self.load_selected(d, ctx),
+            (A::Load, _) if pressed => {
+                let side = self.library_for_deck(d);
+                return self.in_library(side, |app| app.load_selected(d, ctx));
+            }
             (A::KeySync, _) if pressed => return self.key_sync(d),
             (A::TapBpm, _) if pressed => {
                 if let Some(bpm) = self.decks[d].tap_bpm() {
@@ -1589,13 +1705,7 @@ impl RofLoxBoxApp {
         let fx = &mut self.effects;
         match (action, value) {
             (GlobalAction::MasterCue, _) if pressed => fx.toggle_master_cue(engine),
-            (GlobalAction::WheelScratch, _) if pressed => {
-                // Off once all have it, so decks that differ come together.
-                let on = !self.decks.iter().all(|deck| deck.wheel_scratch);
-                for deck in self.decks.iter_mut().filter(|deck| deck.wheel_scratch != on) {
-                    deck.toggle_wheel_scratch(engine);
-                }
-            }
+            (GlobalAction::WheelScratch, _) if pressed => self.toggle_wheel_scratch(None),
             (GlobalAction::ColorFxOn, _) if pressed => fx.toggle_color(engine),
             (GlobalAction::ColorFxSelect, _) if pressed => fx.next_color(engine),
             (GlobalAction::FxDepth, Value::Absolute(v)) => fx.depth = v,
@@ -1623,17 +1733,7 @@ impl RofLoxBoxApp {
                 | GlobalAction::CrossfaderStartCueA
                 | GlobalAction::CrossfaderStartCueB,
                 _,
-            ) if pressed => {
-                use GlobalAction as G;
-                let side = match action {
-                    G::CrossfaderStartPlayA | G::CrossfaderStartCueA => CrossfaderSide::A,
-                    _ => CrossfaderSide::B,
-                };
-                let play = matches!(action, G::CrossfaderStartPlayA | G::CrossfaderStartPlayB);
-                for deck in self.decks.iter_mut().filter(|d| d.side == side) {
-                    deck.fader_start(play, engine);
-                }
-            }
+            ) if pressed => self.crossfader_start(action, None),
             (GlobalAction::Crossfader, Value::Absolute(v)) => {
                 self.crossfader = v * 2.0 - 1.0;
                 engine.send(Command::SetCrossfader(self.crossfader));
@@ -1914,7 +2014,8 @@ impl eframe::App for RofLoxBoxApp {
         self.mixing_keys(ctx, performing);
         self.poll_update(ctx);
         if performing {
-            self.library_keys(ctx);
+            let side = if self.config.back_to_back { self.keys_library } else { 0 };
+            self.in_library(side, |app| app.library_keys(ctx));
         }
         // winit's window teardown can trip an AppKit exception on recent macOS;
         // nothing needs cleaning up, so leave directly.
@@ -1961,14 +2062,16 @@ impl eframe::App for RofLoxBoxApp {
                 self.autoplay = false;
             }
         }
-        for event in self.controller.poll() {
-            self.apply_event(event, ctx);
+        for from in 0..self.controllers.len() {
+            for event in self.controllers[from].poll() {
+                self.apply_event(from, event, ctx);
+            }
         }
         self.save_track_edits();
         self.track_history();
         self.poll_collection(ctx);
         self.poll_stems(ctx);
-        self.poll_explorer(ctx);
+        self.each_library(|app| app.poll_explorer(ctx));
         self.poll_usb(ctx);
         self.poll_replay(ctx);
         self.check_controllers(ctx);
@@ -1988,12 +2091,26 @@ impl eframe::App for RofLoxBoxApp {
         let scratching = (0..DECKS)
             .filter(|&d| self.decks[self.shown_deck(d)].wheel_scratch)
             .fold(0, |bits, d| bits | 1 << d);
-        self.controller.bypass_jog(adjusting | scratching);
         let modes: Vec<PadMode> = self.decks.iter().map(|d| d.pad_mode).collect();
-        self.controller.send_feedback(
-            |f| values.get(&f).copied().unwrap_or(0),
-            |deck| modes.get(deck).copied().unwrap_or_default(),
-        );
+        let scratches = |dj: usize| {
+            let own = DjDecks(self.config.deck_split.decks(dj));
+            let mut decks = self.decks.iter().enumerate().filter(|(d, _)| own.has(*d));
+            decks.all(|(_, deck)| deck.wheel_scratch)
+        };
+        let scratches = [0, 1].map(scratches);
+        let back_to_back = self.config.back_to_back;
+        for (controller, scratches) in self.controllers.iter_mut().zip(scratches) {
+            controller.bypass_jog(adjusting | scratching);
+            controller.send_feedback(
+                |f| match f {
+                    Feedback::Global(GlobalFeedback::WheelScratch) if back_to_back => {
+                        if scratches { 127 } else { 0 }
+                    }
+                    _ => values.get(&f).copied().unwrap_or(0),
+                },
+                |deck| modes.get(deck).copied().unwrap_or_default(),
+            );
+        }
 
         let busy = self
             .engine
@@ -2002,7 +2119,7 @@ impl eframe::App for RofLoxBoxApp {
             || self.decks.iter().any(|d| d.loading_title().is_some() || d.is_scratching());
         if busy {
             ctx.request_repaint();
-        } else if self.controller.has_output() {
+        } else if self.controllers.iter().any(Controller::has_output) {
             // Keep meters and LEDs fresh at a low rate.
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -2073,7 +2190,7 @@ impl eframe::App for RofLoxBoxApp {
             if self.config.library_detached && !fullscreen {
                 self.library_window(ctx);
             } else if rows {
-                egui::CentralPanel::default().show_in(ctx, |ui| self.library_ui(ui, ctx));
+                egui::CentralPanel::default().show_in(ctx, |ui| self.library_halves(ui, ctx));
                 filled = true;
             } else {
                 egui::TopBottomPanel::bottom("library")
@@ -2086,11 +2203,11 @@ impl eframe::App for RofLoxBoxApp {
                         // and what doesn't fit is cut off.
                         let rect = ui.available_rect_before_wrap();
                         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                        self.library_ui(&mut (&mut inside).into(), ctx);
+                        self.library_halves(&mut (&mut inside).into(), ctx);
                         ui.allocate_rect(rect, Sense::hover());
                     });
             }
-            self.reveal_playlist = false;
+            self.each_library(|app| app.reveal_playlist = false);
         }
         if rows {
             if !filled {
@@ -2106,7 +2223,7 @@ impl eframe::App for RofLoxBoxApp {
         }
         self.duplicate_dialog(ctx);
         self.delete_playlists_dialog(ctx);
-        self.add_folder_dialog(ctx);
+        self.each_library(|app| app.add_folder_dialog(ctx));
         self.forget_tracks_dialog(ctx);
         self.own_sections_dialogs(ctx);
         self.cue_color_menu(ctx);
@@ -2223,7 +2340,7 @@ impl RofLoxBoxApp {
             Condition::FourDecks => self.config.four_decks,
             Condition::RekordboxWriteOn => self.config.prefs.rekordbox_write,
             Condition::RekordboxWriteOff => !self.config.prefs.rekordbox_write,
-            Condition::ControllerConnected => self.controller.port().is_some(),
+            Condition::ControllerConnected => self.controllers[0].port().is_some(),
             Condition::NoAudioOutput => self.engine.is_none(),
             Condition::MacOs => cfg!(target_os = "macos"),
             Condition::Windows => cfg!(windows),
@@ -2440,10 +2557,13 @@ impl RofLoxBoxApp {
                     }
                 });
                 ui.separator();
-                let label = self
-                    .controller
-                    .port()
-                    .map_or_else(|| tr("🎛 Controller"), |p| keep!("🎛 {p}"));
+                let label = if self.config.back_to_back {
+                    let connected = self.controllers.iter().filter(|c| c.port().is_some()).count();
+                    keep!("B2B {connected}/2")
+                } else {
+                    let port = self.controllers[0].port();
+                    port.map_or_else(|| tr("🎛 Controller"), |p| keep!("🎛 {p}"))
+                };
                 ui.toggle_value(&mut self.show_controller, label).tour(Target::Controller);
                 ui.separator();
                 let mut stems = self.config.prefs.live_stems;
@@ -3103,7 +3223,7 @@ impl RofLoxBoxApp {
     fn mixer_ui(&mut self, ui: &mut Ui) {
         use crate::parts::MixerPart as P;
         let hidden = self.config.hidden_mixer_parts.clone();
-        let show = |part: P| !hidden.contains(&part);
+        let show = |part: P| !hidden.contains(&part); let has_crossfader = self.config.has_crossfader();
         // Up to five knobs are stacked per channel; they shrink when the
         // window is short so the fader and crossfader still fit.
         let knobs = [P::Trim, P::High, P::Mid, P::Low, P::Filter].into_iter().filter(|&p| show(p));
@@ -3268,7 +3388,10 @@ impl RofLoxBoxApp {
                                         ] {
                                             let text = RichText::new(label).small();
                                             if ui
-                                                .selectable_label(deck.side == side, text)
+                                                .add_enabled(
+                                                    has_crossfader,
+                                                    egui::Button::selectable(deck.side == side, text),
+                                                )
                                                 .on_hover_text(tr("Crossfader assign"))
                                                 .clicked()
                                             {
@@ -3364,9 +3487,34 @@ impl RofLoxBoxApp {
                 }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(keep!("A")).small());
-                    let width = (ui.available_width() - 30.0).clamp(120.0, 220.0);
-                    if crossfader(ui, &mut self.crossfader, width).changed() {
-                        engine.send(Command::SetCrossfader(self.crossfader));
+                    if !self.config.has_crossfader() {
+                        let width = (ui.available_width() - 30.0).clamp(120.0, 220.0);
+                        ui.add_enabled_ui(false, |ui| crossfader(ui, &mut 0.0, width))
+                            .response
+                            .on_hover_text(tr("Off: each DJ has both decks on one side of it"));
+                    } else if self.config.back_to_back {
+                        // One for each DJ, side by side.
+                        let [a, b] = [0, 1].map(|dj| {
+                            let [one, two] = self.config.deck_split.decks(dj).map(|d| d + 1);
+                            fill(tr("Crossfader of decks {} and {}"), &[&one, &two])
+                        });
+                        let width = ((ui.available_width() - 70.0) / 2.0).clamp(60.0, 180.0);
+                        if crossfader(ui, &mut self.crossfader, width)
+                            .on_hover_text(a)
+                            .changed()
+                        {
+                            engine.send(Command::SetCrossfader(self.crossfader));
+                        }
+                        ui.label(RichText::new(keep!("B")).small());
+                        ui.label(RichText::new(keep!("A")).small());
+                        // The engine hears of it with the next frame.
+                        crossfader(ui, &mut self.second_crossfader, width)
+                            .on_hover_text(b);
+                    } else {
+                        let width = (ui.available_width() - 30.0).clamp(120.0, 220.0);
+                        if crossfader(ui, &mut self.crossfader, width).changed() {
+                            engine.send(Command::SetCrossfader(self.crossfader));
+                        }
                     }
                     ui.label(RichText::new(keep!("B")).small());
                 });
@@ -3552,7 +3700,7 @@ impl RofLoxBoxApp {
                 self.config.library_detached = false;
                 return;
             }
-            egui::CentralPanel::default().show_in(ctx, |ui| self.library_ui(ui, ctx));
+            egui::CentralPanel::default().show_in(ctx, |ui| self.library_halves(ui, ctx));
             if ctx.input(|i| i.viewport().close_requested()) {
                 self.config.library_detached = false;
                 self.config.save();
@@ -3564,10 +3712,12 @@ impl RofLoxBoxApp {
         let focus_stroke =
             |focused: bool| if focused { Stroke::new(1.0_f32, crate::skin::accent()) } else { Stroke::NONE };
         let mut collection_load = None;
+        // Half a library leaves the tracks more of its width.
+        let sidebar = if self.config.back_to_back { 190.0 } else { 240.0 };
         ui.horizontal_top(|ui| {
             // The sidebar sits in a horizontal row; give it its own top-down layout.
             ui.allocate_ui_with_layout(
-                vec2(240.0, ui.available_height()),
+                vec2(sidebar, ui.available_height()),
                 Layout::top_down(Align::Min),
                 |ui| {
                     egui::Frame::new()
@@ -3614,7 +3764,7 @@ impl RofLoxBoxApp {
         let mut usb_edit = None;
         let mut load: Option<(u32, usize)> = None;
         let mut double_clicked = None;
-        let shown = self.shown_decks();
+        let shown = self.library_decks();
         let rows = self.usb_rows();
         let loaded: Vec<Option<u32>> = self
             .decks
@@ -3783,7 +3933,7 @@ impl RofLoxBoxApp {
 
     /// A deck to load into by double-click: an empty one, else one not playing.
     fn free_deck(&self, loaded: &[Option<u32>]) -> Option<usize> {
-        let shown = self.shown_decks();
+        let shown = self.library_decks();
         shown.iter().copied().find(|&d| loaded[d].is_none() && self.decks[d].track.is_none()).or_else(|| {
             shown.iter().copied().find(|&d| !self.engine.as_ref().is_some_and(|e| e.is_playing(d)))
         })
@@ -4032,7 +4182,7 @@ impl RofLoxBoxApp {
     /// The dead zone of each mapped fader and knob, the faders first.
     fn dead_zones(&mut self, ui: &mut egui::Ui) {
         use rofloxbox_control::{DeckAction as D, GlobalAction as G};
-        let mapping = self.controller.mapping();
+        let mapping = self.controllers[self.edited].mapping();
         let mut controls: Vec<(Action, u8)> = Action::all()
             .into_iter()
             .filter(|a| a.kind() == ActionKind::Absolute && mapping.binding_for(*a).is_some())
@@ -4067,7 +4217,7 @@ impl RofLoxBoxApp {
             });
         });
         if let Some((action, percent)) = changed {
-            self.controller.set_dead_zone(action, percent);
+            self.controllers[self.edited].set_dead_zone(action, percent);
         }
     }
 
@@ -4087,7 +4237,7 @@ impl RofLoxBoxApp {
             for (step, light) in PAD_STEPS.into_iter().enumerate() {
                 ui.label(keep!("{light}"));
                 for deck in 0..2 {
-                    let now = pad_step(self.controller.mapping(), deck, step);
+                    let now = pad_step(self.controllers[self.edited].mapping(), deck, step);
                     egui::ComboBox::from_id_salt(("pad step", deck, step))
                         .worded(now.map_or(keep!("—"), PadMode::label))
                         .choices(ui, |ui| {
@@ -4102,44 +4252,18 @@ impl RofLoxBoxApp {
             }
         });
         if let Some((deck, step, mode)) = chosen {
-            self.controller.set_pad_step(deck, step, mode);
+            self.controllers[self.edited].set_pad_step(deck, step, mode);
         }
     }
 
     fn controller_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_controller;
         egui::Window::new(tr("Controller")).open(&mut open).default_width(560.0).show_in(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let current = self.controller.port().unwrap_or(&tr("Not connected")).to_owned();
-                    let mut chosen = None;
-                    egui::ComboBox::from_id_salt("midi")
-                        .worded(data(current))
-                        .width(260.0)
-                        .choices(ui, |ui| {
-                            for port in input_ports() {
-                                if ui.selectable_label(false, data(&port)).clicked() {
-                                    chosen = Some(port);
-                                }
-                            }
-                        });
-                    if let Some(port) = chosen {
-                        self.connect_controller(&port, ctx);
-                    }
-                    if self.controller.port().is_some() && ui.button(tr("Disconnect")).clicked() {
-                        self.decline_controller();
-                    }
-                    if self.controller.port().is_some() {
-                        ui.label(if self.controller.has_output() {
-                            tr("LEDs: on")
-                        } else {
-                            tr("LEDs: no output port")
-                        });
-                    }
-                });
-                if let Some(err) = &self.controller.error {
+                self.controller_ports(ui, ctx);
+                if let Some(err) = &self.controllers[self.edited].error {
                     ui.colored_label(WARN, err);
                 }
-                if self.controller.port().is_none() {
+                if self.controllers[self.edited].port().is_none() {
                     ui.label(tr("Connect the controller by USB, then pick its MIDI port above."));
                     return;
                 }
@@ -4155,7 +4279,7 @@ impl RofLoxBoxApp {
                     .map(|model| fill(tr("{} (built-in)"), &[&data(model.to_string())]))
                     .chain(files.iter().map(|(name, _)| data(name)))
                     .collect();
-                let suggested = self.controller.port().and_then(|port| {
+                let suggested = self.controllers[self.edited].port().and_then(|port| {
                     rekordbox::find_for_port_with(port, &extra)
                         .and_then(|(name, _)| files.iter().position(|(n, _)| *n == name))
                         .map(|i| built_in.len() + i)
@@ -4185,15 +4309,15 @@ impl RofLoxBoxApp {
                     let add_missing =
                         ui.button(tr("Add missing only")).on_hover_text(tr("Add only what's missing")).clicked();
                     match built_in.get(i) {
-                        Some(model) if use_it => self.controller.use_built_in(model),
-                        Some(model) if add_missing => self.controller.add_missing_built_in(model),
+                        Some(model) if use_it => self.controllers[self.edited].use_built_in(model),
+                        Some(model) if add_missing => self.controllers[self.edited].add_missing_built_in(model),
                         Some(_) => {}
                         None => {
                             let path = &files[i - built_in.len()].1;
                             if use_it {
-                                self.controller.import_from(path);
+                                self.controllers[self.edited].import_from(path);
                             } else if add_missing {
-                                self.controller.import_missing_from(path);
+                                self.controllers[self.edited].import_missing_from(path);
                             }
                         }
                     }
@@ -4211,16 +4335,16 @@ impl RofLoxBoxApp {
                     .clicked()
                     && let Some(path) = rfd::FileDialog::new().add_filter(tr("MIDI mapping"), &["toml", "csv"]).pick_file()
                 {
-                    self.controller.import_from(&path);
+                    self.controllers[self.edited].import_from(&path);
                 }
-                let any = !self.controller.mapping().bindings.is_empty();
+                let any = !self.controllers[self.edited].mapping().bindings.is_empty();
                 if ui
                     .add_enabled(any, egui::Button::new(tr("Export mapping…")))
                     .on_hover_text(tr("Saves your mapping to a file, with its Shift buttons, lights and dead zones: to keep it safe or use it on another computer"))
                     .clicked()
                 {
                     // The port's name, without what a file name can't have.
-                    let port = self.controller.port().unwrap_or_default();
+                    let port = self.controllers[self.edited].port().unwrap_or_default();
                     let name = port.replace(|c: char| !(c.is_alphanumeric() || " -_".contains(c)), "_");
                     if let Some(path) = rfd::FileDialog::new()
                         .set_title(tr("Export MIDI mapping"))
@@ -4228,7 +4352,7 @@ impl RofLoxBoxApp {
                         .add_filter(tr("MIDI mapping"), &["toml"])
                         .save_file()
                     {
-                        self.controller.export_to(&path);
+                        self.controllers[self.edited].export_to(&path);
                     }
                 }
                 if ui
@@ -4241,32 +4365,32 @@ impl RofLoxBoxApp {
                     open_folder(&dir);
                 }
             });
-                if let Some(notice) = &self.controller.notice {
+                if let Some(notice) = &self.controllers[self.edited].notice {
                     ui.label(RichText::new(notice).small());
                 }
 
-                if self.controller.port().is_some_and(rofloxbox_control::numark::has_pad_steps) {
+                if self.controllers[self.edited].port().is_some_and(rofloxbox_control::numark::has_pad_steps) {
                     self.pad_steps(ui);
                 }
                 self.dead_zones(ui);
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                let count = self.controller.mapping().shift_controls.len();
+                let count = self.controllers[self.edited].mapping().shift_controls.len();
                 ui.label(fill(tr("Shift buttons: {}"), &[&(if count == 0 { tr("none") } else { data(count.to_string()) })]))
                     .on_hover_text(tr("Shift functions apply while Shift is held"));
                 if count > 0 {
-                    let held = self.controller.shift_held();
+                    let held = self.controllers[self.edited].shift_held();
                     ui.colored_label(if held { CUE_COLOR } else { ui.visuals().weak_text_color() }, if held { tr("Shift is on") } else { tr("Shift is off") });
                 }
                 if ui.small_button(tr("Learn Shift button")).clicked() {
-                    self.controller.learn_shift();
+                    self.controllers[self.edited].learn_shift();
                 }
                 if count > 0 && ui.small_button(tr("Clear")).clicked() {
-                    self.controller.clear_shift_controls();
+                    self.controllers[self.edited].clear_shift_controls();
                 }
             });
-                match self.controller.learning() {
+                match self.controllers[self.edited].learning() {
                     Some(action) => {
                         ui.horizontal(|ui| {
                         ui.colored_label(
@@ -4274,15 +4398,15 @@ impl RofLoxBoxApp {
                             fill(tr("Learning {}: move the control (hold Shift for a Shift combo)…"), &[&data(action.to_string())]),
                         );
                         if ui.button(tr("Cancel")).clicked() {
-                            self.controller.cancel_learn();
+                            self.controllers[self.edited].cancel_learn();
                         }
                     });
                     }
-                    None if self.controller.learning_shift() => {
+                    None if self.controllers[self.edited].learning_shift() => {
                         ui.horizontal(|ui| {
                             ui.colored_label(CUE_COLOR, tr("Press the button to use as Shift…"));
                             if ui.button(tr("Cancel")).clicked() {
-                                self.controller.cancel_learn();
+                                self.controllers[self.edited].cancel_learn();
                             }
                         });
                     }
@@ -4297,7 +4421,7 @@ impl RofLoxBoxApp {
                             .worded(tr("Filter functions, e.g. deck1 or loop"))
                             .desired_width(260.0),
                     );
-                    ui.label(fill(tr("{} controls, {} lights mapped"), &[&self.controller.mapping().bindings.len(), &self.controller.mapping().outputs.len()]));
+                    ui.label(fill(tr("{} controls, {} lights mapped"), &[&self.controllers[self.edited].mapping().bindings.len(), &self.controllers[self.edited].mapping().outputs.len()]));
                 });
                 let filter = self.action_filter.to_lowercase();
                 ScrollArea::vertical().max_height(360.0).show_in(ui, |ui| {
@@ -4306,8 +4430,7 @@ impl RofLoxBoxApp {
                             Action::all().into_iter().filter(|a| a.to_string().contains(&filter))
                         {
                             ui.label(data(action.to_string()));
-                            let bindings: Vec<_> = self
-                                .controller
+                            let bindings: Vec<_> = self.controllers[self.edited]
                                 .mapping()
                                 .bindings
                                 .iter()
@@ -4331,7 +4454,7 @@ impl RofLoxBoxApp {
                             }
                             ui.horizontal(|ui| {
                                 if ui.small_button(tr("Learn")).clicked() {
-                                    self.controller.learn(action);
+                                    self.controllers[self.edited].learn(action);
                                 }
                                 if !bindings.is_empty()
                                     && ui
@@ -4339,7 +4462,7 @@ impl RofLoxBoxApp {
                                         .on_hover_text(tr("Remove the binding"))
                                         .clicked()
                                 {
-                                    self.controller.unbind(action);
+                                    self.controllers[self.edited].unbind(action);
                                 }
                             });
                             if let (Some(b), ActionKind::Absolute) =
@@ -4347,7 +4470,7 @@ impl RofLoxBoxApp {
                             {
                                 let mut invert = b.invert;
                                 if ui.checkbox(&mut invert, tr("invert")).changed() {
-                                    self.controller.set_inverted(action, invert);
+                                    self.controllers[self.edited].set_inverted(action, invert);
                                 }
                             } else {
                                 ui.label(keep!(""));
@@ -4359,7 +4482,7 @@ impl RofLoxBoxApp {
                                     .on_hover_text(tr("While Shift is held"))
                                     .changed()
                                 {
-                                    self.controller.set_shifted(action, shift);
+                                    self.controllers[self.edited].set_shifted(action, shift);
                                 }
                             } else {
                                 ui.label(keep!(""));
@@ -4369,7 +4492,7 @@ impl RofLoxBoxApp {
                     });
                 });
                 ui.collapsing(tr("MIDI monitor"), |ui| {
-                    let controller = &mut self.controller;
+                    let controller = &mut self.controllers[self.edited];
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut controller.log_paused, tr("Pause"));
                         if ui.button(tr("Clear")).clicked() {

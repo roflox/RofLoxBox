@@ -548,16 +548,32 @@ impl RofLoxBoxApp {
         } else {
             (tr("Open in its own window"), tr("The library in a window of its own (for another screen)"))
         };
-        if ui.small_button(label).on_hover_text(hover).clicked() {
-            self.config.library_detached = !detached;
-            self.config.save();
-        }
+        ui.horizontal(|ui| {
+            if self.config.back_to_back {
+                // Whose controller works this half.
+                let sides = self.config.library_sides;
+                let djs: Vec<String> = (0..sides.len())
+                    .filter(|&dj| sides[dj] == self.library_side)
+                    .map(|dj| (dj + 1).to_string())
+                    .collect();
+                if !djs.is_empty() {
+                    ui.label(RichText::new(keep!("DJ {}", djs.join(" + "))).strong());
+                }
+                if self.library_side > 0 {
+                    return; // one button for both
+                }
+            }
+            if ui.small_button(label).on_hover_text(hover).clicked() {
+                self.config.library_detached = !detached;
+                self.config.save();
+            }
+        });
         let tree = ScrollArea::vertical()
             .id_salt("library tree")
             .auto_shrink([false, false])
             .min_scrolled_height(40.0);
         tree.show_in(ui, |ui| {
-            ui.set_width(230.0);
+            ui.set_width(if self.config.back_to_back { 180.0 } else { 230.0 });
             crate::widgets::scroll_while_dragging(ui);
             self.collection_section(ui);
             let roots: Vec<PathBuf> = self.libraries.iter().map(|l| l.root.clone()).collect();

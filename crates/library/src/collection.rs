@@ -355,6 +355,13 @@ pub struct Node {
     pub rekordbox: Option<String>,
 }
 
+impl Node {
+    /// The play history's folder.
+    fn is_history(&self) -> bool {
+        self.parent.is_none() && self.kind == NodeKind::Folder && self.name == HISTORY
+    }
+}
+
 /// Where playlists and folders are moved to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -574,7 +581,7 @@ impl Collection {
         let mut out: Vec<u32> = self
             .nodes
             .iter()
-            .filter(|n| n.parent.is_none() && n.kind == NodeKind::Folder && n.name == HISTORY)
+            .filter(|n| n.is_history())
             .map(|n| n.id)
             .collect();
         let mut i = 0;
@@ -647,7 +654,7 @@ impl Collection {
         let history_folder = self
             .nodes
             .iter()
-            .find(|n| n.parent.is_none() && n.kind == NodeKind::Folder && n.name == HISTORY)
+            .find(|n| n.is_history())
             .map(|n| n.id);
         let history = self
             .nodes
@@ -1588,7 +1595,7 @@ impl Collection {
         let folder = match self
             .nodes
             .iter()
-            .find(|n| n.parent.is_none() && n.kind == NodeKind::Folder && n.name == HISTORY)
+            .find(|n| n.is_history())
         {
             Some(folder) => folder.id,
             None => self.create(HISTORY, NodeKind::Folder, None),
@@ -1603,8 +1610,14 @@ impl Collection {
         }
     }
 
+    /// Whether `id` is the play history's folder.
+    pub fn is_history(&self, id: u32) -> bool {
+        self.node(id).is_some_and(Node::is_history)
+    }
+
     /// The tree with each folder's playlists and folders by name (folders
-    /// first), rather than in their own order: (depth, node).
+    /// first, the play history last), rather than in their own order: (depth,
+    /// node).
     pub fn tree_by_name(&self) -> Vec<(usize, &Node)> {
         fn walk<'a>(
             c: &'a Collection,
@@ -1613,7 +1626,9 @@ impl Collection {
             out: &mut Vec<(usize, &'a Node)>,
         ) {
             let mut children: Vec<&Node> = c.nodes.iter().filter(|n| n.parent == parent).collect();
-            children.sort_by_cached_key(|n| (n.kind != NodeKind::Folder, n.name.to_lowercase()));
+            children.sort_by_cached_key(|n| {
+                (n.is_history(), n.kind != NodeKind::Folder, n.name.to_lowercase())
+            });
             for node in children {
                 out.push((depth, node));
                 if node.kind == NodeKind::Folder {
@@ -1626,7 +1641,7 @@ impl Collection {
         out
     }
 
-    /// The tree in display order: (depth, node).
+    /// The tree in display order, the play history last: (depth, node).
     pub fn tree(&self) -> Vec<(usize, &Node)> {
         fn walk<'a>(
             c: &'a Collection,
@@ -1634,7 +1649,9 @@ impl Collection {
             depth: usize,
             out: &mut Vec<(usize, &'a Node)>,
         ) {
-            for node in c.nodes.iter().filter(|n| n.parent == parent) {
+            let children = || c.nodes.iter().filter(|n| n.parent == parent);
+            let (history, others) = (|n: &&Node| n.is_history(), |n: &&Node| !n.is_history());
+            for node in children().filter(others).chain(children().filter(history)) {
                 out.push((depth, node));
                 if node.kind == NodeKind::Folder {
                     walk(c, Some(node.id), depth + 1, out);
@@ -1696,6 +1713,17 @@ mod tests {
 
     fn scanned(path: &str, title: &str) -> ScannedFile {
         ScannedFile { path: PathBuf::from(path), title: title.to_owned(), ..ScannedFile::default() }
+    }
+
+    #[test]
+    fn the_history_comes_last() {
+        let mut c = Collection::default();
+        c.history_playlist("HISTORY 2026-11-04");
+        c.create("set", NodeKind::Playlist, None);
+        c.create("z", NodeKind::Folder, None);
+        assert_eq!(names(&c), ["set", "z", "HISTORY", "-HISTORY 2026-11-04"]);
+        let by_name: Vec<&str> = c.tree_by_name().iter().map(|(_, n)| n.name.as_str()).collect();
+        assert_eq!(by_name, ["z", "set", "HISTORY", "HISTORY 2026-11-04"]);
     }
 
     #[test]

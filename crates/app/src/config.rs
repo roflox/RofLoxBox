@@ -29,6 +29,26 @@ pub struct Config {
     #[serde(default)]
     pub mirror_device: Option<String>,
     pub midi_port: Option<String>,
+    /// Two DJs, a controller each: `midi_port` works the first one's decks,
+    /// `second_midi_port` the second one's.
+    #[serde(default)]
+    pub back_to_back: bool,
+    #[serde(default)]
+    pub deck_split: DeckSplit,
+    #[serde(default)]
+    pub second_midi_port: Option<String>,
+    /// The half of the library each DJ's controller works: 0 left, 1 right.
+    #[serde(default = "default_library_sides")]
+    pub library_sides: [usize; 2],
+    /// Some settings are the other DJ's for the moment (see
+    /// `app::two_libraries`): saving waits until they are back.
+    #[serde(skip)]
+    pub library_swapped: bool,
+    #[serde(skip)]
+    pub saved_while_swapped: std::cell::Cell<bool>,
+    /// Four decks were shown before back to back turned them on.
+    #[serde(default)]
+    pub four_before_back_to_back: bool,
     #[serde(default)]
     pub four_decks: bool,
     #[serde(default)]
@@ -92,6 +112,9 @@ pub struct Config {
     /// Collection folders shown closed in the sidebar.
     #[serde(default)]
     pub collapsed_folders: Vec<u32>,
+    /// The play history's folder is open in the tree.
+    #[serde(default)]
+    pub history_open: bool,
     /// The collection's playlists by name instead of in their own order.
     #[serde(default)]
     pub playlists_by_name: bool,
@@ -139,6 +162,9 @@ pub struct Config {
 pub struct Session {
     pub decks: Vec<DeckSession>,
     pub crossfader: f32,
+    /// The second DJ's, back to back.
+    #[serde(default)]
+    pub second_crossfader: f32,
     pub master_volume: Option<f32>,
     pub headphone_mix: f32,
     pub headphone_volume: Option<f32>,
@@ -629,6 +655,36 @@ fn yes() -> bool {
     true
 }
 
+/// Which decks each of two DJs has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeckSplit {
+    /// 1 and 2 (the top ones), 3 and 4.
+    #[default]
+    Rows,
+    /// 1 and 3 (the left ones), 2 and 4. Both of a DJ's decks are then on
+    /// one side of the crossfader, which is off.
+    Columns,
+}
+
+impl DeckSplit {
+    /// The decks of DJ `dj` (0 or 1).
+    pub fn decks(self, dj: usize) -> [usize; 2] {
+        match self {
+            Self::Rows => [2 * dj, 2 * dj + 1],
+            Self::Columns => [dj, dj + 2],
+        }
+    }
+
+    pub fn has_crossfaders(self) -> bool {
+        self == Self::Rows
+    }
+}
+
+fn default_library_sides() -> [usize; 2] {
+    [0, 1]
+}
+
 fn default_channel_order() -> [usize; 4] {
     [1, 2, 3, 4]
 }
@@ -641,6 +697,20 @@ fn default_cue_size() -> f32 {
     1.4
 }
 
+impl Config {
+    /// Whose deck it is: the first DJ's (0; everything with one DJ) or the
+    /// second's (1).
+    pub fn dj_of(&self, deck: usize) -> usize {
+        usize::from(self.back_to_back && self.deck_split.decks(1).contains(&deck))
+    }
+
+    /// Whether the crossfader works, as it does unless two DJs split the
+    /// decks across it.
+    pub fn has_crossfader(&self) -> bool {
+        !self.back_to_back || self.deck_split.has_crossfaders()
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -648,6 +718,13 @@ impl Default for Config {
             audio_device: None,
             mirror_device: None,
             midi_port: None,
+            back_to_back: false,
+            deck_split: DeckSplit::default(),
+            second_midi_port: None,
+            library_sides: default_library_sides(),
+            library_swapped: false,
+            saved_while_swapped: Default::default(),
+            four_before_back_to_back: false,
             four_decks: false,
             waveform_style: crate::waveform::WaveformStyle::default(),
             waveform_drawing: crate::waveform::WaveformDrawing::default(),
@@ -673,6 +750,7 @@ impl Default for Config {
             prefs: Preferences::default(),
             recordings_dir: None,
             collapsed_folders: Vec::new(),
+            history_open: false,
             playlists_by_name: false,
             session: Session::default(),
             layout_two: crate::layout::DeckLayout::simple(),
@@ -815,6 +893,10 @@ impl Config {
     }
 
     pub fn save(&self) {
+        if self.library_swapped {
+            self.saved_while_swapped.set(true);
+            return;
+        }
         // The setup page's choices are kept only once it is finished.
         if self.before_setup.is_some() {
             let mut kept = self.clone();

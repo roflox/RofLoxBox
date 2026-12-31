@@ -366,7 +366,7 @@ impl RofLoxBoxApp {
             ui.label(tr("Choose a folder in EXPLORER."));
             return;
         };
-        let shown = self.shown_decks();
+        let shown = self.library_decks();
         let mut load = None;
         ui.horizontal(|ui| {
             ui.label(keep!("🔍"));

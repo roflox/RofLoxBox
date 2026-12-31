@@ -118,6 +118,28 @@ pub struct CollectionView {
     pub(super) conversion: Option<crate::convert::Conversion>,
 }
 
+/// What of a [`CollectionView`] each of two DJs has of their own.
+#[derive(Default)]
+pub struct Browsing {
+    node: Option<u32>,
+    renaming: Option<(u32, String)>,
+    picked: Vec<u32>,
+    pick_anchor: Option<u32>,
+    shown_rows: Vec<u32>,
+}
+
+impl CollectionView {
+    /// Changes places with the other DJ's.
+    pub(super) fn swap_browsing(&mut self, other: &mut Browsing) {
+        use std::mem::swap;
+        swap(&mut self.node, &mut other.node);
+        swap(&mut self.renaming, &mut other.renaming);
+        swap(&mut self.picked, &mut other.picked);
+        swap(&mut self.pick_anchor, &mut other.pick_anchor);
+        swap(&mut self.shown_rows, &mut other.shown_rows);
+    }
+}
+
 /// Playlists and folders being dragged in the collection's tree.
 pub struct PlaylistDrag(pub Vec<u32>);
 
@@ -185,6 +207,27 @@ impl RofLoxBoxApp {
         }
     }
 
+    fn folder_closed(&self, id: u32) -> bool {
+        if self.collection.is_history(id) {
+            return !self.config.history_open;
+        }
+        self.config.collapsed_folders.contains(&id)
+    }
+
+    /// Closes or opens a folder in the tree.
+    fn close_folder(&mut self, id: u32, closed: bool) {
+        // The history's folder is made anew with the library, under another
+        // id.
+        if self.collection.is_history(id) {
+            self.config.history_open = !closed;
+            return;
+        }
+        self.config.collapsed_folders.retain(|f| *f != id);
+        if closed {
+            self.config.collapsed_folders.push(id);
+        }
+    }
+
     /// Playlists the browse knob steps through: `None` (everything) first,
     /// folders skipped.
     pub(super) fn collection_browse_entries(&self) -> Vec<Option<u32>> {
@@ -197,7 +240,7 @@ impl RofLoxBoxApp {
             }
             hidden_below = None;
             match node.kind {
-                NodeKind::Folder if self.config.collapsed_folders.contains(&node.id) => {
+                NodeKind::Folder if self.folder_closed(node.id) => {
                     hidden_below = Some(depth);
                 }
                 NodeKind::Folder => {}
@@ -1569,6 +1612,7 @@ impl RofLoxBoxApp {
         }
         if ui.button(tr("Expand all folders")).clicked() {
             self.config.collapsed_folders.clear();
+            self.config.history_open = true;
             self.config.save();
             ui.close();
         }
@@ -1580,6 +1624,7 @@ impl RofLoxBoxApp {
                 .filter(|n| n.kind == NodeKind::Folder)
                 .map(|n| n.id)
                 .collect();
+            self.config.history_open = false;
             self.config.save();
             ui.close();
         }
@@ -1601,7 +1646,7 @@ impl RofLoxBoxApp {
         // Its folders open, so it shows.
         let mut folder = parent;
         while let Some(f) = folder {
-            self.config.collapsed_folders.retain(|c| *c != f);
+            self.close_folder(f, false);
             folder = self.collection.node(f).and_then(|n| n.parent);
         }
         self.config.save();
@@ -1912,11 +1957,7 @@ impl RofLoxBoxApp {
         // Clicking a folder opens or closes it (and selects it, for new
         // playlists).
         if *kind == NodeKind::Folder {
-            if !self.config.collapsed_folders.contains(&id) {
-                self.config.collapsed_folders.push(id);
-            } else {
-                self.config.collapsed_folders.retain(|f| *f != id);
-            }
+            self.close_folder(id, !self.folder_closed(id));
             self.config.save();
         }
         self.select_entry(super::library_tree::TreeEntry::Collection(Some(id)));
@@ -2140,7 +2181,7 @@ impl RofLoxBoxApp {
                 continue;
             }
             hidden_below = None;
-            if kind == NodeKind::Folder && self.config.collapsed_folders.contains(&id) {
+            if kind == NodeKind::Folder && self.folder_closed(id) {
                 hidden_below = Some(depth);
             }
             shown.push(id);
@@ -2445,16 +2486,12 @@ impl RofLoxBoxApp {
                 return;
             }
             if kind == NodeKind::Folder {
-                let open = !self.config.collapsed_folders.contains(&id);
+                let open = !self.folder_closed(id);
                 if crate::widgets::disclosure(ui, open)
                     .on_hover_text(tr("Open or close the folder"))
                     .clicked()
                 {
-                    if open {
-                        self.config.collapsed_folders.push(id);
-                    } else {
-                        self.config.collapsed_folders.retain(|f| *f != id);
-                    }
+                    self.close_folder(id, open);
                     self.config.save();
                 }
             } else {
@@ -2589,7 +2626,7 @@ impl RofLoxBoxApp {
 
     /// Playlists and folders dropped on "All tracks" go to the top level.
     pub(super) fn top_level_drop_target(&mut self, ui: &Ui, rect: egui::Rect) {
-        let row = ui.interact(rect, egui::Id::new("playlist drop top"), egui::Sense::hover());
+        let row = ui.interact(rect, ui.id().with("playlist drop top"), egui::Sense::hover());
         let Some(drag) = row.dnd_hover_payload::<PlaylistDrag>() else { return };
         let stroke = Stroke::new(2.0_f32, ui.visuals().selection.bg_fill);
         ui.painter().rect_stroke(rect, crate::skin::corner(3.0), stroke, egui::StrokeKind::Inside);
@@ -2602,7 +2639,7 @@ impl RofLoxBoxApp {
     /// part), after it (a playlist's lower half) or into it (a folder's
     /// rest); marked while over it, moved there on release.
     fn playlist_drop_target(&mut self, ui: &Ui, rect: egui::Rect, id: u32, kind: &NodeKind) {
-        let row = ui.interact(rect, egui::Id::new(("playlist drop", id)), egui::Sense::hover());
+        let row = ui.interact(rect, ui.id().with(("playlist drop", id)), egui::Sense::hover());
         let Some(pointer) = ui.ctx().pointer_interact_pos() else { return };
         let Some(drag) = row.dnd_hover_payload::<PlaylistDrag>() else { return };
         let part = (pointer.y - rect.top()) / rect.height().max(1.0);
@@ -2639,7 +2676,7 @@ impl RofLoxBoxApp {
         if crate::widgets::dropped::<PlaylistDrag>(&row).is_some() {
             self.collection.move_nodes(&drag.0, place);
             if let Place::Into(Some(folder)) = place {
-                self.config.collapsed_folders.retain(|f| *f != folder);
+                self.close_folder(folder, false);
                 self.config.save();
             }
         }
@@ -2704,7 +2741,7 @@ impl RofLoxBoxApp {
         stroke: Stroke,
     ) -> Option<(u32, usize)> {
         let mut load = None;
-        let shown = self.shown_decks();
+        let shown = self.library_decks();
         // The playlist shown: its songs (each once, no spacers) and entries.
         let counts = self
             .collection_view

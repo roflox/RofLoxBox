@@ -225,6 +225,9 @@ pub enum Command {
     SetBendSensitivity(f64),
     /// Jog steps the controller sends per turn of a wheel.
     SetJogResolution(f64),
+    /// Two DJs: decks 3 and 4 on a controller of their own (Some), or every
+    /// deck on the same one again (None).
+    SetSecondDj(Option<SecondDj>),
     SetCrossfaderCurve(CrossfaderCurve),
     /// Starts (Some) or ends (None) taking the master into a recording.
     #[serde(skip)]
@@ -788,6 +791,7 @@ struct Mixer {
     clock: u64,
     bend_sensitivity: f64,
     jog_steps_per_turn: f64,
+    second_dj: Option<SecondDj>,
     quality: Quality,
     decks: [DeckState; DECKS],
     crossfader: f32,
@@ -848,6 +852,17 @@ pub enum FaderCurve {
     Standard,
     /// Loud quickly.
     Fast,
+}
+
+/// What a second DJ's decks have of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SecondDj {
+    pub decks: [usize; 2],
+    /// As [`Command::SetCrossfader`], for these two decks only; `None` turns
+    /// the crossfader off, for every deck.
+    pub crossfader: Option<f32>,
+    /// As [`Command::SetJogResolution`].
+    pub jog_steps_per_turn: f64,
 }
 
 /// How loud a channel reaches the mix from its fader and crossfader
@@ -983,6 +998,7 @@ impl Mixer {
             clock: 0,
             bend_sensitivity: 1.0,
             jog_steps_per_turn: DEFAULT_JOG_STEPS_PER_TURN,
+            second_dj: None,
             rate: f64::from(rate),
             quality: Quality::default(),
             decks: std::array::from_fn(deck),
@@ -1207,6 +1223,16 @@ impl Mixer {
                 self.jog_steps_per_turn =
                     if steps >= 1.0 { steps } else { DEFAULT_JOG_STEPS_PER_TURN };
             }
+            Command::SetSecondDj(second) => {
+                self.second_dj = second.map(|s| SecondDj {
+                    jog_steps_per_turn: if s.jog_steps_per_turn >= 1.0 {
+                        s.jog_steps_per_turn
+                    } else {
+                        DEFAULT_JOG_STEPS_PER_TURN
+                    },
+                    ..s
+                });
+            }
             Command::SetCrossfaderCurve(curve) => self.crossfader_curve = curve,
             // Taken by `render`.
             Command::Record(_) | Command::Mirror(_) => {}
@@ -1258,6 +1284,7 @@ impl Mixer {
             clock: self.clock,
             bend_sensitivity: self.bend_sensitivity,
             jog_steps_per_turn: self.jog_steps_per_turn,
+            second_dj: self.second_dj,
             quality: self.quality,
             crossfader: self.crossfader,
             master: self.master,
@@ -1322,6 +1349,7 @@ impl Mixer {
         self.clock = s.clock;
         self.bend_sensitivity = s.bend_sensitivity;
         self.jog_steps_per_turn = s.jog_steps_per_turn;
+        self.second_dj = s.second_dj;
         self.quality = s.quality;
         self.crossfader = s.crossfader;
         self.master = s.master;
@@ -1404,6 +1432,10 @@ impl Mixer {
     fn apply_jog(&mut self, frames: usize) {
         let now = self.clock;
         self.clock += frames as u64;
+        let jog_turns: [f64; DECKS] = std::array::from_fn(|deck| match self.second_dj {
+            Some(second) if second.decks.contains(&deck) => second.jog_steps_per_turn,
+            _ => self.jog_steps_per_turn,
+        });
         while let Some(Ok((deck, steps))) = self.jog.as_mut().map(rtrb::Consumer::pop) {
             if let Some(session) = self.session() {
                 session.jog(now, deck, steps);
@@ -1414,14 +1446,15 @@ impl Mixer {
                 d.jog_events[d.jog_next] = (now, f32::from(steps));
                 d.jog_next = (d.jog_next + 1) % JOG_EVENTS;
             } else {
-                let seconds = f64::from(steps) * JOG_SECONDS_PER_TURN / self.jog_steps_per_turn;
+                let turn = jog_turns[usize::from(deck)];
+                let seconds = f64::from(steps) * JOG_SECONDS_PER_TURN / turn;
                 self.apply(&Command::JogMove { deck: usize::from(deck), seconds });
             }
         }
         let window = (JOG_WINDOW_SECS * self.rate) as u64;
         let block = frames as f64 / self.rate;
         let coast_end = (COAST_SECS * self.rate) as u64;
-        for d in &mut self.decks {
+        for (d, jog_turn) in self.decks.iter_mut().zip(jog_turns) {
             // The released platter stopped: back to normal playback.
             if d.coasting && now.saturating_sub(d.last_jog) > coast_end {
                 d.coasting = false;
@@ -1434,7 +1467,7 @@ impl Mixer {
             let (count, steps) =
                 recent.fold((0, 0.0f64), |(n, sum), (_, s)| (n + 1, sum + f64::from(*s)));
             let target = if count > 0 {
-                steps / JOG_WINDOW_SECS / self.jog_steps_per_turn
+                steps / JOG_WINDOW_SECS / jog_turn
                     * BEND_PER_TURN_PER_SECOND
                     * self.bend_sensitivity
             } else {
@@ -1479,7 +1512,12 @@ impl Mixer {
             session.block(now, frames);
         }
         self.apply_jog(frames);
-        let xfade = crossfader_gains(self.crossfader, self.crossfader_curve);
+        let gains = |position| crossfader_gains(position, self.crossfader_curve);
+        let xfades: [[f32; 2]; DECKS] = std::array::from_fn(|deck| match self.second_dj {
+            Some(SecondDj { crossfader: None, .. }) => [1.0; 2],
+            Some(SecondDj { crossfader: Some(own), decks, .. }) if decks.contains(&deck) => gains(own),
+            _ => gains(self.crossfader),
+        });
         let master_gain = fader_gain(self.master) * 1.25;
         let headphone_gain = fader_gain(self.headphone_volume) * 1.25;
 
@@ -1610,6 +1648,7 @@ impl Mixer {
                 let sample = [raw[0] * deck.trim, raw[1] * deck.trim];
                 let sample = deck.eq.process(sample);
                 let sample = deck.color.process(sample);
+                let xfade = xfades[index];
                 let side_gain = match deck.side {
                     CrossfaderSide::A => xfade[0],
                     CrossfaderSide::B => xfade[1],
@@ -1729,6 +1768,8 @@ pub(crate) struct Snapshot {
     pub(crate) clock: u64,
     bend_sensitivity: f64,
     jog_steps_per_turn: f64,
+    #[serde(default)]
+    second_dj: Option<SecondDj>,
     quality: Quality,
     crossfader: f32,
     master: f32,
@@ -2353,6 +2394,32 @@ mod tests {
         tx.push(Command::SetCrossfaderAssign { deck: 3, side: CrossfaderSide::Thru }).unwrap();
         mixer.render(&mut out, 2);
         assert!(out[0] > 0.0, "deck 4 on thru ignores the crossfader");
+    }
+
+    #[test]
+    fn a_second_dj_has_a_crossfader_and_jogs_of_their_own() {
+        let (mut mixer, mut tx, _shared) = mixer(1_000);
+        for deck in [0, 3] {
+            let audio = Arc::new(TrackAudio::new(1_000, vec![0.2; 1_000 * 2]));
+            tx.push(Command::Load { deck, audio }).unwrap();
+            tx.push(Command::SetPlaying { deck, playing: true }).unwrap();
+        }
+        tx.push(Command::SetVolume { deck: 0, level: 0.0 }).unwrap();
+        tx.push(Command::SetCrossfader(-1.0)).unwrap();
+        let dj = |decks, crossfader| Some(SecondDj { decks, crossfader, jog_steps_per_turn: 100.0 });
+        let mut heard = |second: Option<SecondDj>| {
+            tx.push(Command::SetSecondDj(second)).unwrap();
+            let mut out = vec![0f32; 10 * 2];
+            mixer.render(&mut out, 2);
+            out[0] > 1e-6
+        };
+        assert!(!heard(None), "one crossfader cuts deck 4 too");
+        assert!(heard(dj([2, 3], Some(0.0))), "the first DJ's crossfader leaves deck 4 alone");
+        assert!(heard(dj([1, 3], None)), "turned off it cuts nothing");
+        assert!(!heard(dj([1, 3], Some(-1.0))), "whichever two decks they have");
+        assert!(!heard(dj([2, 3], Some(-1.0))), "the second DJ's own cuts it");
+        let saved = serde_json::to_string(&mixer.snapshot()).unwrap();
+        assert!(saved.contains(r#""second_dj":{"decks":[2,3],"crossfader":-1.0"#), "kept in recordings");
     }
 
     #[test]

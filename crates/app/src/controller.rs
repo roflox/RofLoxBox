@@ -7,7 +7,7 @@ use std::path::Path;
 
 use rofloxbox_control::{
     Action, ControlEvent, DeckAction, Encoding, Feedback, Learner, Lights, Mapping, MessageType,
-    MidiInput, MidiMessage, PadMode, ShiftControl, Translator, Value,
+    MidiInput, MidiMessage, PadMode, ShiftControl, Translator, Value, port_model,
 };
 use rofloxbox_control::{built_in, numark, pioneer, rekordbox};
 use crate::gui as egui;
@@ -87,6 +87,56 @@ pub struct Controller {
     pub log_paused: bool,
     pub error: Option<Text>,
     pub notice: Option<Text>,
+    /// The two decks it works while two DJs play back to back; every deck
+    /// otherwise.
+    decks: Option<DjDecks>,
+    /// When it last sent something.
+    heard: Option<std::time::Instant>,
+}
+
+/// One DJ's two decks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DjDecks(pub [usize; 2]);
+
+impl DjDecks {
+    pub fn has(self, deck: usize) -> bool {
+        self.0.contains(&deck)
+    }
+
+    /// The deck of theirs a controller's own deck `deck` is.
+    fn deck(self, deck: usize) -> usize {
+        self.0[deck % 2]
+    }
+
+    /// What a control does for this DJ. They have two decks, so of a mixer
+    /// with four channels only the first two do anything: the others would
+    /// be second faders for the same decks.
+    fn action(self, action: Action) -> Option<Action> {
+        use rofloxbox_control::GlobalAction as G;
+        Some(match action {
+            Action::Deck(2.., action) if action.is_channel() => return None,
+            Action::Deck(deck, action) => Action::Deck(self.deck(deck), action),
+            Action::Global(G::FxAssign(2 | 3)) => return None,
+            Action::Global(G::FxAssign(channel @ 0..=1)) => {
+                Action::Global(G::FxAssign(self.deck(usize::from(channel)) as u8))
+            }
+            other => other,
+        })
+    }
+
+    /// What a light shows for this DJ; nothing on the channels not used.
+    fn feedback(self, shows: Feedback) -> Option<Feedback> {
+        use rofloxbox_control::GlobalFeedback as G;
+        Some(match shows {
+            Feedback::Deck(2.., what) if what.is_channel() => return None,
+            Feedback::Deck(deck, what) => Feedback::Deck(self.deck(deck), what),
+            Feedback::Global(G::FxAssign(2 | 3)) => return None,
+            Feedback::Global(G::FxAssign(channel @ 0..=1)) => {
+                Feedback::Global(G::FxAssign(self.deck(usize::from(channel)) as u8))
+            }
+            other => other,
+        })
+    }
 }
 
 impl Controller {
@@ -120,12 +170,14 @@ impl Controller {
         self.output = Lights::open(port).ok();
         self.sent.clear();
         self.error = None;
-        match Mapping::load(&mapping_path(port)) {
+        // A second one of the same model starts from the first one's mapping.
+        let saved = Mapping::load(&mapping_path(port));
+        match saved.or_else(|_| Mapping::load(&mapping_path(port_model(port)))) {
             Ok(mut mapping) => {
                 // Functions and lights RofLoxBox learned since the mapping
                 // was made (stems pads, …); the existing controls stay.
                 let known =
-                    rekordbox::find_for_port_with(port, &[crate::config::extra_mapping_dir()])
+                    rekordbox::find_for_port_with(port_model(port), &[crate::config::extra_mapping_dir()])
                         .and_then(|(_, path)| rekordbox::import_file(&path).ok())
                         .map(|import| import.mapping)
                         .or_else(|| built_in::mapping_for(port));
@@ -139,7 +191,7 @@ impl Controller {
                 self.translator.set_mapping(mapping);
             }
             Err(_) => {
-                match rekordbox::find_for_port_with(port, &[crate::config::extra_mapping_dir()]) {
+                match rekordbox::find_for_port_with(port_model(port), &[crate::config::extra_mapping_dir()]) {
                     Some((_, path)) => self.import_from(&path),
                     None => match built_in::mapping_for(port) {
                         Some(mapping) => self.store(mapping),
@@ -150,20 +202,47 @@ impl Controller {
                 }
             }
         }
-        // Start from where the faders and knobs physically are; the answers
-        // arrive as ordinary control messages.
+        self.ask_positions();
+        self.install_jog();
+    }
+
+    /// Starts from where the faders and knobs physically are; the answers
+    /// arrive as ordinary control messages.
+    fn ask_positions(&self) {
+        let Some(port) = self.port() else { return };
         let request = pioneer::status_request(port).or_else(|| built_in::status_request(port));
         if let (Some(output), Some(request)) = (self.output.as_ref(), request)
         {
             output.send(&request);
         }
-        self.install_jog();
+    }
+
+    /// Works one DJ's two decks from now on, or (`None`) all of them.
+    pub fn set_decks(&mut self, decks: Option<DjDecks>) {
+        if self.decks != decks {
+            self.decks = decks;
+            // Its lights now show other decks, and its faders are theirs.
+            self.sent.clear();
+            self.install_jog();
+            self.ask_positions();
+        }
+    }
+
+    /// Something on it was moved or pressed just now.
+    pub fn is_busy(&self) -> bool {
+        self.heard.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400))
     }
 
     pub fn close(&mut self) {
         self.input = None;
         self.output = None;
         self.learner = None;
+    }
+
+    /// Closed for good: what it was mapped to no longer counts.
+    pub fn forget_mapping(&mut self) {
+        self.translator.set_mapping(Mapping::default());
+        (self.error, self.notice) = (None, None);
     }
 
     /// Writes the mapping, with its Shift buttons, lights and dead zones,
@@ -370,8 +449,11 @@ impl Controller {
     }
 
     /// Jog movement goes to this engine from now on.
-    pub fn set_jog_sender(&mut self, sender: Option<rofloxbox_audio::JogSender>) {
-        self.jog = sender.map(|s| std::sync::Arc::new(std::sync::Mutex::new(s)));
+    pub fn set_jog_sender(
+        &mut self,
+        sender: Option<std::sync::Arc<std::sync::Mutex<rofloxbox_audio::JogSender>>>,
+    ) {
+        self.jog = sender;
         self.install_jog();
     }
 
@@ -400,6 +482,7 @@ impl Controller {
                             Encoding::RelativeOffset64 | Encoding::RelativeTwos
                         ) =>
                 {
+                    let deck = self.decks.map_or(deck, |own| own.deck(deck));
                     Some((b.channel.saturating_sub(1), b.number, deck, b.encoding))
                 }
                 _ => None,
@@ -472,6 +555,9 @@ impl Controller {
     pub fn poll(&mut self) -> Vec<ControlEvent> {
         let messages: Vec<MidiMessage> =
             self.input.as_ref().map(|i| i.messages().collect()).unwrap_or_default();
+        if !messages.is_empty() {
+            self.heard = Some(std::time::Instant::now());
+        }
         let mut events = Vec::new();
         for message in messages {
             if self.learning_shift {
@@ -518,7 +604,16 @@ impl Controller {
                 }
                 continue;
             }
-            let did = self.translator.translate(message);
+            let mut did = self.translator.translate(message);
+            if let Some(own) = self.decks {
+                did.retain_mut(|event| match own.action(event.action) {
+                    Some(action) => {
+                        event.action = action;
+                        true
+                    }
+                    None => false,
+                });
+            }
             self.lights_to_resend(message, &did);
             let shift = match message {
                 MidiMessage::NoteOn { channel, note, .. } | MidiMessage::NoteOff { channel, note } => {
@@ -548,6 +643,9 @@ impl Controller {
         value: impl Fn(Feedback) -> u8,
         pad_mode: impl Fn(usize) -> PadMode,
     ) {
+        let own = self.decks;
+        let value = |shows| own.map_or(Some(shows), |own| own.feedback(shows)).map_or(0, &value);
+        let pad_mode = |deck| pad_mode(own.map_or(deck, |own| own.deck(deck)));
         let shift_lights = self.port().is_some_and(numark::has_pad_steps);
         let colors = self.port().and_then(built_in::light_colors);
         let touched = std::mem::take(&mut self.touched);
@@ -639,6 +737,7 @@ fn read_exported(path: &Path) -> anyhow::Result<Mapping> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rofloxbox_control::{DeckFeedback, GlobalAction, GlobalFeedback};
 
     #[test]
     fn touching_the_jog_wheel_resends_no_lights() {
@@ -715,5 +814,34 @@ mod tests {
         assert_eq!(line(play), "Note ch2 #00 on 127 deck2.play_pause pressed");
         let unknown = MidiMessage::NoteOff { channel: 9, note: 0x7f };
         assert_eq!(line(unknown), "Note ch10 #7F off (not mapped)");
+    }
+
+    #[test]
+    fn the_second_dj_works_decks_3_and_4() {
+        let own = DjDecks([2, 3]);
+        let play = |deck| Action::Deck(deck, DeckAction::PlayPause);
+        assert_eq!(own.action(play(0)), Some(play(2)));
+        assert_eq!(own.action(play(1)), Some(play(3)));
+        // A controller with layers for decks 3 and 4 stays on its own.
+        assert_eq!(DjDecks([0, 1]).action(play(2)), Some(play(0)));
+        let fx = |channel| Action::Global(GlobalAction::FxAssign(channel));
+        assert_eq!(own.action(fx(1)), Some(fx(3)));
+        assert_eq!(own.action(fx(4)), Some(fx(4)), "the master is everyone's");
+        let light = |deck| Feedback::Deck(deck, DeckFeedback::Playing);
+        assert_eq!(own.feedback(light(1)), Some(light(3)));
+        let fx = |channel| Feedback::Global(GlobalFeedback::FxAssign(channel));
+        assert_eq!(own.feedback(fx(0)), Some(fx(2)));
+        assert!(own.has(2) && own.has(3) && !own.has(1));
+        // Of a mixer with four channels, two are used and the others dark.
+        let volume = |deck| Action::Deck(deck, DeckAction::Volume);
+        assert_eq!(own.action(volume(1)), Some(volume(3)));
+        assert_eq!(own.action(volume(2)), None);
+        let level = |deck| Feedback::Deck(deck, DeckFeedback::Level);
+        assert_eq!(own.feedback(level(0)), Some(level(2)));
+        assert_eq!(own.feedback(level(3)), None);
+        assert_eq!(own.feedback(fx(2)), None);
+        // One DJ on the left two, the other on the right two.
+        assert_eq!(DjDecks([1, 3]).action(play(0)), Some(play(1)));
+        assert_eq!(DjDecks([1, 3]).action(play(1)), Some(play(3)));
     }
 }

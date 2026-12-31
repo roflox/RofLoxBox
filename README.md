@@ -271,6 +271,13 @@ The screen is yours to arrange, all from the **View** menu:
 - Any MIDI controller can be mapped: open **Controller**, pick its port,
   press **Learn** next to a function and move the control. Mappings are
   saved in `mappings/` next to the settings.
+- Two DJs back to back: plug in a second controller and tick **Back to back**
+  in the Controller window. The decks are split top / bottom (1 2 and 3 4, a
+  crossfader for each DJ) or left / right (1 3 and 2 4, crossfader off), and
+  each controller keeps its own mapping. The library is in two
+  halves, each with its own playlist, search and selected track; a controller's
+  browse knob and LOAD buttons work the half chosen for it. The effects and,
+  for now, one headphone output are shared (not tried on real ones yet).
 - The computer keyboard mixes too, with the keys of rekordbox's
   Performance 1 preset (`Z`/`N` play, `A`/`H` cue, `Q`/`Y` sync, `1`–`4` /
   `6`–`9` hot cues, …). Settings → Keyboard lists and moves them.

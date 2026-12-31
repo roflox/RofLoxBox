@@ -722,6 +722,34 @@ impl FromStr for Action {
     }
 }
 
+impl DeckAction {
+    /// Whether it is on the deck's mixer channel, not on the deck itself.
+    pub fn is_channel(self) -> bool {
+        matches!(
+            self,
+            Self::Volume
+                | Self::Trim
+                | Self::EqLow
+                | Self::EqMid
+                | Self::EqHigh
+                | Self::Filter
+                | Self::HeadphoneCue
+                | Self::CrossfaderAssignA
+                | Self::CrossfaderAssignThru
+                | Self::CrossfaderAssignB
+                | Self::FaderStartPlay
+                | Self::FaderStartCue
+        )
+    }
+}
+
+impl DeckFeedback {
+    /// As [`DeckAction::is_channel`].
+    pub fn is_channel(self) -> bool {
+        matches!(self, Self::Level | Self::HeadphoneCue | Self::CrossfaderSide(_))
+    }
+}
+
 /// State a controller can display (LEDs, meters).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeckFeedback {

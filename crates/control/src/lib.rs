@@ -21,4 +21,6 @@ pub use mapping::{
     Binding, ControlEvent, Encoding, MAX_DEAD_ZONE, Mapping, MessageType, Output, ShiftControl, Translator, Value,
 };
 pub use lights::Lights;
-pub use midi::{FastPath, MidiInput, MidiMessage, MidiOutput, input_ports, output_ports};
+pub use midi::{
+    FastPath, MidiInput, MidiMessage, MidiOutput, input_ports, output_ports, port_model,
+};

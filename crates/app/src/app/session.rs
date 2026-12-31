@@ -67,6 +67,7 @@ impl RofLoxBoxApp {
         Session {
             decks,
             crossfader: self.crossfader,
+            second_crossfader: self.second_crossfader,
             master_volume: Some(self.master_volume),
             headphone_mix: self.headphone_mix,
             headphone_volume: Some(self.headphone_volume),
@@ -117,6 +118,7 @@ impl RofLoxBoxApp {
             deck.headphone_cue = saved.headphone_cue;
         }
         self.crossfader = session.crossfader.clamp(-1.0, 1.0);
+        self.second_crossfader = session.second_crossfader.clamp(-1.0, 1.0);
         if let Some(level) = session.master_volume {
             self.master_volume = level.clamp(0.0, 1.0);
         }

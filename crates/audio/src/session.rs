@@ -868,6 +868,7 @@ impl Repeats {
             | C::SetEqSettings(_)
             | C::SetBendSensitivity(_)
             | C::SetJogResolution(_)
+            | C::SetSecondDj(_)
             | C::SetCrossfaderCurve(_)
             | C::SetFaderCurve(_)
             | C::SetLimiter(_)

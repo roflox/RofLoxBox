@@ -1,6 +1,7 @@
 //! MIDI input ports.
 
 use rofloxbox_lang::{data, fill, tr};
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use anyhow::{Result, anyhow};
@@ -45,10 +46,65 @@ impl MidiMessage {
     }
 }
 
-/// Names of the MIDI input ports present now.
+/// Names of the MIDI input ports present now. Two controllers of one model
+/// call themselves the same: the second is "… #2", for as long as it stays
+/// plugged in.
 pub fn input_ports() -> Vec<String> {
     let Ok(input) = midir::MidiInput::new("RofLoxBox") else { return Vec::new() };
-    input.ports().iter().filter_map(|port| input.port_name(port).ok()).collect()
+    named_inputs(&input).into_iter().map(|(_, name)| name).collect()
+}
+
+/// The input ports with their names, each name once.
+fn named_inputs(input: &midir::MidiInput) -> Vec<(midir::MidiInputPort, String)> {
+    /// The names given, by port id.
+    static GIVEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    let ports: Vec<_> = input
+        .ports()
+        .into_iter()
+        .filter_map(|port| input.port_name(&port).ok().map(|name| (port, name)))
+        .collect();
+    let present: Vec<(String, String)> =
+        ports.iter().map(|(port, name)| (port.id(), name.clone())).collect();
+    let names = {
+        let mut given = GIVEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *given = distinct(&present, &given);
+        given.iter().map(|(_, name)| name.clone()).collect::<Vec<_>>()
+    };
+    ports.into_iter().zip(names).map(|((port, _), name)| (port, name)).collect()
+}
+
+/// A name of its own for each of `present` (port id, name); one that had a
+/// name in `given` keeps it, whatever was unplugged beside it.
+fn distinct(present: &[(String, String)], given: &[(String, String)]) -> Vec<(String, String)> {
+    let mut names: Vec<Option<String>> = Vec::with_capacity(present.len());
+    for (id, name) in present {
+        let kept = given
+            .iter()
+            .find(|(i, n)| i == id && port_model(n) == port_model(name))
+            .map(|(_, n)| n.clone())
+            .filter(|n| !names.contains(&Some(n.clone())));
+        names.push(kept);
+    }
+    for (i, (_, name)) in present.iter().enumerate() {
+        if names[i].is_none() {
+            let numbered = (2..).map(|n| format!("{name}{NUMBER}{n}"));
+            names[i] = std::iter::once(name.clone())
+                .chain(numbered)
+                .find(|n| !names.contains(&Some(n.clone())));
+        }
+    }
+    present.iter().zip(names).map(|((id, _), n)| (id.clone(), n.unwrap_or_default())).collect()
+}
+
+/// Before the number of a second port of the same name.
+const NUMBER: &str = " #";
+
+/// What the port calls itself, without the number [`input_ports`] gave it.
+pub fn port_model(port: &str) -> &str {
+    match port.rsplit_once(NUMBER) {
+        Some((name, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => port,
+    }
 }
 
 /// An open MIDI input. Messages arrive on [`MidiInput::messages`]; `wake`
@@ -69,10 +125,9 @@ impl MidiInput {
     pub fn open(port_name: &str, wake: impl Fn() + Send + 'static) -> Result<Self> {
         let mut input = midir::MidiInput::new("RofLoxBox")?;
         input.ignore(midir::Ignore::All);
-        let port = input
-            .ports()
+        let port = named_inputs(&input)
             .into_iter()
-            .find(|port| input.port_name(port).is_ok_and(|name| name == port_name))
+            .find_map(|(port, name)| (name == port_name).then_some(port))
             .ok_or_else(|| anyhow!(fill(tr("MIDI port {} not found"), &[&data(port_name.to_owned())])))?;
         let (tx, messages) = channel();
         let fast: std::sync::Arc<std::sync::Mutex<Option<FastPath>>> = Default::default();
@@ -121,6 +176,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_of_a_model_keep_their_names() {
+        let port = |id: &str| (id.to_owned(), "DDJ-400".to_owned());
+        let names = |all: &[(String, String)]| all.iter().map(|(_, n)| n.clone()).collect::<Vec<_>>();
+        let both = distinct(&[port("a"), port("b")], &[]);
+        assert_eq!(names(&both), ["DDJ-400", "DDJ-400 #2"]);
+        // The first unplugged: the second is still the second.
+        let left = distinct(&[port("b")], &both);
+        assert_eq!(names(&left), ["DDJ-400 #2"]);
+        // Plugged in again, listed the other way round.
+        assert_eq!(names(&distinct(&[port("b"), port("a")], &left)), ["DDJ-400 #2", "DDJ-400"]);
+        assert_eq!(port_model("DDJ-400 #2"), "DDJ-400");
+        assert_eq!(port_model("Mix #1 Pro"), "Mix #1 Pro");
+    }
+
+    #[test]
     fn parses_messages() {
         assert_eq!(
             MidiMessage::parse(&[0x91, 0x0b, 0x7f]),
@@ -156,17 +226,26 @@ pub struct MidiOutput {
 impl MidiOutput {
     /// Opens the output port with `name`, or failing that, the first one
     /// whose name contains it (inputs and outputs are often named alike).
+    /// Of two alike, the one as far down the list as the input called `name`.
     pub fn open(name: &str) -> Result<Self> {
         let output = midir::MidiOutput::new("RofLoxBox")?;
         let ports = output.ports();
-        let port = ports
-            .iter()
-            .find(|p| output.port_name(p).is_ok_and(|n| n == name))
-            .or_else(|| {
-                ports.iter().find(|p| {
-                    output.port_name(p).is_ok_and(|n| n.contains(name) || name.contains(&n))
-                })
-            })
+        let model = port_model(name);
+        let nth = midir::MidiInput::new("RofLoxBox").map_or(0, |input| {
+            named_inputs(&input)
+                .iter()
+                .filter(|(_, n)| port_model(n) == model)
+                .position(|(_, n)| n == name)
+                .unwrap_or(0)
+        });
+        let find = |matches: &dyn Fn(&str) -> bool| {
+            let mut alike =
+                ports.iter().filter(|p| output.port_name(p).is_ok_and(|n| matches(&n)));
+            let first = alike.next()?;
+            if nth == 0 { Some(first) } else { alike.nth(nth - 1) }
+        };
+        let port = find(&|n| n == model)
+            .or_else(|| find(&|n| n.contains(model) || model.contains(n)))
             .ok_or_else(|| anyhow!(fill(tr("no MIDI output for {}"), &[&data(name.to_owned())])))?
             .clone();
         let connection = output

@@ -451,6 +451,19 @@ pub fn track_table(
         columns.push(TrackColumn::Title);
     }
     let shown = columns.clone();
+    // Where they don't all fit (half a library), the wide ones are narrower
+    // at first, so that the BPM and key stay in sight; dragging their edges
+    // still works.
+    const WIDE: f32 = 90.0;
+    let gap = ui.spacing().item_spacing.x;
+    let (wide, short): (Vec<f32>, Vec<f32>) =
+        shown.iter().map(|c| c.width()).partition(|&width| width > WIDE);
+    let room = ui.available_width() - 40.0 - gap * shown.len() as f32 - short.iter().sum::<f32>();
+    let fit = (room / wide.iter().sum::<f32>().max(1.0)).clamp(0.45, 1.0);
+    let initial = |column: &TrackColumn| {
+        let width = column.width();
+        if width > WIDE { width * fit } else { width }
+    };
     let mut table = TableBuilder::new(ui)
         .striped(true)
         .sense(if options.draggable { Sense::click_and_drag() } else { Sense::click() })
@@ -461,11 +474,11 @@ pub fn track_table(
         .column(Column::exact(20.0).resizable(false));
     for (i, column) in shown.iter().enumerate() {
         table = table.column(if i == 0 {
-            Column::initial(column.width()).at_least(column.width().min(120.0)).clip(true)
+            Column::initial(initial(column)).at_least(column.width().min(120.0)).clip(true)
         } else if i == shown.len() - 1 {
             Column::remainder().at_least(column.width().min(60.0)).clip(true)
         } else {
-            Column::initial(column.width()).at_least(30.0).clip(true)
+            Column::initial(initial(column)).at_least(30.0).clip(true)
         });
     }
     // The selected row; with duplicates, the copy at the selected position.

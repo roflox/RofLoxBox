@@ -35,7 +35,8 @@ impl RofLoxBoxApp {
             &self.engine_error,
             &self.library_error,
             &self.collection_view.error,
-            &self.controller.error,
+            &self.controllers[0].error,
+            &self.controllers[1].error,
         ];
         errors
             .into_iter()
