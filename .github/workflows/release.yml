@@ -157,17 +157,15 @@ jobs:
           path: dist
           merge-multiple: true
       - run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      # Also without the version in their names, for the README's download
-      # buttons (…/releases/latest/download/RofLoxBox-macos.dmg).
+      # Download buttons on top of the notes.
       - run: |
-          cd dist
-          for f in "RofLoxBox-$VERSION-"*; do
-            cp "$f" "RofLoxBox-${f#"RofLoxBox-$VERSION-"}"
-          done
+          FILES=$(cd dist && ls)
+          scripts/release-notes.sh "$VERSION" "$GITHUB_SHA" $FILES > "$RUNNER_TEMP/notes.md"
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
           name: RofLoxBox ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
+          body_path: ${{ runner.temp }}/notes.md
           generate_release_notes: true
           files: dist/*

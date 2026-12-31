@@ -6,14 +6,13 @@ use std::sync::mpsc::{Receiver, channel};
 
 /// Where releases are published.
 const LATEST: &str = "https://api.github.com/repos/roflox/RofLoxBox/releases/latest";
-pub const RELEASES_PAGE: &str = "https://github.com/roflox/RofLoxBox/releases/latest";
+/// The project's page, with a download button for each system on top.
+pub const DOWNLOAD_PAGE: &str = "https://github.com/roflox/RofLoxBox";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
     /// "0.36.0"
     pub version: String,
-    /// The release's page.
-    pub url: String,
 }
 
 /// What the last check found.
@@ -81,8 +80,7 @@ fn fetch_latest() -> Result<Release, Text> {
     let json: serde_json::Value =
         serde_json::from_slice(&output.stdout).map_err(|e| fill(tr("unreadable answer: {}"), &[&data(e.to_string())]))?;
     let tag = json["tag_name"].as_str().ok_or(tr("no release found"))?;
-    let url = json["html_url"].as_str().unwrap_or(RELEASES_PAGE);
-    Ok(Release { version: tag.trim_start_matches('v').to_owned(), url: url.to_owned() })
+    Ok(Release { version: tag.trim_start_matches('v').to_owned() })
 }
 
 /// The commit count in a version: 0.<n>.0, or 0.<n>.0-dev (what an

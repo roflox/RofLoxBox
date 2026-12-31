@@ -6,13 +6,13 @@ library that is your rekordbox library. No subscriptions, accounts, telemetry
 or ads.
 
 <p align="center">
-  <a href="https://github.com/roflox/RofLoxBox/releases/latest/download/RofLoxBox-windows-x64-setup.exe"><img src="docs/buttons/windows.svg" alt="Download for Windows" height="68"></a>
-  <a href="https://github.com/roflox/RofLoxBox/releases/latest/download/RofLoxBox-macos.dmg"><img src="docs/buttons/macos.svg" alt="Download for macOS" height="68"></a>
-  <a href="https://github.com/roflox/RofLoxBox/releases/latest/download/RofLoxBox-linux-arm64.tar.gz"><img src="docs/buttons/linux.svg" alt="Download for Linux" height="68"></a>
+  <a href="https://github.com/roflox/RofLoxBox/releases/latest"><img src="docs/buttons/windows.svg" alt="Download for Windows" height="68"></a>
+  <a href="https://github.com/roflox/RofLoxBox/releases/latest"><img src="docs/buttons/macos.svg" alt="Download for macOS" height="68"></a>
+  <a href="https://github.com/roflox/RofLoxBox/releases/latest"><img src="docs/buttons/linux.svg" alt="Download for Linux" height="68"></a>
 </p>
 <p align="center">
   <a href="https://github.com/roflox/RofLoxBox/releases/latest"><img src="https://img.shields.io/github/v/release/roflox/RofLoxBox?label=latest%20version" alt="Latest version"></a><br>
-  The buttons always get the latest version.
+  The buttons open the latest version's page, with the downloads on top.
   <a href="https://github.com/roflox/RofLoxBox/releases/latest">What's in it, and other files</a> ·
   <a href="https://github.com/roflox/RofLoxBox/releases">older versions</a>
 </p>
@@ -418,9 +418,9 @@ changes to the app is marked as the version they will become:
 GitHub's machines when started by hand (Actions → Release → Run workflow)
 and publishes them as the release `v0.<n>.0`, with their SHA-256 sums.
 `scripts/publish-release.sh` uploads the builds of the pushed commit
-(`v0.<n>.0`) from `target/dist/` yourself. Both also upload each installer under
-a name without the version (`RofLoxBox-macos.dmg`), which the download buttons
-on top of this page point at. With `--dev` it publishes the
+(`v0.<n>.0`) from `target/dist/` yourself. Both start the release's
+notes with a download button for each system (`scripts/release-notes.sh`);
+the buttons on top of this page open the latest release. With `--dev` it publishes the
 `-dev` builds (uncommitted changes included) as a pre-release, and
 `--draft` keeps either hidden until you publish it. Needs the GitHub CLI
 (`brew install gh && gh auth login`) and the commit pushed.

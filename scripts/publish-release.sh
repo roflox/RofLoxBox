@@ -1,6 +1,7 @@
 #!/bin/sh
 # Uploads the builds in target/dist/ to GitHub as a release, downloadable
-# from the repository's Releases page, with their SHA-256 sums.
+# from the repository's Releases page, with their SHA-256 sums. The notes
+# start with download buttons (scripts/release-notes.sh).
 #
 #   scripts/publish-release.sh           the pushed commit's version,
 #                                        v0.<n>.0 (scripts/version.sh)
@@ -65,31 +66,28 @@ SUMS=$DIST/SHA256SUMS-$VERSION.txt
 # shellcheck disable=SC2086
 (cd "$DIST" && shasum -a 256 $(for f in $FILES; do basename "$f"; done)) > "$SUMS"
 
-# The same files without the version in their names: the README's download
-# buttons (…/releases/latest/download/RofLoxBox-macos.dmg) point at them.
-LATEST=""
-if [ -z "$DEV" ]; then
-    rm -rf "$DIST/latest"
-    mkdir -p "$DIST/latest"
-    for f in $FILES; do
-        name=$(basename "$f")
-        cp "$f" "$DIST/latest/RofLoxBox-${name#"RofLoxBox-$VERSION-"}"
-    done
-    LATEST=$(find "$DIST/latest" -type f | sort)
-    for name in windows-x64-setup.exe macos.dmg linux-arm64.tar.gz; do
-        [ -f "$DIST/latest/RofLoxBox-$name" ] ||
-            echo "Warning: no $name build: its download button in the README won't work"
-    done
-fi
+for name in windows-x64-setup.exe macos.dmg linux-arm64.tar.gz; do
+    [ -f "$DIST/RofLoxBox-$VERSION-$name" ] ||
+        echo "Warning: no $name build: the release won't have its download button"
+done
 echo "Uploading to $TAG:"
-for f in $FILES $LATEST "$SUMS"; do echo "  $(basename "$f")"; done
+for f in $FILES "$SUMS"; do echo "  $(basename "$f")"; done
 
 if gh release view "$TAG" >/dev/null 2>&1; then
     # shellcheck disable=SC2086
-    gh release upload "$TAG" $FILES $LATEST "$SUMS" --clobber
+    gh release upload "$TAG" $FILES "$SUMS" --clobber
+    # Buttons for all the files it has now, the rest of the notes kept.
+    # shellcheck disable=SC2046
+    NOTES=$(scripts/release-notes.sh "$VERSION" "$COMMIT" \
+        $(gh release view "$TAG" --json assets --jq '.assets[].name'))
+    REST=$(gh release view "$TAG" --json body --jq .body |
+        sed '/^<!-- downloads -->/,/^<!-- \/downloads -->/d')
+    printf '%s\n%s\n' "$NOTES" "$REST" | gh release edit "$TAG" --notes-file - >/dev/null
 else
+    # shellcheck disable=SC2046,SC2086
+    NOTES=$(scripts/release-notes.sh "$VERSION" "$COMMIT" $(for f in $FILES; do basename "$f"; done))
     # shellcheck disable=SC2086
-    gh release create "$TAG" $FILES $LATEST "$SUMS" $DRAFT $KIND --target "$COMMIT" \
-        --title "$TITLE" --generate-notes
+    gh release create "$TAG" $FILES "$SUMS" $DRAFT $KIND --target "$COMMIT" \
+        --title "$TITLE" --notes "$NOTES" --generate-notes
 fi
 gh release view "$TAG" --json url --jq .url

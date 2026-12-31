@@ -40,10 +40,10 @@ impl RofLoxBoxApp {
     }
 
     /// Each controller on its DJ's two decks, or the only one on all.
-    fn share_decks(&mut self) {
-        let (on, split) = (self.config.back_to_back, self.config.deck_split);
+    pub(super) fn share_decks(&mut self) {
+        let config = &self.config;
         for (dj, controller) in self.controllers.iter_mut().enumerate() {
-            controller.set_decks(on.then(|| DjDecks(split.decks(dj))));
+            controller.set_decks(config.back_to_back.then(|| DjDecks(config.dj_decks(dj))));
         }
     }
 
@@ -89,7 +89,7 @@ impl RofLoxBoxApp {
         } else {
             egui::Grid::new("back to back").num_columns(2).show_in(ui, |ui| {
                 for slot in 0..2 {
-                    let [one, two] = self.config.deck_split.decks(slot).map(|d| d + 1);
+                    let [one, two] = self.config.dj_decks(slot).map(|d| d + 1);
                     let name = fill(tr("DJ {}: decks {} and {}"), &[&(slot + 1), &one, &two]);
                     let row = ui.selectable_label(self.edited == slot, name);
                     if row.on_hover_text(tr("Shows this controller's mapping below")).clicked() {

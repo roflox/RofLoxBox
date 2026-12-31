@@ -784,7 +784,7 @@ impl RofLoxBoxApp {
     /// Tells the engine what the second DJ's decks have of their own.
     fn sync_second_dj(&mut self) {
         let second = self.config.back_to_back.then(|| rofloxbox_audio::SecondDj {
-            decks: self.config.deck_split.decks(1),
+            decks: self.config.dj_decks(1),
             crossfader: self.config.has_crossfader().then_some(self.second_crossfader),
             jog_steps_per_turn: f64::from(self.controllers[1].mapping().jog_steps_per_turn()),
         });
@@ -1324,7 +1324,7 @@ impl RofLoxBoxApp {
     /// something wins. The master and the headphones are the first DJ's.
     fn apply_dj_event(&mut self, dj: usize, action: GlobalAction, value: Value) {
         use GlobalAction as G;
-        let own = DjDecks(self.config.deck_split.decks(dj));
+        let own = DjDecks(self.config.dj_decks(dj));
         let pressed = matches!(value, Value::Pressed(true));
         match action {
             G::MasterVolume | G::HeadphoneMix | G::HeadphoneVolume | G::MasterCue
@@ -2093,7 +2093,7 @@ impl eframe::App for RofLoxBoxApp {
             .fold(0, |bits, d| bits | 1 << d);
         let modes: Vec<PadMode> = self.decks.iter().map(|d| d.pad_mode).collect();
         let scratches = |dj: usize| {
-            let own = DjDecks(self.config.deck_split.decks(dj));
+            let own = DjDecks(self.config.dj_decks(dj));
             let mut decks = self.decks.iter().enumerate().filter(|(d, _)| own.has(*d));
             decks.all(|(_, deck)| deck.wheel_scratch)
         };
@@ -2485,9 +2485,9 @@ impl RofLoxBoxApp {
                 if let Some(release) = self.update.offer.clone() {
                     let open = ui
                         .button(RichText::new(fill(tr("Update {} available"), &[&data(&release.version)])).color(Color32::from_rgb(110, 200, 110)))
-                        .on_hover_text(fill(tr("This is {}. Opens the release page to download it."), &[&keep!("{}", crate::VERSION)]));
+                        .on_hover_text(fill(tr("This is {}. Opens the page with the downloads."), &[&keep!("{}", crate::VERSION)]));
                     if open.clicked() {
-                        ctx.open_url(egui::OpenUrl::new_tab(&release.url));
+                        ctx.open_url(egui::OpenUrl::new_tab(crate::update::DOWNLOAD_PAGE));
                     }
                     if ui.small_button(keep!("×")).on_hover_text(tr("Hide until the next start")).clicked() {
                         self.update.offer = None;
@@ -3495,7 +3495,7 @@ impl RofLoxBoxApp {
                     } else if self.config.back_to_back {
                         // One for each DJ, side by side.
                         let [a, b] = [0, 1].map(|dj| {
-                            let [one, two] = self.config.deck_split.decks(dj).map(|d| d + 1);
+                            let [one, two] = self.config.dj_decks(dj).map(|d| d + 1);
                             fill(tr("Crossfader of decks {} and {}"), &[&one, &two])
                         });
                         let width = ((ui.available_width() - 70.0) / 2.0).clamp(60.0, 180.0);
@@ -3526,6 +3526,7 @@ impl RofLoxBoxApp {
         // One order for the app, with or without a controller.
         if let Some(order) = new_order {
             self.config.channel_order = order;
+            self.share_decks();
             self.config.save();
         }
     }

@@ -704,6 +704,16 @@ impl Config {
         usize::from(self.back_to_back && self.deck_split.decks(1).contains(&deck))
     }
 
+    /// The decks of DJ `dj` (0 or 1), as their channels are on screen from
+    /// left to right: the controller's left side works the left one, so its
+    /// faders move the way the ones on screen do.
+    pub fn dj_decks(&self, dj: usize) -> [usize; 2] {
+        let place = |deck: usize| self.channel_order.iter().position(|&ch| ch == deck + 1);
+        let mut decks = self.deck_split.decks(dj);
+        decks.sort_by_key(|&deck| place(deck));
+        decks
+    }
+
     /// Whether the crossfader works, as it does unless two DJs split the
     /// decks across it.
     pub fn has_crossfader(&self) -> bool {
@@ -920,6 +930,16 @@ impl Config {
 mod tests {
     use super::*;
     use crate::layout::{DeckLayout, LayoutPreset};
+
+    #[test]
+    fn a_djs_faders_are_in_the_order_on_screen() {
+        let mut config = Config { deck_split: DeckSplit::Columns, ..Config::default() };
+        assert_eq!([0, 1].map(|dj| config.dj_decks(dj)), [[0, 2], [1, 3]]);
+        config.channel_order = [3, 1, 2, 4];
+        assert_eq!([0, 1].map(|dj| config.dj_decks(dj)), [[2, 0], [1, 3]]);
+        config.deck_split = DeckSplit::Rows;
+        assert_eq!([0, 1].map(|dj| config.dj_decks(dj)), [[0, 1], [2, 3]]);
+    }
 
     #[test]
     fn moved_keys_are_saved_and_read_back() {
