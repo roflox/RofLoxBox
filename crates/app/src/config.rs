@@ -20,6 +20,14 @@ pub struct SetupChoices {
     rekordbox_at_start: bool,
 }
 
+/// The view from before EXPORT, and the shortcuts and skin from before and
+/// after switching to it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BeforeExport {
+    pub view: crate::layout::ViewSettings,
+    pub linked: [crate::presets::Linked; 2],
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub library_root: Option<PathBuf>,
@@ -107,6 +115,9 @@ pub struct Config {
     /// Tours (by id) finished or skipped; auto tours don't run again.
     #[serde(default)]
     pub tours_done: Vec<String>,
+    /// The newest release whose news were shown (the <n> of 0.<n>.0).
+    #[serde(default)]
+    pub whats_new_seen: u32,
     #[serde(default)]
     pub prefs: Preferences,
     /// Collection folders shown open in the sidebar; the others are closed.
@@ -131,6 +142,22 @@ pub struct Config {
     pub layout_two: crate::layout::DeckLayout,
     #[serde(default = "crate::layout::DeckLayout::four_decks", rename = "deck_sections_four")]
     pub layout_four: crate::layout::DeckLayout,
+    /// Four decks have been given the buttons two decks show: from when each
+    /// had its own.
+    #[serde(default)]
+    pub buttons_shared: bool,
+    /// Built-in layouts in use got the beat grid button they came without.
+    #[serde(default)]
+    pub grid_button_added: bool,
+    /// The EXPORT view is on, with 1 or 2 decks; 0: another view.
+    #[serde(default)]
+    pub export_decks: u8,
+    /// Its layouts, for one deck and for two.
+    #[serde(default = "export_layouts")]
+    pub layout_export: [crate::layout::DeckLayout; 2],
+    /// The view to go back to from it.
+    #[serde(default)]
+    pub before_export: Option<Box<BeforeExport>>,
     /// Where the decks, vertical waveforms and mixer go.
     #[serde(default)]
     pub screen_layout: crate::screen_layout::ScreenLayout,
@@ -144,6 +171,12 @@ pub struct Config {
     /// Deck layouts saved under a name.
     #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "deck_section_presets")]
     pub layout_presets: Vec<crate::layout::LayoutPreset>,
+    /// What the app's own view presets are linked to, where changed.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub app_view_links: std::collections::BTreeMap<String, crate::presets::ViewLinks>,
+    /// The shortcuts and the skin from before a view preset brought its own.
+    #[serde(default)]
+    pub replaced_by_view: crate::presets::ReplacedByView,
     /// The view before a connected controller's preset took over: back when
     /// it disconnects (or at the next start without it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -402,7 +435,11 @@ pub struct Preferences {
     pub language: String,
     /// The computer keyboard plays the decks.
     pub keyboard_mixing: bool,
-    /// Keys moved from the defaults, by function; empty takes the key away.
+    /// The shortcuts in use, and the ones of one's own (see `presets.rs`).
+    pub keys: crate::presets::KeysRef,
+    pub key_presets: Vec<crate::presets::KeyPreset>,
+    /// Keys moved before there were presets; see [`Self::repair_keys`].
+    #[serde(skip_serializing)]
     pub key_bindings: std::collections::BTreeMap<String, String>,
     /// How tracks without rekordbox's analysis are analysed.
     pub analysis: crate::deck::AnalysisMethod,
@@ -549,6 +586,8 @@ impl Default for Preferences {
             rekordbox_wait_closed: false,
             language: crate::lang::DEFAULT.into(),
             keyboard_mixing: true,
+            keys: Default::default(),
+            key_presets: Vec::new(),
             key_bindings: Default::default(),
             analysis: Default::default(),
             file_sections: true,
@@ -795,6 +834,7 @@ impl Default for Config {
             setup_done: false,
             before_setup: None,
             tours_done: Vec::new(),
+            whats_new_seen: crate::whats_new::newest(),
             prefs: Preferences::default(),
             recordings_dir: None,
             open_folders: Vec::new(),
@@ -803,7 +843,14 @@ impl Default for Config {
             session: Session::default(),
             layout_two: crate::layout::DeckLayout::simple(),
             layout_four: crate::layout::DeckLayout::simple(),
+            buttons_shared: true,
+            grid_button_added: true,
+            export_decks: 0,
+            layout_export: export_layouts(),
+            before_export: None,
             layout_presets: Vec::new(),
+            app_view_links: Default::default(),
+            replaced_by_view: Default::default(),
             view_before_controller: None,
             hidden_mixer_parts: Vec::new(),
             meters_by_knobs: false,
@@ -814,6 +861,10 @@ impl Default for Config {
             audio_quality: AudioQuality::default(),
         }
     }
+}
+
+fn export_layouts() -> [crate::layout::DeckLayout; 2] {
+    [1, 2].map(crate::layout::DeckLayout::prepare)
 }
 
 pub fn data_dir() -> PathBuf {
@@ -872,15 +923,36 @@ impl Config {
         }
         config.layout_two.repair();
         config.layout_four.repair();
+        if !std::mem::replace(&mut config.grid_button_added, true) {
+            config.layout_two.add_grid_button(false);
+            config.layout_four.add_grid_button(true);
+        }
+        config.share_buttons();
+        // (Saved before the waveform had a place in them.)
+        if !config.layout_export.iter().all(|l| l.has(crate::layout::Section::Waveform)) {
+            config.layout_export = export_layouts();
+        }
+        config.layout_export.iter_mut().for_each(crate::layout::DeckLayout::repair);
         config.screen_layout.repair();
+        config.prefs.repair_keys();
         config
     }
 
-    /// The View menu's settings besides the deck elements.
+    /// Once: four decks show every button that two decks do.
+    fn share_buttons(&mut self) {
+        if !std::mem::replace(&mut self.buttons_shared, true) {
+            let hidden = self.layout_four.hidden.clone();
+            let both: Vec<_> = hidden.iter().copied().filter(|e| !self.layout_two.is_shown(*e)).collect();
+            self.layout_four.follow_buttons(&hidden, &both);
+        }
+    }
+
+    /// The Layout menu's settings besides the deck elements.
     pub fn view(&self) -> crate::layout::ViewSettings {
         crate::layout::ViewSettings {
             vertical_waveforms: self.vertical_waveforms,
             deck_rows: self.deck_rows,
+            export_decks: self.export_decks,
             show_waveform_settings: self.show_waveform_settings,
             show_waveforms: self.show_waveforms,
             show_mixer: self.show_mixer,
@@ -896,6 +968,7 @@ impl Config {
     pub fn set_view(&mut self, view: crate::layout::ViewSettings) {
         self.vertical_waveforms = view.vertical_waveforms;
         self.deck_rows = view.deck_rows;
+        self.export_decks = view.export_decks.min(2);
         self.show_waveform_settings = view.show_waveform_settings;
         self.show_waveforms = view.show_waveforms;
         self.show_mixer = view.show_mixer;
@@ -906,6 +979,32 @@ impl Config {
         self.hidden_mixer_parts = view.hidden_mixer_parts;
         self.meters_by_knobs = view.meters_by_knobs;
         self.hidden_fx_parts = view.hidden_fx_parts;
+    }
+
+    /// How many decks the EXPORT view shows; `None` in any other view. (Two
+    /// DJs have their four decks.)
+    pub fn exporting(&self) -> Option<u8> {
+        (self.export_decks > 0 && !self.back_to_back).then_some(self.export_decks.min(2))
+    }
+
+    /// Four decks are on screen.
+    pub fn four(&self) -> bool {
+        self.four_decks && self.exporting().is_none()
+    }
+
+    /// The layout of the decks on screen.
+    pub fn shown_layout(&self) -> &crate::layout::DeckLayout {
+        match self.exporting() {
+            Some(decks) => &self.layout_export[usize::from(decks) - 1],
+            None => self.deck_layout(self.four_decks),
+        }
+    }
+
+    pub fn shown_layout_mut(&mut self) -> &mut crate::layout::DeckLayout {
+        match self.exporting() {
+            Some(decks) => &mut self.layout_export[usize::from(decks) - 1],
+            None => self.deck_layout_mut(self.four_decks),
+        }
     }
 
     pub fn deck_layout(&self, four: bool) -> &crate::layout::DeckLayout {
@@ -986,10 +1085,11 @@ mod tests {
     #[test]
     fn moved_keys_are_saved_and_read_back() {
         let mut config = Config::default();
-        config.prefs.key_bindings.insert("left Cue".into(), "Shift+Z".into());
-        config.prefs.key_bindings.insert("Reset zoom".into(), String::new());
+        let keys = &mut config.prefs.keys_to_change().0.keys;
+        keys.insert("left Cue".into(), "Shift+Z".into());
+        keys.insert("Reset zoom".into(), String::new());
         let read: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
-        assert_eq!(read.prefs.key_bindings, config.prefs.key_bindings);
+        assert_eq!(read.prefs, config.prefs);
     }
 
     /// The setup page comes at the first start, again if that one was left
@@ -1043,6 +1143,27 @@ mod tests {
         assert!(!read.prefs.file_sections);
     }
 
+    /// Saved with a button only two decks show: four get it too, once, and
+    /// keep what else they show and hide.
+    #[test]
+    fn four_decks_get_the_buttons_of_two_once() {
+        use crate::layout::DeckElement as E;
+        let mut config = Config::default();
+        config.layout_four.set_shown(E::QueueMode, false);
+        config.layout_two.set_shown(E::BeatLoops, true);
+        config.layout_four.set_shown(E::Gate, true);
+        let text = toml::to_string(&config).unwrap().replace("buttons_shared = true\n", "");
+        let mut old = Config::read(&text).unwrap();
+        old.share_buttons();
+        let four = &old.layout_four;
+        assert!(four.is_shown(E::QueueMode) && four.is_shown(E::Gate));
+        assert!(!four.is_shown(E::Slip) && !four.is_shown(E::BeatLoops));
+        old.layout_four.set_shown(E::QueueMode, false);
+        let mut again = Config::read(&toml::to_string(&old).unwrap()).unwrap();
+        again.share_buttons();
+        assert!(!again.layout_four.is_shown(E::QueueMode));
+    }
+
     #[test]
     fn starts_simple_and_changes_nobody() {
         for four in [false, true] {
@@ -1071,6 +1192,8 @@ mod tests {
             layout: DeckLayout::everything(),
             view: Some(view.clone()),
             controller: Some(crate::layout::ControllerLink::Port("DDJ-GRV6".into())),
+            links: Default::default(),
+            id: "",
         });
         let text = toml::to_string_pretty(&config).unwrap();
         let read: Config = toml::from_str(&text).unwrap();

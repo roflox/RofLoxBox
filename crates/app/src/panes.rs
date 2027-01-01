@@ -75,14 +75,15 @@ pub trait Needs {
 }
 
 /// Left out first to last when there is no room; those not listed stay.
-const LEFT_OUT: [Section; 10] = [
+const LEFT_OUT: [Section; 11] = [
+    Section::CueList,
     Section::Memory,
     Section::Key,
-    Section::Functions,
     Section::Jump,
     Section::Loop,
     Section::Overview,
     Section::Fader,
+    Section::Functions,
     Section::Transport,
     Section::Tempo,
     Section::Pads,

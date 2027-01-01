@@ -23,7 +23,7 @@ pub enum PrefsTab {
     Keyboard,
     Stems,
     Library,
-    /// Theme, sizes, key display and the View menu.
+    /// Theme, sizes, key display and the Layout menu.
     #[serde(alias = "appearance")]
     View,
     /// How the waveforms are drawn and look.
@@ -287,9 +287,10 @@ pub fn corner_choice(ui: &mut Ui, p: &mut Preferences) {
 
 /// How things look: theme, sizes, keys; returns whether anything changed.
 /// `restart`: set when "Restart now" is clicked.
-pub fn view_prefs(ui: &mut Ui, p: &mut Preferences, restart: &mut bool) -> bool {
-    let before = p.clone();
+pub fn view_prefs(ui: &mut Ui, config: &mut crate::config::Config, restart: &mut bool) -> bool {
+    let before = config.prefs.clone();
     let mut recolored = false;
+    let p = &mut config.prefs;
     section(ui, tr("Theme"), tr("Waveforms stay dark."), |ui| {
         ui.radio_value(&mut p.theme, Theme::Dark, tr("Dark"));
         ui.radio_value(&mut p.theme, Theme::Light, tr("Light"));
@@ -297,9 +298,13 @@ pub fn view_prefs(ui: &mut Ui, p: &mut Preferences, restart: &mut bool) -> bool 
             .on_hover_text(tr("Follows the system"));
     });
     section(ui, tr("Skin"), tr("Each one is there in dark and light. CUE, PLAY and hot cues keep their colors."), |ui| {
-        skin_cards(ui, p);
-        recolored = own_skins(ui, p);
+        skin_cards(ui, &mut config.prefs);
+        recolored = own_skins(ui, &mut config.prefs);
+        if let Some(skin) = crate::presets::SkinRef::of(config.prefs.chosen_skin()) {
+            recolored |= crate::app::linked_views(ui, config, &crate::presets::Link::Skin(skin));
+        }
     });
+    let p = &mut config.prefs;
     section(ui, tr("Corners"), Text::EMPTY, |ui| {
         corner_choice(ui, p);
     });

@@ -71,6 +71,9 @@ struct Parts<'a> {
     /// whether it is playing unseen.
     other_deck: Option<(usize, bool)>,
     layout: &'a DeckLayout,
+    /// The pads are hot cues, whatever mode they are in (EXPORT, where the
+    /// modes aren't shown).
+    only_hot_cues: bool,
     /// The tempo ring's size at most.
     ring: f32,
     out: DeckOut,
@@ -130,7 +133,7 @@ pub(super) fn toggle_label(element: DeckElement) -> Text {
         E::MasterTempo => keep!("MT"),
         E::Vinyl => tr("VINYL"),
         E::Slip => keep!("SLIP"),
-        E::QueueMode => keep!("QUEUE"),
+        E::QueueMode => keep!("CUE NEXT"),
         E::PadShift => keep!("SHIFT"),
         E::Gate => tr("GATE"),
         E::GridEdit => tr("GRID"),
@@ -148,9 +151,10 @@ impl RofLoxBoxApp {
     pub(super) fn usual_deck_height(&self, width: f32) -> f32 {
         set_button_scale(self.config.prefs.button_scale);
         set_ring_scale(self.config.prefs.tempo_display_scale);
-        let layout = self.config.deck_layout(self.config.four_decks);
+        let layout = self.config.shown_layout();
         let (sizes, inner) = (Sizes { layout }, width - 2.0 * FRAME);
-        let shown = |s| layout.section_shown(s);
+        let waveforms = self.config.show_waveforms;
+        let shown = |s| layout.section_shown(s) && (waveforms || s != Section::Waveform);
         let height = layout.panes.usual_height(inner, base(f32::from(layout.gap)), &sizes, &shown);
         height + 2.0 * FRAME + if self.editing_layout { 60.0 } else { 0.0 }
     }
@@ -164,14 +168,15 @@ impl RofLoxBoxApp {
         }
         set_button_scale(self.config.prefs.button_scale);
         set_ring_scale(self.config.prefs.tempo_display_scale);
-        let four = self.config.four_decks;
-        let layout = self.config.deck_layout(four).clone();
+        let four = self.config.four();
+        let layout = self.config.shown_layout().clone();
         let editing = self.editing_layout;
         let mirror = mirror && layout.mirror;
         let (whole, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let sizes = Sizes { layout: &layout };
         let place = |area| {
-            let shown = |s| layout.section_shown(s);
+            let waveforms = self.config.show_waveforms;
+            let shown = |s| layout.section_shown(s) && (waveforms || s != Section::Waveform);
             let mut placed = layout.panes.place(area, base(f32::from(layout.gap)), mirror, &sizes, &shown);
             for (section, rect) in &mut placed.sections {
                 *rect = sizes.own_size(*section, *rect, mirror, &placed.sized);
@@ -193,6 +198,7 @@ impl RofLoxBoxApp {
         let other = (index + 2) % rofloxbox_audio::DECKS;
         let other_deck = (!four)
             .then(|| (other, self.engine.as_ref().is_some_and(|e| e.is_playing(other))));
+        let only_hot_cues = self.config.exporting().is_some() && !layout.is_shown(DeckElement::PadModes);
         let Some(engine) = self.engine.as_mut() else { return };
         let mut parts = Parts {
             deck: &mut self.decks[index],
@@ -208,7 +214,9 @@ impl RofLoxBoxApp {
             tempo_ranges: self.config.prefs.tempo_ranges.clone(),
             stem_model,
             live_stems: self.config.prefs.live_stems,
-            pads_shown: layout.is_shown(DeckElement::Pads)
+            only_hot_cues,
+            pads_shown: !only_hot_cues
+                && layout.is_shown(DeckElement::Pads)
                 && placed.sections.iter().any(|(s, _)| *s == Section::Pads),
             other_deck,
             layout: &layout,
@@ -227,6 +235,14 @@ impl RofLoxBoxApp {
         }
 
         let out = parts.out;
+        for (_, rect) in placed.sections.iter().filter(|(s, _)| *s == Section::Waveform) {
+            inside(ui, *rect, ("waveform", index), |ui| {
+                if editing {
+                    ui.disable();
+                }
+                self.deck_waveform(ui, index, rect.size(), false);
+            });
+        }
         let ctx = ui.ctx().clone();
         // Tracks dragged from a list or another deck load onto the deck they are dropped on.
         self.deck_drop_target(ui, whole, ui.id().with(("track drop", index)), index);
@@ -270,7 +286,7 @@ impl RofLoxBoxApp {
             super::deck_edit::edit(ui, index, area, &strip, &layout, &placed, mirror)
         });
         let Some(change) = change else { return };
-        let layout = self.config.deck_layout_mut(four);
+        let layout = self.config.shown_layout_mut();
         match change {
             Change::Move(section, place) => layout.move_to(section, place),
             Change::Hide(section) => layout.set_section_shown(section, false),
@@ -545,7 +561,8 @@ fn draw_section(ui: &mut Ui, section: Section, p: &mut Parts<'_>) {
     match section {
         Section::Track => return track_bar(ui, p),
         Section::Overview => return draw_element(ui, DeckElement::Overview, p),
-        Section::Space(..) => return,
+        // (The app draws the waveform.)
+        Section::Waveform | Section::Space(..) => return,
         _ => {}
     }
     let outline =
@@ -555,7 +572,16 @@ fn draw_section(ui: &mut Ui, section: Section, p: &mut Parts<'_>) {
     let inner = rect.shrink(base(PAD));
     inside(ui, inner, "inner", |ui| match section {
         Section::Play => play_buttons(ui, p),
+        Section::Pads if p.only_hot_cues => {
+            let deck = &mut *p.deck;
+            let was = (deck.pad_mode, deck.memory_list, deck.grid_edit);
+            (deck.pad_mode, deck.memory_list, deck.grid_edit) = (PadMode::HotCue, false, false);
+            pads_section(ui, p);
+            (p.deck.pad_mode, p.deck.memory_list, p.deck.grid_edit) = was;
+        }
         Section::Pads => pads_section(ui, p),
+        Section::Jump if p.layout.stacked.contains(&Section::Jump) => draw_element(ui, DeckElement::BeatJump, p),
+        Section::CueList => cue_list(ui, p),
         Section::Tempo => draw_element(ui, DeckElement::TempoDisplay, p),
         Section::Fader => fader_section(ui, p),
         _ => button_section(ui, section, p),
@@ -1088,6 +1114,8 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
     let playing = engine.is_playing(index);
     let position = engine.position_secs(index);
     match element {
+        // Drawn as sections.
+        E::Waveform | E::CueList => {}
         // In the track's bar.
         E::Header | E::Title | E::Info => {}
         E::Overview => {
@@ -1224,7 +1252,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
         }
         E::QueueMode => {
-            let button = toggle_in(ui, deck.queue_mode, keep!("QUEUE"), RED).on_hover_text(
+            let button = toggle_in(ui, deck.queue_mode, keep!("CUE NEXT"), RED).on_hover_text(
                 tr("SHIFT + a hot cue queues it instead of deleting it: it plays when the \
                  section playing ends (Shift-click a section to queue that)"),
             );
@@ -1311,7 +1339,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         E::BeatJump => {
             // JUMP ◀ − 4 beats + ▶: the arrows jump, − and + set how far.
             let size = deck.jump_size;
-            split(ui, &[1.0, 0.8, 2.2, 0.8, 1.0], |ui, i| match i + 1 {
+            let mut part = |ui: &mut Ui, i: usize| match i + 1 {
                 1 => {
                     if press(ui, keep!("◀")).on_hover_text(tr("Jump back")).clicked() {
                         deck.beat_jump(-deck.jump_size, engine);
@@ -1345,7 +1373,18 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                         deck.beat_jump(deck.jump_size, engine);
                     }
                 }
-            });
+            };
+            if p.layout.stacked.contains(&Section::Jump) {
+                // ◀ ▶ over − 4 +.
+                let rows = stacked(ui.max_rect(), &[1.2, 1.0]);
+                let over = beside(rows[0], &[1.0, 1.0]).into_iter().zip([0, 4]);
+                let under = beside(rows[1], &[0.8, 1.2, 0.8]).into_iter().zip([1, 2, 3]);
+                for (cell, i) in over.chain(under) {
+                    fill_cell(ui, cell, i, |ui| part(ui, i));
+                }
+            } else {
+                split(ui, &[1.0, 0.8, 2.2, 0.8, 1.0], part);
+            }
         }
         E::Gate => {
             if toggle(ui, deck.hot_cue_gate, tr("GATE"))
@@ -2019,6 +2058,76 @@ fn memory_list(
     if let Some((start, end)) = remove {
         deck.memory_remove(start, end);
     }
+}
+
+/// The track's memory cues, or its hot cues, one under the other. Clicking
+/// one goes there.
+fn cue_list(ui: &mut Ui, p: &mut Parts<'_>) {
+    let rect = ui.max_rect();
+    let tab = egui::Id::new(("cue list shows hot cues", p.index));
+    let mut hot = ui.data(|d| d.get_temp(tab).unwrap_or(false));
+    let tabs = rect.with_max_y(rect.top() + base(20.0));
+    inside(ui, tabs, "tabs", |ui| {
+        split(ui, &[1.0, 1.0], |ui, i| {
+            let (on, name) = if i == 0 { (!hot, tr("Memory")) } else { (hot, tr("Hot cues")) };
+            if toggle(ui, on, name).clicked() {
+                hot = i == 1;
+            }
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(tab, hot));
+    let rest = rect.with_min_y((tabs.bottom() + base(GAP)).min(rect.bottom()));
+    inside(ui, rest, "cues", |ui| {
+        if hot {
+            return hot_cue_list(ui, p);
+        }
+        let pads = PadBox { row: 20.0, ..PadBox::new(ui, false, true) };
+        let position = p.engine.position_secs(p.index);
+        pads.show_in(ui, |ui| memory_list(ui, p.deck, p.engine, position, &pads, &mut p.out));
+    });
+}
+
+fn hot_cue_list(ui: &mut Ui, p: &mut Parts<'_>) {
+    const ROW: f32 = 20.0;
+    let Some(track) = &p.deck.track else {
+        ui.label(RichText::new(tr("Load a track to see its hot cues")).weak());
+        return;
+    };
+    let cues = track.hot_cues;
+    ui.spacing_mut().item_spacing = vec2(PAD_GAP, PAD_GAP);
+    ui.spacing_mut().button_padding.x = 2.0;
+    egui::ScrollArea::vertical().id_salt(("hot cue list", p.index)).auto_shrink([false, false]).show_in(ui, |ui| {
+        for (slot, cue) in cues.into_iter().enumerate() {
+            ui.horizontal(|ui| {
+                let main = ui.available_width() - ROW * 1.6 - 2.0 * PAD_GAP;
+                let letter = char::from(b'A' + slot as u8);
+                let Some(cue) = cue else {
+                    ui.add_space(ROW * 0.6 + PAD_GAP);
+                    ui.add_sized(
+                        vec2(main, ROW),
+                        egui::Label::new(RichText::new(keep!("{letter}  —")).monospace().size(10.0).weak()),
+                    );
+                    return;
+                };
+                let color = egui::Button::new(keep!("")).fill(cue.color).min_size(vec2(ROW * 0.6, ROW));
+                let color = ui.add(color).on_hover_text(tr("Pick its color"));
+                if color.clicked() {
+                    p.out.pick_color = Some((CueRef::Hot(slot), color.rect.left_bottom()));
+                }
+                let tenths = (cue.seconds * 10.0).round() as u64;
+                let time = format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10);
+                let text = RichText::new(keep!("{letter}  {time}")).monospace().size(10.0);
+                let button = egui::Button::new(text).min_size(vec2(main, ROW));
+                if ui.add(button).on_hover_text(tr("Go there")).clicked() {
+                    p.deck.seek(cue.seconds, p.engine);
+                }
+                let delete = egui::Button::new(RichText::new(keep!("×")).size(10.0)).min_size(vec2(ROW, ROW));
+                if ui.add(delete).on_hover_text(tr("Delete it")).clicked() {
+                    p.deck.clear_hot_cue(slot);
+                }
+            });
+        }
+    });
 }
 
 struct PadBox {

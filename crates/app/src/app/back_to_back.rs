@@ -49,6 +49,9 @@ impl RofLoxBoxApp {
     }
 
     fn set_back_to_back(&mut self, on: bool, ctx: &egui::Context) {
+        if on {
+            self.config.leave_export();
+        }
         self.config.back_to_back = on;
         if on {
             self.config.four_before_back_to_back = self.config.four_decks;

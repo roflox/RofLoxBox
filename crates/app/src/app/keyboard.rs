@@ -1,20 +1,23 @@
 //! Mixing from the computer keyboard, with the keys of rekordbox's
 //! "Performance 1" preset: left hand for the left deck, right hand for the
-//! right one. Keys go by position, so the layout is the same on any
-//! keyboard; in 4-deck mode they follow the side's active deck. Settings
-//! can move them; only the changes are saved, so defaults stay here.
+//! right one; or with one hand, for getting tracks ready (EXPORT). Keys go
+//! by position, so the layout is the same on any keyboard; in 4-deck mode
+//! they follow the side's active deck. Settings can move them, in presets
+//! (`presets.rs`); only the changes are saved, so defaults stay here.
 
-use crate::gui::{Show as _};
 use crate::lang::{Msg, Text, data, fill, keep, msg, tr};
 use std::collections::{BTreeMap, HashMap};
 
 use rofloxbox_audio::Command;
 use rofloxbox_control::{DeckAction, GlobalAction, Value};
-use crate::gui::{self as egui, Event, Key, Modifiers, RichText};
+use crate::gui::{self as egui, Event, Key, Modifiers};
 
 use super::RofLoxBoxApp;
 use crate::config::Preferences;
 use crate::prefs_view::PrefsTab;
+use crate::presets::KeyBase;
+
+mod view;
 
 /// A tempo key's move, as a share of the original tempo.
 const TEMPO_STEP: f64 = 0.001;
@@ -145,7 +148,11 @@ struct Binding {
 impl Binding {
     /// Names it in the config.
     fn id(&self) -> String {
-        let name = self.name.id().replace("{}", &self.value);
+        let name = match self.name.id() {
+            // Its name when keys were first saved.
+            "CUE NEXT mode" => "Queue mode".to_owned(),
+            name => name.replace("{}", &self.value),
+        };
         match self.side {
             Some(0) => format!("left {name}"),
             Some(_) => format!("right {name}"),
@@ -167,6 +174,27 @@ impl Binding {
             None if self.section == EDIT_MODE => keep!("{EDIT}{}", self.label()),
             None => self.label(),
         }
+    }
+
+    /// Whether a search finds it: one character is a key (with any
+    /// modifiers), more are words of its name or heading, or a key as shown
+    /// ("shift + t").
+    fn found(&self, search: &str) -> bool {
+        // The minus key and names have a real minus sign.
+        let plain = |text: &str| text.to_lowercase().replace('−', "-");
+        let search = plain(search.trim());
+        if search.is_empty() {
+            return true;
+        }
+        if search.chars().count() == 1 {
+            return self.combo.is_some_and(|c| plain(c.key.symbol_or_name()) == search);
+        }
+        // In English too, whatever the language.
+        let names = [&*self.label(), &*self.section.tr(), &self.id(), self.section.id()];
+        let names = plain(&names.join(" "));
+        let keys = |text: &str| plain(text).replace(' ', "");
+        search.split_whitespace().all(|word| names.contains(word))
+            || self.combo.is_some_and(|c| keys(&c.label()).contains(&keys(&search)))
     }
 }
 
@@ -279,7 +307,7 @@ fn hand_bindings(side: usize, hand: &Hand, out: &mut Vec<Binding>) {
         (key(SHIFT, hand.load), Deck(D::Load), msg("Load selected track")),
         (key(hand.vinyl.0, hand.vinyl.1), Deck(D::Vinyl), msg("Vinyl mode")),
         (None, Deck(D::Slip), msg("Slip")),
-        (key(SHIFT, hand.queue_mode), Deck(D::QueueMode), msg("Queue mode")),
+        (key(SHIFT, hand.queue_mode), Deck(D::QueueMode), msg("CUE NEXT mode")),
         (None, Deck(D::Quantize), msg("Quantize")),
         (None, Deck(D::TapBpm), msg("Tap BPM")),
     ] {
@@ -413,6 +441,64 @@ fn bindings() -> Vec<Binding> {
     all
 }
 
+/// The EXPORT keys: what, and its key on the left deck. The right deck has
+/// them with Alt too.
+const EXPORT: [(KeyAction, Mods, Key); 34] = {
+    use DeckAction as D;
+    use KeyAction::{Deck, JumpSize};
+    const PLAIN: Mods = Mods::PLAIN;
+    const SHIFT: Mods = Mods::SHIFT;
+    [
+        (Deck(D::PlayPause), PLAIN, Key::Space),
+        (Deck(D::Cue), PLAIN, Key::C),
+        (Deck(D::JumpToStart), SHIFT, Key::C),
+        (Deck(D::Load), PLAIN, Key::Enter),
+        (Deck(D::MemorySet), PLAIN, Key::M),
+        (Deck(D::MemoryDelete), SHIFT, Key::M),
+        (Deck(D::MemoryPrev), PLAIN, Key::Comma),
+        (Deck(D::MemoryNext), PLAIN, Key::Period),
+        (Deck(D::HotCue(0)), PLAIN, Key::Num1),
+        (Deck(D::HotCue(1)), PLAIN, Key::Num2),
+        (Deck(D::HotCue(2)), PLAIN, Key::Num3),
+        (Deck(D::HotCue(3)), PLAIN, Key::Num4),
+        (Deck(D::HotCue(4)), PLAIN, Key::Num5),
+        (Deck(D::HotCue(5)), PLAIN, Key::Num6),
+        (Deck(D::HotCue(6)), PLAIN, Key::Num7),
+        (Deck(D::HotCue(7)), PLAIN, Key::Num8),
+        (Deck(D::HotCueDelete(0)), SHIFT, Key::Num1),
+        (Deck(D::HotCueDelete(1)), SHIFT, Key::Num2),
+        (Deck(D::HotCueDelete(2)), SHIFT, Key::Num3),
+        (Deck(D::HotCueDelete(3)), SHIFT, Key::Num4),
+        (Deck(D::HotCueDelete(4)), SHIFT, Key::Num5),
+        (Deck(D::HotCueDelete(5)), SHIFT, Key::Num6),
+        (Deck(D::HotCueDelete(6)), SHIFT, Key::Num7),
+        (Deck(D::HotCueDelete(7)), SHIFT, Key::Num8),
+        (Deck(D::LoopIn), PLAIN, Key::I),
+        (Deck(D::LoopOut), PLAIN, Key::O),
+        (Deck(D::ReloopExit), PLAIN, Key::P),
+        (Deck(D::AutoLoop), PLAIN, Key::L),
+        (Deck(D::LoopResizeHalf), PLAIN, Key::OpenBracket),
+        (Deck(D::LoopResizeDouble), PLAIN, Key::CloseBracket),
+        (Deck(D::BeatJumpBack), PLAIN, Key::ArrowLeft),
+        (Deck(D::BeatJumpForward), PLAIN, Key::ArrowRight),
+        (JumpSize(false), SHIFT, Key::ArrowLeft),
+        (JumpSize(true), SHIFT, Key::ArrowRight),
+    ]
+};
+
+/// The functions with the keys of `base`.
+fn bindings_of(base: KeyBase) -> Vec<Binding> {
+    let mut all = bindings();
+    if base == KeyBase::Export {
+        for binding in &mut all {
+            let Some(side) = binding.side else { continue };
+            let found = EXPORT.iter().find(|(action, ..)| *action == binding.action);
+            binding.combo = found.map(|&(_, mods, key)| Combo { key, mods: Mods { alt: side == 1, ..mods } });
+        }
+    }
+    all
+}
+
 /// EDIT mode's keys: apart from the mixing keys (they never both apply),
 /// so the same keys can be used.
 const EDIT: &str = "EDIT: ";
@@ -439,13 +525,14 @@ fn edit_bindings() -> Vec<Binding> {
 }
 
 /// The defaults of the list `id` is in.
-fn defaults_for(id: &str) -> Vec<Binding> {
-    if id.starts_with(EDIT) { edit_bindings() } else { bindings() }
+fn defaults_for(base: KeyBase, id: &str) -> Vec<Binding> {
+    if id.starts_with(EDIT) { edit_bindings() } else { bindings_of(base) }
 }
 
-/// The defaults with the user's changes (an empty one takes the key away).
-fn effective(changes: &BTreeMap<String, String>) -> Vec<Binding> {
-    with_changes(bindings(), changes)
+/// The keys of `base` with the user's changes (an empty one takes the key
+/// away).
+fn effective(base: KeyBase, changes: &BTreeMap<String, String>) -> Vec<Binding> {
+    with_changes(bindings_of(base), changes)
 }
 
 fn effective_edit(changes: &BTreeMap<String, String>) -> Vec<Binding> {
@@ -463,21 +550,28 @@ fn with_changes(mut all: Vec<Binding>, changes: &BTreeMap<String, String>) -> Ve
     all
 }
 
+/// The changes that take every key away.
+fn no_keys() -> BTreeMap<String, String> {
+    let all = bindings().into_iter().chain(edit_bindings());
+    all.map(|binding| (binding.id(), String::new())).collect()
+}
+
 /// Puts binding `id` on `combo`. Whatever had that key loses it, so a key
 /// does one thing; returns its name. Changes back to a default are dropped.
 fn assign(
+    base: KeyBase,
     changes: &mut BTreeMap<String, String>,
     id: &str,
     combo: Option<Combo>,
 ) -> Option<Text> {
-    let taken = with_changes(defaults_for(id), changes)
+    let taken = with_changes(defaults_for(base, id), changes)
         .into_iter()
         .find(|b| combo.is_some() && b.combo == combo && b.id() != id);
     if let Some(taken) = &taken {
         changes.insert(taken.id(), String::new());
     }
     changes.insert(id.to_owned(), combo.map(Combo::stored).unwrap_or_default());
-    for default in bindings().into_iter().chain(edit_bindings()) {
+    for default in bindings_of(base).into_iter().chain(edit_bindings()) {
         let text = default.combo.map(Combo::stored).unwrap_or_default();
         if changes.get(&default.id()) == Some(&text) {
             changes.remove(&default.id());
@@ -511,15 +605,26 @@ pub(super) struct KeyboardMixer {
     held: HashMap<Key, (usize, KeyAction)>,
     /// The binding waiting for its new key.
     capturing: Option<String>,
+    /// The shortcuts the bindings are made of.
+    base: KeyBase,
+    changes: BTreeMap<String, String>,
+    /// What the list in Settings is searched for.
+    search: String,
+    page: view::Page,
 }
 
 impl KeyboardMixer {
-    pub(super) fn new(changes: &BTreeMap<String, String>) -> Self {
+    pub(super) fn new(prefs: &Preferences) -> Self {
+        let (base, changes) = prefs.keys_of(&prefs.keys);
         Self {
-            bindings: effective(changes),
+            bindings: effective(base, changes),
             edit: effective_edit(changes),
+            base,
+            changes: changes.clone(),
             held: HashMap::new(),
             capturing: None,
+            search: String::new(),
+            page: view::Page::default(),
         }
     }
 
@@ -548,67 +653,6 @@ impl KeyboardMixer {
         std::array::from_fn(|i| {
             self.edit.get(i).and_then(|b| b.combo).map(Combo::label).unwrap_or_default()
         })
-    }
-
-    /// The Keyboard page of Settings; returns whether anything changed
-    /// there. New keys arrive through `read`.
-    pub(super) fn prefs_ui(&mut self, ui: &mut egui::Ui, prefs: &mut Preferences) -> bool {
-        let mut changed = ui
-            .horizontal(|ui| {
-                let changed = ui.checkbox(&mut prefs.keyboard_mixing, tr("Mix with the keyboard")).changed();
-                crate::widgets::help(ui, tr("Click, then press a key. Esc cancels, Delete clears."));
-                changed
-            })
-            .inner;
-        let reset = egui::Button::new(tr("Reset to rekordbox's Performance 1"));
-        if ui.add_enabled(!prefs.key_bindings.is_empty(), reset).clicked() {
-            prefs.key_bindings.clear();
-            self.bindings = bindings();
-            self.edit = edit_bindings();
-            self.capturing = None;
-            changed = true;
-        }
-        ui.add_space(6.0);
-        ui.scope(|ui| {
-            egui::Grid::new("keyboard keys")
-                .num_columns(3)
-                .striped(true)
-                .spacing([24.0, 3.0])
-                .show_in(ui, |ui| {
-                    ui.label(RichText::new(tr("Function")).strong());
-                    ui.label(RichText::new(tr("Left deck")).strong());
-                    ui.label(RichText::new(tr("Right deck")).strong());
-                    ui.end_row();
-                    let mut section = None;
-                    for (binding, right) in rows(&self.bindings) {
-                        if section != Some(binding.section) {
-                            section = Some(binding.section);
-                            ui.end_row();
-                            ui.label(RichText::new(binding.section.tr()).strong().size(14.0));
-                            ui.end_row();
-                        }
-                        ui.label(binding.label());
-                        key_button(ui, binding, &mut self.capturing);
-                        if let Some(right) = right {
-                            key_button(ui, right, &mut self.capturing);
-                        }
-                        ui.end_row();
-                    }
-                });
-            ui.add_space(10.0);
-            ui.label(RichText::new(tr("EDIT mode")).strong());
-            egui::Grid::new("edit keys").num_columns(2).striped(true).spacing([24.0, 3.0]).show_in(
-                ui,
-                |ui| {
-                    for binding in &self.edit {
-                        ui.label(binding.label());
-                        key_button(ui, binding, &mut self.capturing);
-                        ui.end_row();
-                    }
-                },
-            );
-        });
-        changed
     }
 
     /// Takes the mixing keys out of `events` (the rest stay for the UI).
@@ -663,29 +707,20 @@ impl KeyboardMixer {
     }
 }
 
-/// A key of the list: click to give it a new one.
-fn key_button(ui: &mut egui::Ui, binding: &Binding, capturing: &mut Option<String>) {
-    let id = binding.id();
-    let waiting = capturing.as_ref() == Some(&id);
-    let text = match binding.combo {
-        _ if waiting => tr("Press a key…"),
-        Some(combo) => combo.label(),
-        None => data("—".to_owned()),
-    };
-    if ui.selectable_label(waiting, text).clicked() {
-        *capturing = (!waiting).then_some(id);
-    }
-}
-
 impl RofLoxBoxApp {
     /// Mixing keys, before the library's so that Shift + arrows load tracks.
     pub(super) fn mixing_keys(&mut self, ctx: &egui::Context, performing: bool) {
         if !self.show_prefs || self.prefs_tab != PrefsTab::Keyboard {
             self.keyboard.capturing = None;
         }
+        self.keyboard.follow(&self.config.prefs);
         let live = performing && self.config.prefs.keyboard_mixing && !ctx.wants_keyboard_input();
         // The active deck on each side (the one shown, with two decks).
-        let decks = self.active_decks;
+        let decks = match self.config.exporting() {
+            // EXPORT's one deck has both hands' keys.
+            Some(1) => [self.active_decks[self.export_side]; 2],
+            _ => self.active_decks,
+        };
         let steps = ctx.input_mut(|i| self.keyboard.read(&mut i.events, live, decks));
         for step in steps {
             match step {
@@ -695,12 +730,15 @@ impl RofLoxBoxApp {
                 }
                 Step::Release(..) => {}
                 Step::Assign(id, combo) => {
-                    let changes = &mut self.config.prefs.key_bindings;
-                    if let Some(taken) = assign(changes, &id, combo) {
+                    let (preset, new) = self.config.prefs.keys_to_change();
+                    let taken = assign(preset.base, &mut preset.keys, &id, combo);
+                    if new {
+                        self.status = Some(fill(tr("Your changes are in new shortcuts: {}"), &[&data(&preset.name)]));
+                    }
+                    if let Some(taken) = taken {
                         self.status = Some(fill(tr("{} no longer has a key"), &[&taken]));
                     }
-                    self.keyboard.bindings = effective(changes);
-                    self.keyboard.edit = effective_edit(changes);
+                    self.keyboard.follow(&self.config.prefs);
                     self.config.save();
                 }
             }
@@ -761,11 +799,31 @@ mod tests {
 
     /// Changed keys are saved by these: the same in every version and
     /// language.
+    /// A new preset can start without any keys, and gets them one by one.
+    #[test]
+    fn a_preset_can_start_empty() {
+        let mut prefs = Preferences::default();
+        prefs.new_keys(KeyBase::Performance, no_keys());
+        prefs.new_keys(KeyBase::Export, BTreeMap::new());
+        assert_eq!(prefs.key_presets.len(), 2);
+        assert_eq!(prefs.keys_of(&prefs.keys).0, KeyBase::Export);
+        let mut keys = prefs.key_presets[0].keys.clone();
+        let with_key = |keys: &_| {
+            let all = effective(KeyBase::Performance, keys).into_iter().chain(effective_edit(keys));
+            all.filter(|b| b.combo.is_some()).count()
+        };
+        assert_eq!(with_key(&keys), 0);
+        let first = bindings().into_iter().find(|b| b.combo.is_some()).unwrap();
+        assign(KeyBase::Performance, &mut keys, &first.id(), first.combo);
+        assert_eq!(with_key(&keys), 1);
+    }
+
     #[test]
     fn ids_stay() {
         let ids: Vec<String> = bindings().iter().chain(&edit_bindings()).map(Binding::id).collect();
         for id in [
             "left Play/Pause",
+            "left Queue mode",
             "right Hot cue A",
             "left Clear hot cue H",
             "left ½ beat loop",
@@ -808,20 +866,21 @@ mod tests {
     fn edit_keys_are_apart_from_mixing_keys() {
         let mut changes = BTreeMap::new();
         let hot_cue = Combo { key: Key::Num1, mods: Mods::PLAIN };
-        assert!(effective(&changes).iter().any(|b| b.combo == Some(hot_cue)));
-        let taken = assign(&mut changes, "EDIT: Select tool", Some(hot_cue));
+        assert!(effective(KeyBase::Performance, &changes).iter().any(|b| b.combo == Some(hot_cue)));
+        let taken = assign(KeyBase::Performance, &mut changes, "EDIT: Select tool", Some(hot_cue));
         // Only the Normal tool (also on 1) lost it.
         assert_eq!(taken.as_deref(), Some("EDIT: Normal tool"));
-        assert!(effective(&changes).iter().any(|b| b.combo == Some(hot_cue)));
+        assert!(effective(KeyBase::Performance, &changes).iter().any(|b| b.combo == Some(hot_cue)));
         assert_eq!(effective_edit(&changes)[1].combo, Some(hot_cue));
     }
 
     #[test]
     fn no_two_bindings_share_a_key() {
-        let all = bindings();
-        for (i, a) in all.iter().enumerate() {
-            let same = all[..i].iter().find(|b| a.combo.is_some() && b.combo == a.combo);
-            assert!(same.is_none(), "{} and {:?}", a.label(), same.map(|b| b.label()));
+        for all in KeyBase::ALL.map(bindings_of) {
+            for (i, a) in all.iter().enumerate() {
+                let same = all[..i].iter().find(|b| a.combo.is_some() && b.combo == a.combo);
+                assert!(same.is_none(), "{} and {:?}", a.label(), same.map(|b| b.label()));
+            }
         }
     }
 
@@ -840,6 +899,45 @@ mod tests {
     }
 
     #[test]
+    fn functions_are_found_by_name_and_key() {
+        let all = bindings();
+        let found = |search: &str| -> Vec<String> {
+            all.iter().filter(|b| b.found(search)).map(|b| b.title().into()).collect()
+        };
+        assert_eq!(found("").len(), all.len());
+        // One character: what is on that key.
+        assert_eq!(found("m"), ["Sampler pad 1 (right)", "Stop sampler pad 1 (right)"]);
+        assert_eq!(found(" C "), ["Sampler pad 2 (left)", "Stop sampler pad 2 (left)"]);
+        assert_eq!(found("-"), ["Zoom out"]);
+        // Words in any order, with the heading's.
+        assert_eq!(found("cue set memory"), ["Set memory cue (left)", "Set memory cue (right)"]);
+        assert_eq!(found("bend -"), ["Pitch bend − (left)", "Pitch bend − (right)"]);
+        assert!(found("playback").contains(&"Cue (left)".to_owned()));
+        // A key as shown, spaces or not.
+        assert_eq!(found("shift+t"), ["Set memory cue (left)"]);
+        assert_eq!(found("Shift + T"), ["Set memory cue (left)"]);
+        assert_eq!(found("nonsense"), [""; 0]);
+    }
+
+    /// EXPORT: each of its keys does something, on both decks; what is no
+    /// deck's keeps its key.
+    #[test]
+    fn export_keys_are_for_one_hand() {
+        let all = bindings_of(KeyBase::Export);
+        let on = |key, mods| all.iter().find(|b| b.combo == Some(Combo { key, mods })).map(|b| b.title().to_string());
+        let alt = Mods { alt: true, ..Mods::PLAIN };
+        assert_eq!(on(Key::Space, Mods::PLAIN).as_deref(), Some("Play/Pause (left)"));
+        assert_eq!(on(Key::C, Mods::PLAIN).as_deref(), Some("Cue (left)"));
+        assert_eq!(on(Key::M, alt).as_deref(), Some("Set memory cue (right)"));
+        assert_eq!(on(Key::A, Mods::PLAIN), None);
+        assert_eq!(on(Key::Equals, Mods::PLAIN).as_deref(), Some("Zoom in"));
+        assert_eq!(all.iter().filter(|b| b.side.is_some() && b.combo.is_some()).count(), 2 * EXPORT.len());
+        for combo in all.iter().filter_map(|b| b.combo) {
+            assert_eq!(Combo::parse(&combo.stored()), Some(combo));
+        }
+    }
+
+    #[test]
     fn hands_mirror_each_other() {
         let all = bindings();
         let left = all.iter().filter(|b| b.side == Some(0)).count();
@@ -848,7 +946,7 @@ mod tests {
 
     #[test]
     fn a_held_key_is_released_once() {
-        let mut mixer = KeyboardMixer::new(&BTreeMap::new());
+        let mut mixer = KeyboardMixer::new(&Preferences::default());
         let (steps, rest) = read(&mut mixer, vec![press(Key::A)]);
         assert_eq!(steps, [Step::Press(0, CUE)]);
         assert!(rest.is_empty());
@@ -858,14 +956,14 @@ mod tests {
 
     #[test]
     fn right_hand_goes_to_the_right_deck() {
-        let mut mixer = KeyboardMixer::new(&BTreeMap::new());
+        let mut mixer = KeyboardMixer::new(&Preferences::default());
         let mut events = vec![press(Key::H)];
         assert_eq!(mixer.read(&mut events, true, [2, 3]), [Step::Press(3, CUE)]);
     }
 
     #[test]
     fn modifiers_must_match_exactly() {
-        let mut mixer = KeyboardMixer::new(&BTreeMap::new());
+        let mut mixer = KeyboardMixer::new(&Preferences::default());
         let shift = key(Key::A, Key::A, true, Modifiers::SHIFT);
         let (steps, _) = read(&mut mixer, vec![shift]);
         assert_eq!(steps, [Step::Press(0, KeyAction::Deck(DeckAction::JumpToStart))]);
@@ -878,14 +976,14 @@ mod tests {
     #[test]
     fn keys_go_by_position() {
         // Y on a QWERTZ keyboard sits where Z does on QWERTY.
-        let mut mixer = KeyboardMixer::new(&BTreeMap::new());
+        let mut mixer = KeyboardMixer::new(&Preferences::default());
         let (steps, _) = read(&mut mixer, vec![key(Key::Y, Key::Z, true, Modifiers::NONE)]);
         assert_eq!(steps, [Step::Press(0, KeyAction::Deck(DeckAction::PlayPause))]);
     }
 
     #[test]
     fn repeats_only_count_for_stepping_keys() {
-        let mut mixer = KeyboardMixer::new(&BTreeMap::new());
+        let mut mixer = KeyboardMixer::new(&Preferences::default());
         let repeat = |k| Event::Key {
             key: k,
             physical_key: Some(k),
@@ -902,7 +1000,7 @@ mod tests {
 
     #[test]
     fn typing_keeps_its_keys_but_releases_still_land() {
-        let mut mixer = KeyboardMixer::new(&BTreeMap::new());
+        let mut mixer = KeyboardMixer::new(&Preferences::default());
         read(&mut mixer, vec![press(Key::A)]);
         let mut events = vec![press(Key::Z), release(Key::A)];
         let steps = mixer.read(&mut events, false, [0, 1]);
@@ -912,7 +1010,7 @@ mod tests {
 
     #[test]
     fn leaving_the_window_lets_go() {
-        let mut mixer = KeyboardMixer::new(&BTreeMap::new());
+        let mut mixer = KeyboardMixer::new(&Preferences::default());
         read(&mut mixer, vec![press(Key::A)]);
         let (steps, _) = read(&mut mixer, vec![Event::WindowFocused(false)]);
         assert_eq!(steps, [Step::Release(0, CUE)]);
@@ -938,15 +1036,15 @@ mod tests {
     #[test]
     fn capture_sets_the_next_key_without_playing_it() {
         let mut changes = BTreeMap::new();
-        let mut mixer = KeyboardMixer::new(&changes);
+        let mut mixer = KeyboardMixer::new(&Preferences::default());
         mixer.capturing = Some(id_of("Cue"));
         // Z is Play/Pause, and it must not start the deck.
         let shift_z = key(Key::Z, Key::Z, true, Modifiers::SHIFT);
         let (steps, rest) = read(&mut mixer, vec![shift_z]);
         assert!(rest.is_empty());
         let [Step::Assign(id, combo)] = &steps[..] else { panic!("{steps:?}") };
-        assert_eq!(assign(&mut changes, id, *combo), None);
-        mixer.bindings = effective(&changes);
+        assert_eq!(assign(KeyBase::Performance, &mut changes, id, *combo), None);
+        mixer.bindings = effective(KeyBase::Performance, &changes);
         let (steps, _) = read(&mut mixer, vec![press(Key::A)]);
         assert!(steps.is_empty());
         let shift_z = key(Key::Z, Key::Z, true, Modifiers::SHIFT);
@@ -955,7 +1053,7 @@ mod tests {
 
     #[test]
     fn capture_cancels_and_clears() {
-        let mut mixer = KeyboardMixer::new(&BTreeMap::new());
+        let mut mixer = KeyboardMixer::new(&Preferences::default());
         mixer.capturing = Some(id_of("Cue"));
         assert!(read(&mut mixer, vec![press(Key::Escape)]).0.is_empty());
         assert_eq!(mixer.capturing, None);
@@ -970,29 +1068,29 @@ mod tests {
         let z = Combo { key: Key::Z, mods: Mods::PLAIN };
         let a = Combo { key: Key::A, mods: Mods::PLAIN };
         assert_eq!(
-            assign(&mut changes, &id_of("Cue"), Some(z)).as_deref(),
+            assign(KeyBase::Performance, &mut changes, &id_of("Cue"), Some(z)).as_deref(),
             Some("Play/Pause (left)")
         );
-        let all = effective(&changes);
+        let all = effective(KeyBase::Performance, &changes);
         let of = |label| all.iter().find(|b| b.label() == label && b.side == Some(0)).unwrap();
         assert_eq!(of("Play/Pause").combo, None);
         assert_eq!(of("Cue").combo, Some(z));
         // Back where they started, nothing is left to save.
-        assign(&mut changes, &id_of("Cue"), Some(a));
-        assign(&mut changes, &id_of("Play/Pause"), Some(z));
+        assign(KeyBase::Performance, &mut changes, &id_of("Cue"), Some(a));
+        assign(KeyBase::Performance, &mut changes, &id_of("Play/Pause"), Some(z));
         assert!(changes.is_empty(), "{changes:?}");
     }
 
     #[test]
     fn a_bad_saved_key_falls_back_to_the_default() {
         let changes = BTreeMap::from([(id_of("Cue"), "Nonsense".to_owned())]);
-        let all = effective(&changes);
+        let all = effective(KeyBase::Performance, &changes);
         assert_eq!(all[1].combo, Some(Combo { key: Key::A, mods: Mods::PLAIN }));
     }
 
     #[test]
     fn a_lost_release_is_made_up_for() {
-        let mut mixer = KeyboardMixer::new(&BTreeMap::new());
+        let mut mixer = KeyboardMixer::new(&Preferences::default());
         read(&mut mixer, vec![press(Key::A)]);
         let (steps, _) = read(&mut mixer, vec![press(Key::A)]);
         assert_eq!(steps, [Step::Release(0, CUE), Step::Press(0, CUE)]);

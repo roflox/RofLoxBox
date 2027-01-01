@@ -1,4 +1,4 @@
-//! The setup page of the first start (and again from the View menu): the
+//! The setup page of the first start (and again from the Layout menu): the
 //! language; the view, each choice shown on the app itself, made smaller, with
 //! example tracks loaded, and the skin; stems, with a model to download; and the libraries of
 //! other DJ apps found on this computer.
@@ -88,7 +88,7 @@ impl RofLoxBoxApp {
         let playing = self.engine.as_ref().is_some_and(|e| (0..self.decks.len()).any(|d| e.is_playing(d)));
         let clicked = ui
             .add_enabled(!playing, egui::Button::new(tr("Run setup again…")))
-            .on_hover_text(tr("The language, the view, stems and your libraries, as at the first start; you can cancel it"))
+            .on_hover_text(tr("The language, the layout, stems and your libraries, as at the first start; you can cancel it"))
             .on_disabled_hover_text(tr("Stop the decks first"))
             .clicked();
         if clicked {
@@ -230,7 +230,7 @@ impl RofLoxBoxApp {
 
     fn setup_view(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new(tr("Choose how it looks")).strong().size(22.0));
-        ui.label(RichText::new(tr("You can change it any time in the View menu and in Settings > View.")).weak());
+        ui.label(RichText::new(tr("You can change it any time in the Layout menus and in Settings > View.")).weak());
         ui.add_space(12.0);
         let four = self.config.four_decks;
         // What was clicked: the view, and for how many decks.

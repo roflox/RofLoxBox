@@ -28,6 +28,8 @@ mod os_drop;
 mod panes;
 mod parts;
 mod own_skins;
+mod presets;
+mod whats_new;
 mod prefs_view;
 mod preview;
 mod rekordbox_db;

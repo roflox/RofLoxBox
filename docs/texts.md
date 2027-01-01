@@ -55,3 +55,4 @@ self.status = Some(fill(tr("Exported {}"), &[&data(&playlist.name)]));
    this (`crates/app/build/texts.rs`).
 
 The guided tours (`crates/app/tours/*.toml`) are texts too: the same steps.
+What's new isn't: it has a file for each language, `crates/app/whats-new/`.

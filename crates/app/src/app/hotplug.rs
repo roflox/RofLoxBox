@@ -145,23 +145,23 @@ impl RofLoxBoxApp {
                 else {
                     return;
                 };
-                if self.config.view_before_controller.is_none() {
-                    self.config.view_before_controller = Some(crate::layout::SavedView {
-                        four,
-                        layout: self.config.deck_layout(four).clone(),
-                        view: self.config.view(),
-                    });
-                }
-                *self.config.deck_layout_mut(four) = preset.layout;
-                if let Some(view) = preset.view {
-                    self.config.set_view(view);
-                }
-                self.status = Some(fill(tr("{}: view “{}”"), &[&data(port.clone()), &data(&preset.name)]));
+                let config = &self.config;
+                let mut before = config.view_before_controller.clone().unwrap_or_else(|| {
+                    let linked = [config.linked(), config.linked()];
+                    let layout = config.deck_layout(four).clone();
+                    crate::layout::SavedView { four, layout, view: config.view(), linked }
+                });
+                self.status = Some(fill(tr("{}: layout “{}”"), &[&data(port.clone()), &data(&preset.name)]));
+                self.config.use_view(preset, four);
+                before.linked[1] = self.config.linked();
+                self.config.view_before_controller = Some(before);
             }
             None => {
                 let Some(saved) = self.config.view_before_controller.take() else { return };
                 *self.config.deck_layout_mut(saved.four) = saved.layout;
                 self.config.set_view(saved.view);
+                let [before, after] = saved.linked;
+                self.config.go_back(before, &after);
             }
         }
         self.config.save();

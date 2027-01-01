@@ -137,6 +137,8 @@ impl Needs for Sizes<'_> {
         match section {
             Section::Track | Section::Overview => across || self.layout.filled,
             Section::Pads => across || self.layout.filled,
+            Section::Waveform => true,
+            Section::CueList => !across,
             Section::Tempo => self.layout.filled,
             _ => false,
         }
@@ -150,12 +152,16 @@ impl Needs for Sizes<'_> {
 impl Sizes<'_> {
     /// The part of `rect` a section takes at its own size.
     pub fn own_size(&self, section: Section, rect: Rect, mirror: bool, sized: &[(Section, bool)]) -> Rect {
-        if self.layout.filled || matches!(section, Section::Track | Section::Overview | Section::Space(..)) {
+        if self.layout.filled || matches!(
+            section,
+            Section::Track | Section::Overview | Section::Waveform | Section::CueList | Section::Space(..)
+        ) {
             return rect;
         }
         // What was dragged to a size has it.
         let own = |across| !sized.contains(&(section, across));
-        let width = if own(true) { rect.width().min(self.own_width(section)) } else { rect.width() };
+        let wide = section == Section::Functions && self.layout.stacked.contains(&section);
+        let width = if own(true) && !wide { rect.width().min(self.own_width(section)) } else { rect.width() };
         let height = if own(false) { rect.height().min(self.height(section, width)[1]) } else { rect.height() };
         // Against the outside, which is the other one on a mirrored deck.
         let left = if mirror { rect.right() - width } else { rect.left() };
@@ -166,10 +172,16 @@ impl Sizes<'_> {
         self.layout.stacked.contains(&Section::Play)
     }
 
+    pub fn jump_stacked(&self) -> bool {
+        self.layout.stacked.contains(&Section::Jump)
+    }
+
     fn own_width(&self, section: Section) -> f32 {
         let pads = 2.0 * base(PAD);
         match section {
-            Section::Track | Section::Overview => f32::INFINITY,
+            Section::Track | Section::Overview | Section::Waveform => f32::INFINITY,
+            Section::CueList => base(270.0),
+            Section::Jump if self.jump_stacked() => base(74.0) + pads,
             Section::Pads => base(440.0) + pads,
             Section::Play if self.play_stacked() => base(62.0) + pads,
             Section::Play => base(62.0 * 2.0 + GAP) + pads,
@@ -186,7 +198,9 @@ impl Sizes<'_> {
         let pads = 2.0 * base(PAD);
         match section {
             Section::Track => (150.0, f32::INFINITY),
-            Section::Overview => (110.0, f32::INFINITY),
+            Section::Overview | Section::Waveform => (110.0, f32::INFINITY),
+            Section::CueList => (base(190.0), base(330.0)),
+            Section::Jump if self.jump_stacked() => (base(62.0) + pads, base(90.0) + pads),
             Section::Play if self.play_stacked() => (base(40.0) + pads, base(76.0) + pads),
             Section::Play => (base(40.0) + pads, base(96.0) * shown.len() as f32 + pads),
             Section::Pads => (base(170.0) + pads, f32::INFINITY),
@@ -209,6 +223,9 @@ impl Sizes<'_> {
             Section::Track if width < NARROW_TRACK => [24.0, 62.0, 64.0],
             Section::Track => [24.0, 46.0, 48.0],
             Section::Overview => [26.0, 68.0, 86.0],
+            Section::Waveform => [40.0, 110.0, f32::INFINITY],
+            Section::CueList => [base(60.0), base(130.0), f32::INFINITY],
+            Section::Jump if self.jump_stacked() => [44.0, 60.0, 84.0].map(|h| base(h) + pads),
             Section::Play if shown.len() > 1 => {
                 let beside = (inner - base(GAP)) / 2.0;
                 if beside >= base(38.0) {
@@ -265,11 +282,31 @@ mod tests {
             for preset in LayoutPreset::built_in(four) {
                 let layout = &preset.layout;
                 let sizes = Sizes { layout };
-                let size = if four { vec2(620.0, 330.0) } else { vec2(620.0, 420.0) };
+                let size = match preset.id {
+                    // As wide as the window.
+                    "export" => vec2(1240.0, 330.0),
+                    _ if four => vec2(620.0, 330.0),
+                    _ => vec2(620.0, 420.0),
+                };
                 let rect = Rect::from_min_size(Pos2::ZERO, size);
                 let placed =
                     layout.panes.place(rect, 6.0, false, &sizes, &|s| layout.section_shown(s));
                 assert_eq!(placed.left_out, [], "{} (four: {four})", preset.name);
+            }
+        }
+    }
+
+    /// Four decks on a laptop, with the effects and waveform settings above
+    /// them: GRID still has room in every preset.
+    #[test]
+    fn small_decks_keep_the_beat_grid_button() {
+        for preset in LayoutPreset::built_in(true).iter().filter(|p| p.id != "export") {
+            let layout = &preset.layout;
+            let sizes = Sizes { layout };
+            for size in [vec2(650.0, 250.0), vec2(560.0, 230.0)] {
+                let rect = Rect::from_min_size(Pos2::ZERO, size);
+                let placed = layout.panes.place(rect, 6.0, false, &sizes, &|s| layout.section_shown(s));
+                assert!(!placed.left_out.contains(&Section::Functions), "{} {size:?}: {:?}", preset.name, placed.left_out);
             }
         }
     }
@@ -280,8 +317,10 @@ mod tests {
     fn lines_of_presets_move() {
         let mut stuck = Vec::new();
         for (four, size) in [(false, vec2(620.0, 420.0)), (false, vec2(720.0, 600.0)), (true, vec2(620.0, 330.0))] {
-            let rect = Rect::from_min_size(Pos2::ZERO, size);
             for preset in LayoutPreset::built_in(four) {
+                // (EXPORT is as wide as the window, and never lower than this.)
+                let size = if preset.id == "export" { vec2(size.x * 2.0, size.y.max(400.0)) } else { size };
+                let rect = Rect::from_min_size(Pos2::ZERO, size);
                 for (filled, mirror) in [(false, false), (false, true), (true, false), (true, true)] {
                     let mut layout = preset.layout.clone();
                     layout.filled = filled;

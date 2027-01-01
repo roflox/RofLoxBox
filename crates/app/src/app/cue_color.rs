@@ -1,6 +1,6 @@
 //! Picking a cue's colour: on a track, in a menu over a hot cue's pad, a
-//! memory cue's row or their markers on the waveform, and for hot cues in
-//! the cue templates.
+//! memory cue's row or their markers on the waveform, and in the cue
+//! templates.
 
 use crate::gui::{Pop as _};
 use crate::gui::{
@@ -37,10 +37,11 @@ fn hot_cue_palette(ui: &mut Ui, now: Color32) -> Option<Color32> {
     palette(ui, &HOT_CUE_COLORS, 7, nearest_hot_cue_color([now.r(), now.g(), now.b()]))
 }
 
-/// The eight a memory cue can have.
-fn memory_palette(ui: &mut Ui, now: Color32) -> Option<Color32> {
+/// The eight a memory cue can have; `now` is marked, if it has one.
+fn memory_palette(ui: &mut Ui, now: Option<Color32>) -> Option<Color32> {
     let colors: Vec<_> = (1..).zip(MEMORY_COLORS).collect();
-    palette(ui, &colors, 4, nearest_memory_color([now.r(), now.g(), now.b()]))
+    let marked = now.map_or(0, |c| nearest_memory_color([c.r(), c.g(), c.b()]));
+    palette(ui, &colors, 4, marked)
 }
 
 /// Numbered colours to pick from, `marked` outlined.
@@ -70,14 +71,41 @@ fn palette(ui: &mut Ui, colors: &[(i64, [u8; 3])], columns: usize, marked: i64) 
 /// A button in the colour it sets.
 pub(super) fn color_button(ui: &mut Ui, [r, g, b]: &mut [u8; 3]) -> Response {
     let now = Color32::from_rgb(*r, *g, *b);
-    let button = ui.add(egui::Button::new(keep!("")).fill(now).min_size(vec2(36.0, 18.0)));
-    let picked = Popup::from_toggle_button_response(&button)
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .pop(|ui| hot_cue_palette(ui, now));
-    if let Some(color) = picked.and_then(|p| p.inner) {
+    let (button, picked) = palette_button(ui, now, |ui| hot_cue_palette(ui, now));
+    if let Some(color) = picked {
         [*r, *g, *b] = [color.r(), color.g(), color.b()];
     }
     button
+}
+
+/// The same for memory cues, which can also have none.
+pub(super) fn memory_color_button(ui: &mut Ui, color: &mut Option<[u8; 3]>) -> Response {
+    let now = color.map(|[r, g, b]| Color32::from_rgb(r, g, b));
+    let (button, picked) = palette_button(ui, now.unwrap_or(crate::waveform::MEMORY_CUE), |ui| {
+        let picked = memory_palette(ui, now).map(|c| Some([c.r(), c.g(), c.b()]));
+        if ui.selectable_label(now.is_none(), tr("No color")).clicked() {
+            ui.close();
+            return Some(None);
+        }
+        picked
+    });
+    if let Some(picked) = picked {
+        *color = picked;
+    }
+    button
+}
+
+/// A button filled with `now` that opens `palette`; what was picked there.
+fn palette_button<T>(
+    ui: &mut Ui,
+    now: Color32,
+    palette: impl FnOnce(&mut Ui) -> Option<T>,
+) -> (Response, Option<T>) {
+    let button = ui.add(egui::Button::new(keep!("")).fill(now).min_size(vec2(36.0, 18.0)));
+    let picked = Popup::from_toggle_button_response(&button)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .pop(palette);
+    (button, picked.and_then(|p| p.inner))
 }
 
 impl RofLoxBoxApp {
@@ -114,7 +142,7 @@ impl RofLoxBoxApp {
                 }
                 CueRef::Memory(_) => {
                     ui.label(RichText::new(tr("Color of this memory cue")).strong());
-                    memory_palette(ui, now)
+                    memory_palette(ui, Some(now))
                 }
             });
         if let Some(color) = picked.and_then(|p| p.inner) {

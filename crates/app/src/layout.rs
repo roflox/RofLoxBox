@@ -5,6 +5,7 @@
 use crate::lang::{Msg, Text, keep, msg, tr};
 use crate::panes::{Edge, Pane, Part};
 use crate::parts::MixerPart;
+use crate::presets::{KeyBase, KeysRef, Linked, ViewLinks};
 use serde::{Deserialize, Serialize};
 
 /// A section of a deck's controls: drawn and moved as one; its controls can
@@ -28,13 +29,17 @@ pub enum Section {
     /// The tempo fader, with its range and nudge.
     Fader,
     Key,
+    /// The deck's own scrolling waveform.
+    Waveform,
+    /// Its memory cues or hot cues, one under the other.
+    CueList,
     /// Nothing: room left between others (which one, and how much of its row
     /// or column, in thousandths).
     Space(u8, u16),
 }
 
 impl Section {
-    pub const ALL: [Section; 12] = [
+    pub const ALL: [Section; 14] = [
         Self::Track,
         Self::Overview,
         Self::Play,
@@ -47,7 +52,14 @@ impl Section {
         Self::Tempo,
         Self::Fader,
         Self::Key,
+        Self::Waveform,
+        Self::CueList,
     ];
+
+    /// In a layout only once put there: others have it in neither.
+    pub fn is_added(self) -> bool {
+        matches!(self, Self::Waveform | Self::CueList)
+    }
 
     /// The name on its panel ("" for none).
     pub fn title(self) -> Text {
@@ -75,6 +87,8 @@ impl Section {
             Self::Tempo => tr("Tempo"),
             Self::Fader => tr("Tempo fader"),
             Self::Key => tr("Key"),
+            Self::Waveform => tr("Waveform"),
+            Self::CueList => tr("Cue list"),
             Self::Space(..) => tr("Empty space"),
         }
     }
@@ -102,6 +116,8 @@ impl Section {
             Self::Tempo => &[E::TempoDisplay],
             Self::Fader => &[E::TempoFader, E::TempoRange, E::TempoReset, E::Nudge],
             Self::Key => &[E::KeyShift, E::KeySyncTap],
+            Self::Waveform => &[E::Waveform],
+            Self::CueList => &[E::CueList],
             Self::Space(..) => &[],
         }
     }
@@ -143,11 +159,13 @@ pub enum DeckElement {
     TempoReset,
     Nudge,
     GridEdit,
+    Waveform,
+    CueList,
 }
 
 impl DeckElement {
     #[cfg(test)]
-    pub const ALL: [DeckElement; 31] = [
+    pub const ALL: [DeckElement; 33] = [
         Self::Header,
         Self::Title,
         Self::Info,
@@ -179,10 +197,12 @@ impl DeckElement {
         Self::TempoReset,
         Self::Nudge,
         Self::GridEdit,
+        Self::Waveform,
+        Self::CueList,
     ];
 
-    /// Groups for the View menu, as the decks' sections: (name, elements).
-    pub const GROUPS: [(Msg, &'static [DeckElement]); 12] = [
+    /// Groups for the Layout menu, as the decks' sections: (name, elements).
+    pub const GROUPS: [(Msg, &'static [DeckElement]); 14] = [
         (msg("Track info"), &[Self::Header, Self::Title, Self::Info]),
         (msg("Overview waveform"), &[Self::Overview]),
         (msg("CUE / Play"), &[Self::Cue, Self::Play]),
@@ -209,6 +229,8 @@ impl DeckElement {
             &[Self::TempoFader, Self::TempoRange, Self::TempoReset, Self::Nudge],
         ),
         (msg("Key"), &[Self::KeyShift, Self::KeySyncTap]),
+        (msg("Waveform"), &[Self::Waveform]),
+        (msg("Cue list"), &[Self::CueList]),
     ];
 
     pub fn label(self) -> Text {
@@ -224,7 +246,7 @@ impl DeckElement {
             Self::Quantize => tr("Quantize (Q)"),
             Self::Vinyl => keep!("VINYL"),
             Self::Slip => keep!("SLIP"),
-            Self::QueueMode => tr("QUEUE (SHIFT + hot cue queues it)"),
+            Self::QueueMode => tr("CUE NEXT (SHIFT + hot cue queues it)"),
             Self::LoopInOut => tr("Loop IN / OUT / RELOOP"),
             Self::LoopResize => tr("Loop ½ / ×2"),
             Self::BeatLoops => tr("Beat loops 1 4 8 16"),
@@ -244,6 +266,8 @@ impl DeckElement {
             Self::TempoReset => tr("Tempo reset"),
             Self::Nudge => tr("Nudge − +"),
             Self::GridEdit => tr("Beat grid edit"),
+            Self::Waveform => tr("Waveform"),
+            Self::CueList => tr("Cue list"),
         }
     }
 }
@@ -295,6 +319,7 @@ pub struct DeckLayout {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub filled: bool,
     /// Sections with their controls one on the other: CUE over Play.
+    /// SHIFT, GATE and GRID: as wide as what is above them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stacked: Vec<Section>,
     /// Room between sections, in points.
@@ -342,7 +367,7 @@ impl Default for DeckLayout {
     }
 }
 
-/// A view saved under a name (View → View presets): the deck elements and,
+/// A view saved under a name (Layout presets): the deck elements and,
 /// for presets saved since view presets exist, the rest of the view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LayoutPreset {
@@ -354,6 +379,12 @@ pub struct LayoutPreset {
     /// when it disconnects).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<ControllerLink>,
+    /// The shortcuts and the skin it brings.
+    #[serde(default, skip_serializing_if = "ViewLinks::is_empty")]
+    pub links: ViewLinks,
+    /// What the settings remember the app's own by; empty for other ones.
+    #[serde(skip)]
+    pub id: &'static str,
 }
 
 /// The view before a controller's preset took over.
@@ -362,6 +393,9 @@ pub struct SavedView {
     pub four: bool,
     pub layout: DeckLayout,
     pub view: ViewSettings,
+    /// The shortcuts and the skin then, and the ones the preset brought.
+    #[serde(default)]
+    pub linked: [Linked; 2],
 }
 
 /// Which controllers switch to a view preset.
@@ -393,12 +427,14 @@ pub fn preset_for_controller<'a>(presets: &'a [LayoutPreset], port: &str) -> Opt
         .map(|(_, p)| p)
 }
 
-/// Everything in the View menu besides the deck elements.
+/// Everything in the Layout menu besides the deck elements.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewSettings {
     pub vertical_waveforms: bool,
     pub deck_rows: bool,
+    /// The EXPORT view with this many decks, 1 or 2; 0: not that view.
+    pub export_decks: u8,
     /// Zoom, colors, grid and cue size in a line by the waveforms.
     pub show_waveform_settings: bool,
     pub show_waveforms: bool,
@@ -417,6 +453,7 @@ impl Default for ViewSettings {
         Self {
             vertical_waveforms: false,
             deck_rows: false,
+            export_decks: 0,
             show_waveform_settings: true,
             show_waveforms: true,
             show_mixer: true,
@@ -440,6 +477,7 @@ impl ViewSettings {
             (
                 v.vertical_waveforms,
                 v.deck_rows,
+                v.export_decks > 0,
                 v.show_waveform_settings,
                 v.show_waveforms,
                 v.show_mixer,
@@ -476,8 +514,10 @@ impl LayoutPreset {
             layout,
             view: Some(view),
             controller: None,
+            links: ViewLinks::default(),
+            id: "",
         };
-        vec![
+        let mut presets = vec![
             preset(
                 &tr("Simple"),
                 DeckLayout::simple(),
@@ -549,7 +589,35 @@ impl LayoutPreset {
                 },
             ),
             preset(&tr("Everything"), DeckLayout::everything(), ViewSettings::default()),
-        ]
+            LayoutPreset {
+                links: ViewLinks { keys: Some(KeysRef::App(KeyBase::Export)), skin: None },
+                ..preset(
+                    &keep!("EXPORT"),
+                    DeckLayout::prepare(1),
+                    ViewSettings {
+                        deck_rows: true,
+                        export_decks: 1,
+                        show_mixer: false,
+                        show_fx: false,
+                        show_waveform_settings: false,
+                        ..ViewSettings::default()
+                    },
+                )
+            },
+        ];
+        const IDS: [&str; 9] = [
+            "simple", "stack", "platters", "classic", "ring", "advanced", "upright", "everything", "export",
+        ];
+        for (preset, id) in presets.iter_mut().zip(IDS) {
+            preset.id = id;
+        }
+        presets
+    }
+
+    /// As one of people's own.
+    #[cfg(test)]
+    pub fn own(self) -> Self {
+        Self { id: "", ..self }
     }
 }
 
@@ -562,9 +630,10 @@ impl LayoutPreset {
             Some(tr("Upright waveforms between two platters. The mixer is your controller.")),
             Some(tr("Effects above the decks, a mixer between the decks, and the pads, loops, CUE, Play and the BPM ring in one row.")),
             Some(tr("Upright waveforms between the decks, with the BPM ring beside the pads.")),
-            Some(tr("Adds beat grid editing, waveform settings and more deck buttons.")),
+            Some(tr("Adds waveform settings and more deck buttons.")),
             None,
             Some(tr("Every control there is, with effects, the sampler, loops and memory cues.")),
+            None,
         ];
         let offered = Self::built_in(four).into_iter().zip(about);
         offered.filter_map(|(preset, about)| Some((preset, about?))).collect()
@@ -622,7 +691,7 @@ impl DeckLayout {
             hidden: Self::default().hidden,
             ..Self::of_rows(rows, vec![S::Tempo, S::Play, S::Key])
         };
-        for element in [E::Slip, E::QueueMode, E::Vinyl, E::Gate, E::GridEdit] {
+        for element in [E::Slip, E::Vinyl, E::Gate] {
             layout.set_shown(element, false);
         }
         layout
@@ -632,10 +701,11 @@ impl DeckLayout {
     /// them with loops and beat jump under them.
     fn platter() -> Self {
         use {DeckElement as E, Section as S};
+        let jump = Pane::Column(vec![Pane::One(S::Jump).at(200), Pane::One(S::Functions).at(100)]);
         let middle = Pane::Column(vec![
             Pane::One(S::Pads).at(200),
-            Pane::row([S::Loop.into(), S::Jump.into()]).at(100),
-            Pane::row([S::Functions.into(), S::Memory.into(), S::Key.into()]).at(50),
+            Pane::row([S::Loop.into(), jump]).at(100),
+            Pane::row([S::Memory.into(), S::Key.into()]).at(50),
         ]);
         let platter = Pane::Column(vec![
             Pane::Row(vec![Pane::One(S::Transport).at(100), Pane::One(S::Play).at(70)]).at(40),
@@ -653,7 +723,6 @@ impl DeckLayout {
                 E::MemorySet,
                 E::PadShift,
                 E::Gate,
-                E::GridEdit,
                 E::KeyShift,
                 E::KeySyncTap,
                 E::Vinyl,
@@ -696,11 +765,11 @@ impl DeckLayout {
     }
 
     /// The track with the sync buttons beside it, the overview under them,
-    /// then in one row, towards the mixer: pads, loops over beat jump, CUE
-    /// over Play, and the ring.
+    /// then in one row, towards the mixer: pads, loops over beat jump over
+    /// GRID, CUE over Play, and the ring.
     fn classic() -> Self {
         use {DeckElement as E, Section as S};
-        let loops = Pane::column([S::Loop.into(), S::Jump.into()]);
+        let loops = Pane::column([S::Loop.into(), S::Jump.into(), S::Functions.into()]);
         Self {
             panes: Pane::column([
                 Pane::Row(vec![Pane::One(S::Track).at(300), Pane::One(S::Transport).at(100)]),
@@ -711,7 +780,7 @@ impl DeckLayout {
                     Pane::One(S::Play).at(60),
                     Pane::One(S::Tempo).at(120),
                 ]),
-                Pane::row([S::Functions.into(), S::Memory.into(), S::Key.into(), S::Fader.into()]),
+                Pane::row([S::Memory.into(), S::Key.into(), S::Fader.into()]),
             ]),
             hidden: vec![
                 E::LoopInOut,
@@ -719,7 +788,6 @@ impl DeckLayout {
                 E::MemorySet,
                 E::PadShift,
                 E::Gate,
-                E::GridEdit,
                 E::KeyShift,
                 E::KeySyncTap,
                 E::Vinyl,
@@ -729,7 +797,7 @@ impl DeckLayout {
                 E::TempoReset,
                 E::Nudge,
             ],
-            stacked: vec![S::Play],
+            stacked: vec![S::Play, S::Functions],
             ..Self::everything()
         }
     }
@@ -775,14 +843,112 @@ impl DeckLayout {
         layout
     }
 
+    /// For getting tracks ready, over a big library: beat jump, CUE and Play
+    /// at the left; the waveform with a line of hot cues, memory cues and
+    /// loops under it; the cue list at the right. Two decks are lower.
+    pub fn prepare(decks: u8) -> Self {
+        use {DeckElement as E, Section as S};
+        let high = |pane: Pane, size| Part { size: Some(size), ..pane.at(100) };
+        let (waveform, overview) = if decks == 1 { (190, 56) } else { (96, 40) };
+        let line = Pane::row([S::Pads, S::Memory, S::Loop, S::Transport, S::Functions].map(Pane::from));
+        let rest = Pane::row([S::Key, S::Fader, S::Tempo].map(Pane::from));
+        let middle = Pane::Column(vec![
+            high(S::Track.into(), 46),
+            high(S::Waveform.into(), waveform),
+            high(S::Overview.into(), overview),
+            high(line, 50),
+            rest.at(100),
+        ]);
+        Self {
+            panes: Pane::row([Pane::column([S::Jump.into(), S::Play.into()]), middle, S::CueList.into()]),
+            stacked: vec![S::Play, S::Jump],
+            hidden: vec![
+                E::PadModes,
+                E::PadShift,
+                E::Gate,
+                E::Sync,
+                E::Master,
+                E::MasterTempo,
+                E::Vinyl,
+                E::Slip,
+                E::QueueMode,
+                E::KeyShift,
+                E::KeySyncTap,
+                E::TempoDisplay,
+                E::TempoRange,
+                E::TempoFader,
+                E::TempoReset,
+                E::Nudge,
+            ],
+            ..Self::everything()
+        }
+    }
+
+    /// Shows and hides the same deck buttons (the on/off ones) as `other`
+    /// does now, where that differs from what it did `before`.
+    pub fn follow_buttons(&mut self, before: &[DeckElement], other: &[DeckElement]) {
+        for section in [Section::Transport, Section::Functions] {
+            for element in section.elements() {
+                let hidden = other.contains(element);
+                if hidden != before.contains(element) {
+                    self.set_shown(*element, !hidden);
+                }
+            }
+        }
+    }
+
     pub fn is_shown(&self, element: DeckElement) -> bool {
-        !self.hidden.contains(&element)
+        let there = match element {
+            DeckElement::Waveform => self.has(Section::Waveform),
+            DeckElement::CueList => self.has(Section::CueList),
+            _ => true,
+        };
+        there && !self.hidden.contains(&element)
+    }
+
+    /// Whether `section` has a place, also if it is hidden there.
+    pub fn has(&self, section: Section) -> bool {
+        self.panes.sections().contains(&section)
     }
 
     pub fn set_shown(&mut self, element: DeckElement, shown: bool) {
         self.hidden.retain(|e| *e != element);
         if !shown {
             self.hidden.push(element);
+        }
+        let new = Section::ALL.into_iter().find(|s| s.is_added() && s.elements().contains(&element));
+        if let Some(section) = new.filter(|s| shown && !self.has(*s)) {
+            let edge = if section == Section::Waveform { Edge::Top } else { Edge::Bottom };
+            self.panes.insert_outside(section, edge);
+        }
+    }
+
+    /// Shows the beat grid button if this is one of the built-in layouts that
+    /// came without it once, unchanged. (Simple came without CUE NEXT too.)
+    pub fn add_grid_button(&mut self, four: bool) {
+        use DeckElement as E;
+        let without = |layout: &Self| {
+            // The button's place is new in some.
+            let mut old = layout.clone();
+            old.panes.remove(Section::Functions);
+            old.stacked.retain(|s| *s != Section::Functions);
+            old.hidden.clear();
+            old
+        };
+        let now = without(self);
+        let built_in = LayoutPreset::built_in(four).into_iter().find(|preset| {
+            let added: &[E] = match preset.id {
+                "simple" => &[E::GridEdit, E::QueueMode],
+                "platters" | "classic" => &[E::GridEdit],
+                _ => return false,
+            };
+            let hidden = [&preset.layout.hidden, added].concat();
+            hidden.len() == self.hidden.len()
+                && hidden.iter().all(|e| self.hidden.contains(e))
+                && without(&preset.layout) == now
+        });
+        if let Some(preset) = built_in {
+            *self = preset.layout;
         }
     }
 
@@ -817,7 +983,7 @@ impl DeckLayout {
             seen.push(section);
             new
         });
-        for section in Section::ALL.into_iter().filter(|s| !seen.contains(s)) {
+        for section in Section::ALL.into_iter().filter(|s| !s.is_added() && !seen.contains(s)) {
             self.panes.insert_outside(section, Edge::Bottom);
         }
     }
@@ -885,6 +1051,47 @@ fn from_rows(rows: Vec<Vec<Section>>, side: Vec<Section>, header: Vec<Section>, 
 mod tests {
     use super::*;
 
+    /// The cue list can be added to any layout; ones without it stay as they
+    /// are.
+    #[test]
+    fn the_cue_list_is_there_once_added() {
+        let mut layout = DeckLayout::simple();
+        layout.repair();
+        assert_eq!(layout, DeckLayout::simple());
+        assert!(!layout.is_shown(DeckElement::CueList));
+        layout.set_shown(DeckElement::CueList, true);
+        assert!(layout.section_shown(Section::CueList));
+        layout.set_shown(DeckElement::CueList, false);
+        assert!(!layout.section_shown(Section::CueList) && layout.has(Section::CueList));
+        let export = DeckLayout::prepare(1);
+        assert!(export.is_shown(DeckElement::CueList) && export.is_shown(DeckElement::Waveform));
+    }
+
+    #[test]
+    fn simple_has_cue_next_and_the_beat_grid() {
+        let simple = DeckLayout::simple();
+        assert!(simple.is_shown(DeckElement::QueueMode) && simple.is_shown(DeckElement::GridEdit));
+    }
+
+    /// A button switched on or off is so with 2 and with 4 decks; the rest
+    /// of the other layout stays.
+    #[test]
+    fn buttons_are_switched_in_both_layouts() {
+        use DeckElement as E;
+        let (mut two, mut four) = (DeckLayout::simple(), DeckLayout::simple());
+        two.set_shown(E::QueueMode, false);
+        four.set_shown(E::QueueMode, false);
+        four.set_shown(E::Vinyl, true);
+        let before = two.hidden.clone();
+        two.set_shown(E::QueueMode, true);
+        two.set_shown(E::Sync, false);
+        two.set_shown(E::BeatLoops, true);
+        four.follow_buttons(&before, &two.hidden);
+        assert!(four.is_shown(E::QueueMode) && !four.is_shown(E::Sync));
+        assert!(four.is_shown(E::Vinyl) && !four.is_shown(E::Slip), "not touched");
+        assert!(!four.is_shown(E::BeatLoops), "four decks have less room for these");
+    }
+
     /// MT, hidden while it was in the tempo panel, shows with the transport
     /// buttons once; hidden there later, it stays hidden.
     #[test]
@@ -906,6 +1113,8 @@ mod tests {
             layout: DeckLayout::default(),
             view: None,
             controller,
+            links: ViewLinks::default(),
+            id: "",
         };
         let presets = vec![
             preset("plain", None),
@@ -917,7 +1126,7 @@ mod tests {
         assert!(preset_for_controller(&presets[..1], "DDJ-GRV6").is_none());
     }
 
-    /// The View menu's groups are the decks' sections.
+    /// The Layout menu's groups are the decks' sections.
     #[test]
     fn groups_are_sections() {
         for (_, elements) in DeckElement::GROUPS {
@@ -938,7 +1147,8 @@ mod tests {
     #[test]
     fn four_decks_show_everything() {
         let four = DeckLayout::four_decks();
-        assert!(DeckElement::ALL.iter().all(|e| *e == DeckElement::TempoFader || four.is_shown(*e)));
+        let extra = [DeckElement::TempoFader, DeckElement::Waveform, DeckElement::CueList];
+        assert!(DeckElement::ALL.iter().all(|e| extra.contains(e) != four.is_shown(*e)));
         assert!(!DeckLayout::default().is_shown(DeckElement::MemoryCall));
     }
 
@@ -969,7 +1179,9 @@ mod tests {
         assert_eq!(at(S::Loop) + 1, at(S::Pads));
         layout.move_to(S::Jump, Place::Outside(Edge::Bottom));
         assert_eq!(layout.panes.sections().last(), Some(&S::Jump));
-        assert_eq!(layout.panes.sections().len(), S::ALL.len());
+        assert_eq!(layout.panes.sections().len(), S::ALL.iter().filter(|s| !s.is_added()).count());
+        layout.move_to(S::CueList, Place::By(S::Pads, Edge::Right));
+        assert!(layout.section_shown(S::CueList));
         layout.set_section_shown(S::Pads, false);
         assert!(!layout.section_shown(S::Pads));
     }
@@ -985,7 +1197,7 @@ mod tests {
         let mut all = layout.panes.sections();
         assert_eq!(all[0], S::Loop);
         all.sort_by_key(|s| S::ALL.iter().position(|o| o == s));
-        assert_eq!(all, S::ALL);
+        assert!(all.iter().eq(S::ALL.iter().filter(|s| !s.is_added())));
     }
 
     /// Layouts saved as rows with a column beside them keep their order.
@@ -1020,6 +1232,68 @@ mod tests {
         let mut bare: DeckLayout = toml::from_str("hidden = []").unwrap();
         bare.repair();
         assert_eq!(bare.panes, DeckLayout::everything().panes);
+    }
+
+    #[test]
+    fn every_built_in_layout_has_the_beat_grid_button() {
+        for four in [false, true] {
+            for preset in LayoutPreset::built_in(four) {
+                assert!(preset.layout.is_shown(DeckElement::GridEdit), "{}", preset.name);
+            }
+        }
+        assert!(DeckLayout::prepare(2).is_shown(DeckElement::GridEdit));
+    }
+
+    /// Those in use from before they had it get it, but not where people
+    /// changed something, or hid it in one that always had it.
+    #[test]
+    fn built_in_layouts_in_use_get_the_beat_grid_button() {
+        use {DeckElement as E, Section as S};
+        let mut platter = DeckLayout::platter();
+        let middle = Pane::Column(vec![
+            Pane::One(S::Pads).at(200),
+            Pane::row([S::Loop.into(), S::Jump.into()]).at(100),
+            Pane::row([S::Functions.into(), S::Memory.into(), S::Key.into()]).at(50),
+        ]);
+        let wheel = Pane::Column(vec![
+            Pane::Row(vec![Pane::One(S::Transport).at(100), Pane::One(S::Play).at(70)]).at(40),
+            Pane::One(S::Tempo).at(300),
+        ]);
+        platter.panes = Pane::column([
+            S::Track.into(),
+            S::Overview.into(),
+            Pane::Row(vec![Pane::One(S::Fader).at(40), middle.at(130), wheel.at(120)]),
+        ]);
+        let mut classic = DeckLayout::classic();
+        classic.panes = Pane::column([
+            Pane::Row(vec![Pane::One(S::Track).at(300), Pane::One(S::Transport).at(100)]),
+            S::Overview.into(),
+            Pane::Row(vec![
+                Pane::One(S::Pads).at(300),
+                Pane::column([S::Loop.into(), S::Jump.into()]).at(100),
+                Pane::One(S::Play).at(60),
+                Pane::One(S::Tempo).at(120),
+            ]),
+            Pane::row([S::Functions.into(), S::Memory.into(), S::Key.into(), S::Fader.into()]),
+        ]);
+        classic.stacked = vec![S::Play];
+        for (mut old, new) in [(platter, DeckLayout::platter()), (classic, DeckLayout::classic())] {
+            old.set_shown(E::GridEdit, false);
+            let mut own = old.clone();
+            own.set_shown(E::Pads, false);
+            old.add_grid_button(false);
+            own.add_grid_button(false);
+            assert_eq!(old, new);
+            assert!(!own.is_shown(E::GridEdit));
+        }
+        let mut simple = DeckLayout::simple();
+        simple.set_shown(E::GridEdit, false);
+        simple.add_grid_button(false);
+        assert!(!simple.is_shown(E::GridEdit));
+        // As it came at first.
+        simple.set_shown(E::QueueMode, false);
+        simple.add_grid_button(false);
+        assert_eq!(simple, DeckLayout::simple());
     }
 
     /// A built-in preset is a whole layout: loading it from the config

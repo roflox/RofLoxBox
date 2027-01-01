@@ -29,7 +29,7 @@ or ads.
 
 ![Two decks playing, with colored hot cues, sections and the library](docs/screenshots/performance.png)
 
-**Contents:** [Views and skins](#views-and-skins) ·
+**Contents:** [Layouts and skins](#layouts-and-skins) ·
 [Decks](#decks) · [Sections](#sections) · [Mixer and effects](#mixer-and-effects) ·
 [Stems](#stems) · [Library](#library) · [Layout editing](#layout-editing) ·
 [Controllers](#controllers-and-keyboard) · [B2B](#back-to-back-b2b-very-experimental) ·
@@ -62,19 +62,20 @@ changes back to rekordbox**, make a backup of the library in rekordbox:
 
 **Tours** in the top bar walks you through the main features step by step:
 the first start, sections and queuing, cues by sections, stems, EDIT and
-controllers.
+controllers. **Tours → What's new** has what the last versions brought; it also
+shows once after an update.
 
-### Views and skins
+### Layouts and skins
 
-Pick a ready-made view, for two or four decks, and make it yours from there.
+Pick a ready-made layout, for two or four decks, and make it yours from there.
 The first start shows each one with example tracks loaded; later they are
-under **View → View presets**.
+under **Layout presets** in the top bar.
 
-Coming from rekordbox? The view **rekordbox-like** puts things where you are
+Coming from rekordbox? The layout **rekordbox-like** puts things where you are
 used to them, and the skin of the same name has the colors to go with it.
 
-![Choosing a view and colors at the first start](docs/screenshots/setup.png)
-*The first start: a view, colors and corners*
+![Choosing a layout and colors at the first start](docs/screenshots/setup.png)
+*The first start: a layout, colors and corners*
 
 | Serato style: Vertical | Serato style: Stack |
 | --- | --- |
@@ -82,6 +83,18 @@ used to them, and the skin of the same name has the colors to go with it.
 
 ![Four decks with every control](docs/screenshots/four-decks.png)
 *Everything, with four decks*
+
+**EXPORT** is the layout for getting tracks ready: one deck across the window,
+its waveform with hot cues, memory cues and loops under it, a cue list beside
+it, and a big library. The switch in the top bar shows a second deck, and ✖
+goes back to the layout from before. A deck that is playing stays in view until
+it stops.
+
+![One deck across the window with its waveform, hot cues, loops and cue list, over a big library](docs/screenshots/export.png)
+
+**Layouts bring their shortcuts and skin:** in Layout presets, **Link…** beside
+a layout picks the shortcuts and the skin that come with it; the next one
+brings the ones from before back. EXPORT comes with the EXPORT shortcuts.
 
 Seven **skins**, each with square, slightly rounded or round corners, dark or
 light (**Settings → View**):
@@ -121,7 +134,7 @@ saves it as a file for others, **Import a skin…** adds one you got.
   when the section playing ends, the deck jumps there, right on the beat.
   Queue several to play them in that order; a number shows how often a
   section is queued, and Shift+Option-click (Shift+Alt) takes one off.
-- **QUEUE mode** (a deck button, Shift+4 / Shift+9 on the keyboard, or a
+- **CUE NEXT mode** (a deck button, Shift+4 / Shift+9 on the keyboard, or a
   mapped controller button): SHIFT + a hot cue queues that cue instead of
   deleting it.
 - **Fix a section** by dragging its edge on the waveform: it snaps to the
@@ -129,7 +142,7 @@ saves it as a file for others, **Import a skin…** adds one you got.
   sections. **Fake drop** is only ever set this way; it is saved to
   rekordbox and USB as a drop. Hot cues and memory cues drag the same way.
 - **Hot cue colors:** right-click a hot cue's flag on the waveform, or
-  Cmd/Ctrl-click its pad. Cue templates have a color for each hot cue too.
+  Cmd/Ctrl-click its pad. Cue templates have colors for hot and memory cues too.
   They are rekordbox's colors, so they stay the same there.
 - Sections go into the analysis files when saving into rekordbox's library
   and exporting to USB, so CDJs and rekordbox show them as phrases.
@@ -152,7 +165,7 @@ saves it as a file for others, **Import a skin…** adds one you got.
   or before every drop (**Add memory cue**, *every*, *Any section*). A
   Build/Drop leading into a drop can count as part of it.
 
-  ![The cue template window, with six colored hot cues placed by sections](docs/screenshots/cue-templates.png)
+  ![The cue template window, with six hot cues and a memory cue placed by sections, each with its color](docs/screenshots/cue-templates.png)
 
 ### Mixer and effects
 
@@ -220,13 +233,13 @@ saves it as a file for others, **Import a skin…** adds one you got.
 
 ### Layout editing
 
-The screen is yours to arrange, all from the **View** menu:
+The screen is yours to arrange, all from the **Layout** menu:
 
 - **Waveforms** horizontal at the top, vertical between the decks, or beside each deck (decks in rows); show
   or hide the waveforms, the mixer, the library and the FX strip, and pick
   which parts of the mixer and FX strip appear.
 - **Deck elements**: tick which controls each deck shows (separately for
-  the 2-deck and 4-deck layouts).
+  the 2-deck and 4-deck layouts, except for the on/off buttons like SLIP).
 - **Edit deck layout (drag sections)**:
   - Drag a section to an edge of another one, or of the whole deck: what
     lights up is where it lands. The right deck mirrors the left.
@@ -244,19 +257,21 @@ The screen is yours to arrange, all from the **View** menu:
 - At the bottom of **Deck elements**: the space between sections, CUE over
   Play, buttons that fill the deck, mirroring the right deck, and the tempo as
   a white platter instead of the ring.
-- **View presets**: save the current view under a name and switch between
-  views in one click. **Export presets…** writes them to a file and
+- **Layout presets**, the other half of that button: save the current layout
+  under a name and switch between them in one click. **Export presets…** writes
+  them to a file, with the shortcuts and skins they are linked to, and
   **Import presets…** reads them back, to keep them safe or take them to
   another computer.
 - **Settings → View**: dark, light, or following the system; a **skin**
-  (Original, Midnight, Neon, Ember, Forest, Carbon), with square, slightly
+  (Original, Midnight, Neon, Ember, Forest, Carbon, rekordbox-like or your
+  own), with square, slightly
   rounded or round **corners** in any of them; and the text size in percent.
-- The first start asks for the **language**, then for the view, showing each
+- The first start asks for the **language**, then for the layout, showing each
   one with example tracks loaded, and the skin; then it explains **stems** and offers to
   download them; last comes your music: a rekordbox library on the computer is
   used right away (saving back into it is off until you tick it: make a backup
   first), and a Serato library or a rekordbox export file can be imported. **Run setup again…** in **Settings → General**
-  or the View menu brings it back, and can be cancelled. Later the language is under **Settings → General**. English or Czech so far. **Open
+  or the Layout menu brings it back, and can be cancelled. Later the language is under **Settings → General**. English or Czech so far. **Open
   languages folder** puts a copy of each in `built-in` there. To change one,
   copy its file up into the languages folder, edit it and click **Reload**
   (the guided tours' texts are in it too; nothing needs building);
@@ -283,7 +298,21 @@ The screen is yours to arrange, all from the **View** menu:
   saved in `mappings/` next to the settings.
 - The computer keyboard mixes too, with the keys of rekordbox's
   Performance 1 preset (`Z`/`N` play, `A`/`H` cue, `Q`/`Y` sync, `1`–`4` /
-  `6`–`9` hot cues, …). Settings → Keyboard lists and moves them.
+  `6`–`9` hot cues, …). Settings → Keyboard shows them on a picture of
+  the keyboard and moves them; search there by function, or type a key to
+  see what it does.
+- **Shortcut presets:** PERFORMANCE (above), EXPORT for getting tracks ready
+  with one hand (`Space` plays, `C` cue, `M` sets a memory cue, `1`–`8` hot
+  cues, `I`/`O` loop in and out, arrows jump; with Alt/Option on the right
+  deck), and your own: **New preset** starts one from either, from a copy of
+  yours, or without any keys. Changing a key of the app's presets starts one
+  too. They can be exported and imported as files.
+
+  <img src="docs/screenshots/shortcuts.png" alt="The Keyboard settings: shortcut presets, and a picture of the keyboard with what each key does" width="570">
+
+- **Cue list:** memory cues or hot cues one under the other, to go to, recolor
+  and delete. In the EXPORT layout, and for any other layout under **Layout →
+  Deck elements**.
 
 ### Back to back (B2B): very experimental
 
@@ -321,7 +350,7 @@ grids) and the stems the decks used. Settings → Audio → **Replay a
 session…** plays a session through the mixer again, and it comes out
 identical to the recording, sample for sample.
 
-![EDIT view: a recorded mix of two decks with its automation lanes](docs/screenshots/edit.png)
+![EDIT mode: a recorded mix of two decks with its automation lanes](docs/screenshots/edit.png)
 
 **EDIT** in the top bar turns the app into a little DAW for a recorded set.
 Open a session:

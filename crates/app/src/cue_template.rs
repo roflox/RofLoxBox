@@ -23,7 +23,10 @@ pub struct Rule {
     pub part: Part,
     /// Sections of this kind in a row count as one.
     pub together: bool,
+    /// A hot cue's colour.
     pub color: [u8; 3],
+    /// A memory cue's colour; `None`: without one.
+    pub memory_color: Option<[u8; 3]>,
 }
 
 impl Default for Rule {
@@ -36,6 +39,7 @@ impl Default for Rule {
             part: Part::Drop,
             together: true,
             color: DEFAULT_COLOR,
+            memory_color: None,
         }
     }
 }
@@ -182,7 +186,8 @@ pub struct Placed {
     /// The hot cue; `None`: a memory cue.
     pub slot: Option<usize>,
     pub seconds: f64,
-    pub color: [u8; 3],
+    /// `None`: a memory cue without one.
+    pub color: Option<[u8; 3]>,
 }
 
 impl Template {
@@ -243,7 +248,7 @@ impl Template {
                     None => p.slot.is_none() && *b == beat,
                 });
                 if !taken {
-                    placed.push((beat, Placed { slot, seconds, color: rule.color }));
+                    placed.push((beat, Placed { slot, seconds, color: rule.cue_color() }));
                 }
             }
         }
@@ -279,6 +284,11 @@ struct Anchor {
 impl Rule {
     pub fn is_memory(&self) -> bool {
         self.slot == MEMORY
+    }
+
+    /// The colour of the cues it sets; `None`: memory cues without one.
+    pub fn cue_color(&self) -> Option<[u8; 3]> {
+        if self.is_memory() { self.memory_color } else { Some(self.color) }
     }
 
     /// The beat it counts from, and the one its cue goes on (which can be
@@ -404,8 +414,8 @@ pub struct Example {
     pub beats: Vec<(f64, u16)>,
     /// Its hot cues: where, and their colour.
     pub cues: [Option<(f64, Option<[u8; 3]>)>; HOT_CUES],
-    /// Its memory cues (not loops): where.
-    pub memory: Vec<f64>,
+    /// Its memory cues (not loops): where, and their colour.
+    pub memory: Vec<(f64, Option<[u8; 3]>)>,
 }
 
 /// How well what was learned for a hot cue holds.
@@ -544,6 +554,7 @@ fn learn_from(name: String, examples: &[Example]) -> (Template, Vec<Fit>) {
             part: anchor.part,
             together: anchor.together,
             color: common_color(examples, slot),
+            ..Rule::default()
         });
     }
     learn_memory(examples, &mut template, &mut fits);
@@ -556,12 +567,13 @@ const MEMORY_RULES: usize = 6;
 /// Adds the rules for memory cues: one after another the one that gets the
 /// most cues not covered yet, less those it would set where there is none.
 fn learn_memory(examples: &[Example], template: &mut Template, fits: &mut Vec<Fit>) {
-    let cues: Vec<Vec<i64>> = examples
+    let cues: Vec<Vec<(i64, Option<[u8; 3]>)>> = examples
         .iter()
         .map(|e| {
-            let mut on: Vec<i64> = e.memory.iter().filter_map(|&s| beat_at(&e.beats, s)).collect();
-            on.sort_unstable();
-            on.dedup();
+            let on = e.memory.iter().filter_map(|&(s, color)| Some((beat_at(&e.beats, s)?, color)));
+            let mut on: Vec<_> = on.collect();
+            on.sort_by_key(|c| c.0);
+            on.dedup_by_key(|c| c.0);
             on
         })
         .collect();
@@ -597,7 +609,7 @@ fn learn_memory(examples: &[Example], template: &mut Template, fits: &mut Vec<Fi
                 }
                 for place in anchor.beats(&example.sections, &example.beats) {
                     count += 1;
-                    for (c, cue) in cues.iter().enumerate() {
+                    for (c, (cue, _)) in cues.iter().enumerate() {
                         if (cue - place).abs() <= FURTHEST {
                             hits.entry(cue - place).or_default().push((t, c));
                         }
@@ -631,7 +643,8 @@ fn learn_memory(examples: &[Example], template: &mut Template, fits: &mut Vec<Fi
         }
         let Some((_, anchor, beats, hits, of)) = best else { break };
         let at = anchors.iter().position(|a| *a == anchor).unwrap_or_default();
-        covered.extend(places[at].1[&beats].iter().copied());
+        let hit = &places[at].1[&beats];
+        covered.extend(hit.iter().copied());
         fits.push(Fit { slot: MEMORY, hits, of, place: Some((anchor, beats as i32)) });
         template.rules.push(Rule {
             slot: MEMORY,
@@ -640,7 +653,8 @@ fn learn_memory(examples: &[Example], template: &mut Template, fits: &mut Vec<Fi
             pick: anchor.pick,
             part: anchor.part,
             together: anchor.together,
-            color: DEFAULT_COLOR,
+            memory_color: most_common(hit.iter().map(|&(t, c)| cues[t][c].1)).flatten(),
+            ..Rule::default()
         });
     }
 }
@@ -665,12 +679,16 @@ fn oddness(anchor: Anchor, beats: i64) -> f64 {
 
 /// The colour most of the examples give hot cue `slot`.
 fn common_color(examples: &[Example], slot: usize) -> [u8; 3] {
-    let mut counts: HashMap<[u8; 3], usize> = HashMap::new();
-    for color in examples.iter().filter_map(|e| e.cues[slot]?.1) {
-        *counts.entry(color).or_default() += 1;
+    most_common(examples.iter().filter_map(|e| e.cues[slot]?.1)).unwrap_or(DEFAULT_COLOR)
+}
+
+/// What comes most often.
+fn most_common<T: Ord + Copy + std::hash::Hash>(all: impl Iterator<Item = T>) -> Option<T> {
+    let mut counts: HashMap<T, usize> = HashMap::new();
+    for one in all {
+        *counts.entry(one).or_default() += 1;
     }
-    let most = counts.into_iter().max_by_key(|&(color, n)| (n, color));
-    most.map_or(DEFAULT_COLOR, |(color, _)| color)
+    counts.into_iter().max_by_key(|&(one, n)| (n, one)).map(|(one, _)| one)
 }
 
 #[cfg(test)]
@@ -926,25 +944,28 @@ mod tests {
                 &[(starts[0], K::Intro), (starts[1], K::Drop), (starts[2], K::Break),
                   (starts[3], K::Drop), (starts[4], K::Outro)],
             );
-            let memory = marks(&starts).into_iter().map(|b| beats[b].0).collect();
+            // All but one track's are blue.
+            let color = (i != 2).then_some([1, 80, 248]);
+            let memory = marks(&starts).into_iter().map(|b| (beats[b].0, color)).collect();
             Example { sections, beats, cues: [None; HOT_CUES], memory }
         };
         let learned = |marks: &dyn Fn(&[usize]) -> Vec<usize>| {
             let examples: Vec<Example> = (0..6).map(|i| example(i, marks)).collect();
             learn(String::new(), &examples)
         };
+        let blue = |rule| Rule { memory_color: Some([1, 80, 248]), ..rule };
         let (template, fits) = learned(&|s| s.to_vec());
-        assert_eq!(template.rules, [memory(0, Pick::Every, Part::Any, false)]);
+        assert_eq!(template.rules, [blue(memory(0, Pick::Every, Part::Any, false))]);
         assert_eq!((fits[0].hits, fits[0].of), (30, 30));
         assert!(fits[0].is_for(&template.rules[0]));
         assert!(!fits[0].is_for(&memory(-32, Pick::First, Part::Drop, true)));
         // Before each drop, and at the end part.
         let (template, _) = learned(&|s| vec![s[1] - 32, s[3] - 32, s[4]]);
         assert_eq!(template.rules.len(), 2, "{:?}", template.rules);
-        assert_eq!(template.rules[0], memory(-32, Pick::Every, Part::Drop, true));
+        assert_eq!(template.rules[0], blue(memory(-32, Pick::Every, Part::Drop, true)));
         // The outro's start is the last drop's end.
         let end = Rule { edge: Edge::End, ..memory(0, Pick::Last, Part::Drop, true) };
-        assert_eq!(template.rules[1], end);
+        assert_eq!(template.rules[1], blue(end));
         // Anywhere: nothing.
         let (template, _) = learned(&|s| vec![s[1] * 7 % 97 + s[2] % 13 * s[3] % 211]);
         assert_eq!(template.rules, []);

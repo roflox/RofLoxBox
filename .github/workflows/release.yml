@@ -157,10 +157,13 @@ jobs:
           path: dist
           merge-multiple: true
       - run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      # Download buttons on top of the notes.
+      # Download buttons on top of the notes, then what's new.
       - run: |
           FILES=$(cd dist && ls)
           scripts/release-notes.sh "$VERSION" "$GITHUB_SHA" $FILES > "$RUNNER_TEMP/notes.md"
+          scripts/whats-new.sh "$VERSION" --nothing-new >> "$RUNNER_TEMP/notes.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}

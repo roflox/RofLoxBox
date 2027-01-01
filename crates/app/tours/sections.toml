@@ -1,4 +1,4 @@
-# Sections on the decks, queuing them, and QUEUE mode. Shown once, the first
+# Sections on the decks, queuing them, and CUE NEXT mode. Shown once, the first
 # time a deck shows a track's sections. See crates/app/src/tour.rs for the
 # format.
 id = "sections"
@@ -61,9 +61,9 @@ click-advances = false
 
 [[step]]
 target = "queue-mode"
-title = "QUEUE mode"
+title = "CUE NEXT mode"
 text = """
-SHIFT + a hot cue normally deletes the cue. With QUEUE on it queues the \
+SHIFT + a hot cue normally deletes the cue. With CUE NEXT on it queues the \
 cue instead: it plays when the section playing ends.
 
 Keyboard: Shift+4 for the left deck, Shift+9 for the right. A controller button \

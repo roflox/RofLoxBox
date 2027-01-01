@@ -9,6 +9,9 @@
 #                                        included), as a pre-release:
 #                                        v0.<n + 1>.0-dev
 #   --draft (with either)                only you see it until you publish it
+#   --nothing-new (with either)          also with nothing written in
+#                                        crates/app/whats-new/en.toml since the
+#                                        last release (scripts/whats-new.sh)
 #
 # Build first (scripts/build-macos.sh, build-windows.sh, build-linux.sh),
 # and push the commit: the release points at it. Running it again for the
@@ -18,12 +21,13 @@ set -eu
 cd "$(dirname "$0")/.."
 command -v gh >/dev/null || { echo "Needs the GitHub CLI: brew install gh && gh auth login"; exit 1; }
 
-DEV="" DRAFT=""
+DEV="" DRAFT="" NOTHING_NEW=""
 for arg in "$@"; do
     case $arg in
         --dev) DEV=1 ;;
         --draft) DRAFT=--draft ;;
-        *) echo "Unknown option $arg (use --dev, --draft)"; exit 1 ;;
+        --nothing-new) NOTHING_NEW=--nothing-new ;;
+        *) echo "Unknown option $arg (use --dev, --draft, --nothing-new)"; exit 1 ;;
     esac
 done
 
@@ -62,6 +66,10 @@ if ! gh api "repos/{owner}/{repo}/commits/$COMMIT" --silent 2>/dev/null; then
     exit 1
 fi
 
+# Stops when nobody wrote what's new.
+# shellcheck disable=SC2086
+NEWS=$(scripts/whats-new.sh "$VERSION" ${DEV:+--uncommitted} $NOTHING_NEW)
+
 SUMS=$DIST/SHA256SUMS-$VERSION.txt
 # shellcheck disable=SC2086
 (cd "$DIST" && shasum -a 256 $(for f in $FILES; do basename "$f"; done)) > "$SUMS"
@@ -88,6 +96,7 @@ else
     NOTES=$(scripts/release-notes.sh "$VERSION" "$COMMIT" $(for f in $FILES; do basename "$f"; done))
     # shellcheck disable=SC2086
     gh release create "$TAG" $FILES "$SUMS" $DRAFT $KIND --target "$COMMIT" \
-        --title "$TITLE" --notes "$NOTES" --generate-notes
+        --title "$TITLE" --notes "$NOTES
+$NEWS" --generate-notes
 fi
 gh release view "$TAG" --json url --jq .url

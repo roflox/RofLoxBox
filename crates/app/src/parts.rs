@@ -1,5 +1,5 @@
 //! Parts of the mixer and the FX strip that can be hidden one by one or a
-//! group at a time (View menu). Saved in the config as the hidden ones.
+//! group at a time (Layout menu). Saved in the config as the hidden ones.
 
 use crate::lang::{Msg, Text, keep, msg, tr};
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ pub enum MixerPart {
 }
 
 impl MixerPart {
-    /// Groups for the View menu: (name, parts).
+    /// Groups for the Layout menu: (name, parts).
     pub const GROUPS: [(Msg, &'static [MixerPart]); 4] = [
         (
             msg("Channels"),

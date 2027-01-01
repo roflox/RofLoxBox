@@ -165,11 +165,16 @@ fn with_template(
     }
     for placed in all {
         let Some(slot) = placed.slot else {
-            let points = || cues.iter().filter(|c| c.kind == CueKind::Memory);
-            if points().any(|c| near(c, placed.seconds)) {
+            let on_spot = |c: &Cue| c.kind == CueKind::Memory && near(c, placed.seconds);
+            if let Some(i) = cues.iter().position(on_spot) {
+                // It stays, in the template's colour if that has one; a loop
+                // stays as it is.
+                if template.replace && is_memory_cue(&cues[i]) && placed.color.is_some() {
+                    cues[i].color = placed.color;
+                }
                 continue;
             }
-            if points().count() >= limit {
+            if cues.iter().filter(|c| c.kind == CueKind::Memory).count() >= limit {
                 left_out += 1;
                 continue;
             }
@@ -177,7 +182,7 @@ fn with_template(
                 kind: CueKind::Memory,
                 start: placed.seconds,
                 end: None,
-                color: None,
+                color: placed.color,
                 name: String::new(),
                 active: false,
                 loop_beats: None,
@@ -192,7 +197,7 @@ fn with_template(
                 continue;
             }
             if (cues[i].start - placed.seconds).abs() < 0.001 {
-                cues[i].color = Some(placed.color);
+                cues[i].color = placed.color;
                 continue;
             }
             cues.remove(i);
@@ -201,7 +206,7 @@ fn with_template(
             kind: CueKind::Hot(slot as u8),
             start: placed.seconds,
             end: None,
-            color: Some(placed.color),
+            color: placed.color,
             name: String::new(),
             active: false,
             loop_beats: None,
@@ -342,8 +347,8 @@ impl RofLoxBoxApp {
                     cues[slot] = Some((cue.start, cue.color));
                 }
             }
-            let memory: Vec<f64> =
-                track.cues.iter().filter(|c| is_memory_cue(c)).map(|c| c.start).collect();
+            let memory: Vec<_> =
+                track.cues.iter().filter(|c| is_memory_cue(c)).map(|c| (c.start, c.color)).collect();
             if cues.iter().all(Option::is_none) && memory.is_empty() {
                 continue;
             }
@@ -606,7 +611,10 @@ fn preview_strip(ui: &mut Ui, template: &mut Template, track: &Preview) {
     let step = if ui.input(|i| i.modifiers.shift) { 1 } else { 4 };
     for (i, rule) in template.rules.iter_mut().enumerate() {
         let memory = rule.is_memory();
-        let [r, g, b] = if memory { [225, 60, 60] } else { rule.color };
+        let [r, g, b, _] = rule
+            .cue_color()
+            .map_or(crate::waveform::MEMORY_CUE, |[r, g, b]| Color32::from_rgb(r, g, b))
+            .to_array();
         for (n, (from, beat)) in rule.beats_in(&sections, &track.beats).into_iter().enumerate() {
             let lands = landing(&track.beats, beat).map(|l| l.0);
             let at = x_of(lands.unwrap_or(beat).clamp(0, track.beats.len() as i64));
@@ -675,7 +683,7 @@ fn template_editor(ui: &mut Ui, template: &mut Template, fits: &[Fit]) {
             choice(ui, ("cue", i), &mut rule.slot, &slots, letter);
             let memory = rule.is_memory();
             if memory {
-                ui.label(keep!(""));
+                super::cue_color::memory_color_button(ui, &mut rule.memory_color);
             } else {
                 super::cue_color::color_button(ui, &mut rule.color);
                 // Only memory cues can be several.
@@ -800,6 +808,24 @@ mod tests {
         assert_eq!(set(&template, 3), (there.to_vec(), 1));
         template.replace = true;
         assert_eq!(set(&template, 10), (vec![there[1], there[2], (0.0, true)], 0));
+
+        // In the template's colour, if it has one; loops keep theirs.
+        let blue = Some([1, 80, 248]);
+        let own = [cue(CueKind::Memory, 0.0), Cue { end: Some(50.0), ..cue(CueKind::Memory, 48.0) }];
+        let colors = |own: &[Cue], template: &Template| -> Vec<_> {
+            with_template(own, template, &sections, &beats, 10).0.iter().map(|c| c.color).collect()
+        };
+        assert_eq!(colors(&[], &template), [None, None]);
+        template.rules[0].memory_color = blue;
+        assert_eq!(colors(&[], &template), [blue, blue]);
+        assert_eq!(colors(&own, &template), [blue, None]);
+        template.replace = false;
+        assert_eq!(colors(&own, &template), [None, None]);
+        // Without one, a cue there keeps its own.
+        let own = [Cue { color: blue, ..cue(CueKind::Memory, 0.0) }];
+        template.replace = true;
+        template.rules[0].memory_color = None;
+        assert_eq!(colors(&own, &template), [blue, None]);
     }
 
     /// Developer aid: learns from the hot cues of a real collection on half
@@ -821,7 +847,8 @@ mod tests {
                 }
             }
             if !sections.is_empty() && !beats.is_empty() && cues.iter().any(Option::is_some) {
-                let memory = track.cues.iter().filter(|c| is_memory_cue(c)).map(|c| c.start).collect();
+                let memory =
+                    track.cues.iter().filter(|c| is_memory_cue(c)).map(|c| (c.start, c.color)).collect();
                 sets[track.id as usize % 2].push(Example { sections, beats, cues, memory });
             }
         }
@@ -837,7 +864,7 @@ mod tests {
                 for e in sets[1].iter().filter(|e| !e.memory.is_empty()) {
                     for p in alone.place(&e.sections, &e.beats) {
                         of += 1;
-                        hits += usize::from(e.memory.iter().any(|m| (p.seconds - m).abs() < 0.1));
+                        hits += usize::from(e.memory.iter().any(|(m, _)| (p.seconds - m).abs() < 0.1));
                     }
                 }
                 println!("{rule:?}\n  learned {}/{}, others {hits}/{of}", fit.hits, fit.of);

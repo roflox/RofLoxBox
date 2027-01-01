@@ -181,6 +181,8 @@ pub struct RofLoxBoxApp {
     editing_layout: bool,
     /// Name typed for saving the deck layout as a preset.
     preset_name: String,
+    /// The saved preset brings the shortcuts and the skin used now.
+    preset_with: [bool; 2],
     /// How the last preset export or import went.
     preset_note: Option<Text>,
     moved_window: bool,
@@ -209,6 +211,10 @@ pub struct RofLoxBoxApp {
     edit_view: mix_editor::EditView,
     /// The deck each side of the controller drives (left 1/3, right 2/4).
     active_decks: [usize; 2],
+    /// What's new is open.
+    whats_new: bool,
+    /// The side of the one deck EXPORT shows: where a control was last used.
+    export_side: usize,
     keyboard: keyboard::KeyboardMixer,
     /// Separates tracks into stems in the background.
     stems: crate::stems::Separator,
@@ -299,7 +305,7 @@ impl RofLoxBoxApp {
         if let Some(zoom) = std::env::var("ROFLOXBOX_ZOOM").ok().and_then(|z| z.parse().ok()) {
             cc.egui_ctx.set_zoom_factor(zoom);
         }
-        let keyboard = keyboard::KeyboardMixer::new(&config.prefs.key_bindings);
+        let keyboard = keyboard::KeyboardMixer::new(&config.prefs);
         if let Some(root) = std::env::var_os("ROFLOXBOX_LIBRARY") {
             config.library_root = Some(root.into());
         }
@@ -398,6 +404,7 @@ impl RofLoxBoxApp {
             reveal_playlist: false,
             selected_position: None,
             active_decks: [0, 1],
+            export_side: 0,
             keyboard,
             stems: Default::default(),
             live_stems: Default::default(),
@@ -460,10 +467,15 @@ impl RofLoxBoxApp {
             autoplay: std::env::var_os("ROFLOXBOX_AUTOPLAY").is_some(),
             update: Default::default(),
             preset_name: String::new(),
+            preset_with: [false; 2],
             preset_note: None,
+            whats_new: false,
             config,
         };
         app.load_tours();
+        // After an update; test aid: always.
+        let news = app.config.whats_new_seen < crate::whats_new::newest() && app.screenshot.is_none();
+        app.whats_new = news || std::env::var_os("ROFLOXBOX_SHOW_WHATS_NEW").is_some();
         app.restore_session();
         // Test aid: record into this folder from the start.
         let record_to = std::env::var_os("ROFLOXBOX_RECORD").map(PathBuf::from);
@@ -562,7 +574,7 @@ impl RofLoxBoxApp {
         }
         if (app.screenshot.is_some() || app.autoplay) && !app.setup_open() {
             let ids = app.visible_track_ids();
-            let decks = if app.config.four_decks { DECKS } else { 2 };
+            let decks = if app.config.four() { DECKS } else { 2 };
             for (deck, id) in ids.into_iter().cycle().take(decks).enumerate() {
                 app.selected = Some(id);
                 app.load_selected(deck, &cc.egui_ctx);
@@ -572,13 +584,18 @@ impl RofLoxBoxApp {
     }
 
     fn deck_count(&self) -> usize {
-        if self.config.four_decks { DECKS } else { 2 }
+        if self.config.four() { DECKS } else { 2 }
     }
 
     /// The decks on screen: all four, or with two the active one on each
-    /// side (1 or 3, 2 or 4; the other plays on unseen).
+    /// side (1 or 3, 2 or 4; the other plays on unseen). EXPORT has one or
+    /// both of those, and any other until it stops playing.
     fn shown_decks(&self) -> Vec<usize> {
-        if self.config.four_decks { (0..DECKS).collect() } else { self.active_decks.to_vec() }
+        let Some(count) = self.config.exporting() else {
+            return if self.config.four() { (0..DECKS).collect() } else { self.active_decks.to_vec() };
+        };
+        let playing = |d| self.engine.as_ref().is_some_and(|e| e.is_playing(d));
+        export_decks(self.active_decks, (count == 1).then_some(self.export_side), playing)
     }
 
     /// (Re)starts the audio output with the configured options; loaded
@@ -864,19 +881,22 @@ impl RofLoxBoxApp {
     /// Applying, saving and deleting deck layout presets.
     fn layout_presets_menu(&mut self, ui: &mut Ui, four: bool) {
         use crate::layout::LayoutPreset;
-        let current = self.config.deck_layout(four).clone();
+        let current = self.config.shown_layout().clone();
         let view = self.config.view();
+        let exporting = self.config.exporting();
+        // Two DJs need their four decks.
+        let both = self.config.back_to_back;
+        let offered = |preset: &LayoutPreset| !both || preset.view.as_ref().is_none_or(|v| v.export_decks == 0);
         let is_current = |preset: &LayoutPreset| {
-            preset.layout == current && preset.view.as_ref().is_none_or(|v| v.matches(&view))
+            let layout = match exporting {
+                Some(decks) if preset.id == crate::presets::EXPORT_VIEW => &crate::layout::DeckLayout::prepare(decks),
+                _ => &preset.layout,
+            };
+            *layout == current && preset.view.as_ref().is_none_or(|v| v.matches(&view))
         };
         let mut chosen = None;
-        for preset in LayoutPreset::built_in(four) {
-            if ui.selectable_label(is_current(&preset), data(&preset.name)).clicked() {
-                chosen = Some(preset);
-            }
-        }
         let mut delete = None;
-        let mut relink = None;
+        let mut relinked = false;
         // Controllers to link presets to: connected now, used before, linked.
         let mut ports: Vec<String> =
             self.controllers.iter().filter_map(|c| c.port().map(str::to_owned)).collect();
@@ -887,38 +907,44 @@ impl RofLoxBoxApp {
         }));
         ports.sort();
         ports.dedup();
-        if !self.config.layout_presets.is_empty() {
-            ui.separator();
-        }
-        for (i, preset) in self.config.layout_presets.iter().enumerate() {
-            ui.horizontal(|ui| {
-                if ui.selectable_label(is_current(preset), data(&preset.name)).clicked() {
+        egui::Grid::new("view presets").num_columns(3).spacing([10.0, 3.0]).show_in(ui, |ui| {
+            for preset in LayoutPreset::built_in(four) {
+                let name = egui::Button::selectable(is_current(&preset), data(&preset.name));
+                if ui.add_enabled(offered(&preset), name).clicked() {
                     chosen = Some(preset.clone());
                 }
-                use crate::layout::ControllerLink;
-                let (icon, hover) = match &preset.controller {
-                    None => (keep!("🎛"), tr("Not switched to by a controller: click to link")),
-                    Some(ControllerLink::Any) => (tr("🎛 any"), tr("Switched to when any controller connects")),
-                    Some(ControllerLink::Port(p)) => (keep!("🎛 ✓"), crate::lang::fill(tr("Switched to when {} connects"), &[&data(p)])),
-                };
-                ui.menu_button(icon, |ui| {
-                    ui.label(RichText::new(tr("Switch to this view when…")).small().weak());
-                    let mut link = preset.controller.clone();
-                    ui.radio_value(&mut link, None, tr("No controller link"));
-                    ui.radio_value(&mut link, Some(ControllerLink::Any), tr("Any controller connects"));
-                    for port in &ports {
-                        ui.radio_value(&mut link, Some(ControllerLink::Port(port.clone())), fill(tr("{} connects"), &[&data(port)]));
-                    }
-                    if link != preset.controller {
-                        relink = Some((i, link));
-                    }
-                })
-                .response
-                .on_hover_text(hover);
+                let mut links = self.config.links_of(&preset);
+                if links_menu(ui, &self.config, &mut links, None, &[]) {
+                    self.config.set_links(crate::presets::ViewId::App(preset.id), links);
+                    relinked = true;
+                }
+                ui.end_row();
+            }
+            if !self.config.layout_presets.is_empty() {
+                ui.separator();
+                ui.separator();
+                ui.end_row();
+            }
+            for i in 0..self.config.layout_presets.len() {
+                let preset = &self.config.layout_presets[i];
+                let name = egui::Button::selectable(is_current(preset), data(&preset.name));
+                if ui.add_enabled(offered(preset), name).clicked() {
+                    chosen = Some(preset.clone());
+                }
+                let (mut links, mut controller) = (preset.links.clone(), preset.controller.clone());
+                if links_menu(ui, &self.config, &mut links, Some(&mut controller), &ports) {
+                    let preset = &mut self.config.layout_presets[i];
+                    (preset.links, preset.controller) = (links, controller);
+                    relinked = true;
+                }
                 if ui.small_button(keep!("×")).on_hover_text(tr("Delete this preset")).clicked() {
                     delete = Some(i);
                 }
-            });
+                ui.end_row();
+            }
+        });
+        if relinked {
+            self.config.save();
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -929,25 +955,38 @@ impl RofLoxBoxApp {
             );
             let name = self.preset_name.trim().to_owned();
             if ui.add_enabled(!name.is_empty(), egui::Button::new(tr("Save current"))).clicked() {
-                // Saving under an existing name replaces that preset.
-                self.config.layout_presets.retain(|p| p.name != name);
-                // Keeping its controller link when replaced.
-                let controller = self
-                    .config
-                    .layout_presets
-                    .iter()
-                    .find(|p| p.name == name)
-                    .and_then(|p| p.controller.clone());
+                // Saving under an existing name replaces that preset, which
+                // keeps its links.
+                let old = self.config.layout_presets.iter().find(|p| p.name == name);
+                let controller = old.and_then(|p| p.controller.clone());
+                let mut links = old.map(|p| p.links.clone()).unwrap_or_default();
+                let [with_keys, with_skin] = self.preset_with;
+                if with_keys {
+                    links.keys = Some(self.config.prefs.keys.clone());
+                }
+                if with_skin {
+                    links.skin = crate::presets::SkinRef::of(self.config.prefs.chosen_skin());
+                }
                 self.config.layout_presets.retain(|p| p.name != name);
                 self.config.layout_presets.push(LayoutPreset {
                     name,
                     layout: current.clone(),
                     view: Some(view.clone()),
                     controller,
+                    links,
+                    id: "",
                 });
                 self.preset_name.clear();
                 self.config.save();
             }
+        });
+        ui.horizontal(|ui| {
+            let [with_keys, with_skin] = &mut self.preset_with;
+            let keys = self.config.prefs.keys.label();
+            ui.checkbox(with_keys, keep!("⌨ {keys}"))
+                .on_hover_text(tr("The preset brings the shortcuts used now"));
+            let skin = self.config.prefs.chosen_skin().name();
+            ui.checkbox(with_skin, keep!("🎨 {skin}")).on_hover_text(tr("The preset brings the skin used now"));
         });
         ui.horizontal(|ui| {
             let any = !self.config.layout_presets.is_empty();
@@ -956,24 +995,19 @@ impl RofLoxBoxApp {
                 .on_hover_text(tr("Save presets to a file"))
                 .clicked()
             {
-                self.preset_note = Some(data(export_presets(&self.config.layout_presets)));
+                self.preset_note = Some(export_views(&self.config));
             }
             if ui
                 .button(tr("Import presets…"))
                 .on_hover_text(tr("Add presets from a file"))
                 .clicked()
                 && let Some(path) = rfd::FileDialog::new()
-                    .set_title(tr("Import view presets"))
+                    .set_title(tr("Import layout presets"))
                     .add_filter(tr("RofLoxBox presets"), &["json"])
                     .pick_file()
             {
-                self.preset_note = Some(match import_presets(&path) {
-                    Ok(presets) => {
-                        let count = presets.len();
-                        for preset in presets {
-                            self.config.layout_presets.retain(|p| p.name != preset.name);
-                            self.config.layout_presets.push(preset);
-                        }
+                self.preset_note = Some(match self.config.import_views(&path) {
+                    Ok(count) => {
                         self.config.save();
                         crate::lang::fill(tr("Imported {} preset(s)"), &[&count])
                     }
@@ -984,19 +1018,13 @@ impl RofLoxBoxApp {
         if let Some(note) = &self.preset_note {
             ui.label(RichText::new(note).small().weak());
         }
-        if let Some((i, link)) = relink {
-            self.config.layout_presets[i].controller = link;
-            self.config.save();
-        }
         if let Some(i) = delete {
             self.config.layout_presets.remove(i);
             self.config.save();
         }
         if let Some(preset) = chosen {
-            *self.config.deck_layout_mut(four) = preset.layout;
-            if let Some(view) = preset.view {
-                self.config.set_view(view);
-            }
+            self.config.use_view(preset, four);
+            crate::widgets::apply_theme(ui.ctx(), &self.config.prefs);
             self.config.save();
             ui.close();
         }
@@ -1407,7 +1435,7 @@ impl RofLoxBoxApp {
             .bindings
             .iter()
             .any(|b| matches!(b.action, Action::Deck(d, _) if d >= 2));
-        if !layers && !self.config.four_decks { self.active_decks[d % 2] } else { d }
+        if !layers && !self.config.four() { self.active_decks[d % 2] } else { d }
     }
 
     fn apply_deck_event(
@@ -1433,6 +1461,9 @@ impl RofLoxBoxApp {
         let switches = if deck_buttons { action == A::Select } else { !mixer };
         if switches && (action != A::Select || pressed) && self.active_decks[d % 2] != d {
             self.active_decks[d % 2] = d;
+        }
+        if switches && pressed {
+            self.export_side = d % 2;
         }
         if action == A::Select {
             return;
@@ -1903,7 +1934,7 @@ impl RofLoxBoxApp {
             }
             set(
                 DeckFeedback::Selected,
-                on(self.config.four_decks || self.active_decks[d % 2] == d),
+                on(self.config.four() || self.active_decks[d % 2] == d),
             );
             set(DeckFeedback::KeyShifted, on(deck.key_shift != 0));
             set(DeckFeedback::PadFxPage, on(deck.pad_fx_page == 1));
@@ -2145,7 +2176,9 @@ impl eframe::App for RofLoxBoxApp {
 
         self.top_bar(ctx);
         let performing = self.mode == mix_editor::Mode::Performance;
-        let on_top = !self.config.vertical_waveforms && !self.config.deck_rows;
+        // EXPORT is always in rows.
+        let in_rows = self.config.deck_rows || self.config.exporting().is_some();
+        let on_top = !self.config.vertical_waveforms && !in_rows;
         if performing && self.config.show_waveforms && (on_top || self.config.show_waveform_settings) {
             egui::TopBottomPanel::top("waveforms").show_in(ctx, |ui| {
                 if on_top {
@@ -2197,7 +2230,7 @@ impl eframe::App for RofLoxBoxApp {
         self.status_bar(ctx);
         self.rekordbox_save_bar(ctx);
         // Decks in rows: as high as they are, and the library the rest.
-        let rows = performing && self.config.deck_rows;
+        let rows = performing && in_rows;
         if rows {
             egui::TopBottomPanel::top("deck rows")
                 .frame(decks_frame(ctx, egui::Frame::side_top_panel(&ctx.style())))
@@ -2216,7 +2249,7 @@ impl eframe::App for RofLoxBoxApp {
             } else {
                 egui::TopBottomPanel::bottom("library")
                     .resizable(true)
-                    .default_height(if self.config.four_decks { 200.0 } else { 240.0 })
+                    .default_height(if self.config.four() { 200.0 } else { 240.0 })
                     .min_height(100.0)
                     .show_in(ctx, |ui| {
                         // A panel grows to fit what is in it, undoing a drag
@@ -2269,7 +2302,14 @@ impl eframe::App for RofLoxBoxApp {
             self.moved_window = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
         }
-        if !self.setup_open() {
+        if !self.setup_open() && self.whats_new {
+            // Tours wait until it is read.
+            self.whats_new = crate::whats_new::window(ctx, &self.config.prefs.language, self.config.whats_new_seen);
+            if !self.whats_new {
+                self.config.whats_new_seen = crate::whats_new::newest();
+                self.config.save();
+            }
+        } else if !self.setup_open() {
             self.start_tours_when_due();
             self.run_tour(ctx);
         } else {
@@ -2359,8 +2399,8 @@ impl RofLoxBoxApp {
             Condition::PrefsClosed => !self.show_prefs,
             Condition::Recording => self.recording.is_some(),
             Condition::NotRecording => self.recording.is_none(),
-            Condition::TwoDecks => !self.config.four_decks,
-            Condition::FourDecks => self.config.four_decks,
+            Condition::TwoDecks => !self.config.four(),
+            Condition::FourDecks => self.config.four(),
             Condition::RekordboxWriteOn => self.config.prefs.rekordbox_write,
             Condition::RekordboxWriteOff => !self.config.prefs.rekordbox_write,
             Condition::ControllerConnected => self.controllers[0].port().is_some(),
@@ -2381,7 +2421,7 @@ impl RofLoxBoxApp {
             }
             Condition::QueueButtonShown => self
                 .config
-                .deck_layout(self.config.four_decks)
+                .shown_layout()
                 .is_shown(crate::layout::DeckElement::QueueMode),
             Condition::CueTemplatesOpen => self.cue_templates.is_open(),
             Condition::HasCueTemplates => !self.config.prefs.cue_templates.is_empty(),
@@ -2556,28 +2596,28 @@ impl RofLoxBoxApp {
                 ui.separator();
                 self.record_button(ui);
                 ui.separator();
-                let mut four = self.config.four_decks;
-                let two_decks = ui.selectable_value(&mut four, false, tr("2 decks"));
-                let four_decks = ui.selectable_value(&mut four, true, tr("4 decks"));
-                two_decks.union(four_decks).tour(Target::DeckCount);
-                if four != self.config.four_decks {
-                    self.config.four_decks = four;
-                    self.config.save();
+                if let Some(mut decks) = self.config.exporting() {
+                    self.export_switch(ui, &mut decks);
+                } else {
+                    let mut four = self.config.four_decks;
+                    let two_decks = ui.selectable_value(&mut four, false, tr("2 decks"));
+                    let four_decks = ui.selectable_value(&mut four, true, tr("4 decks"));
+                    two_decks.union(four_decks).tour(Target::DeckCount);
+                    if four != self.config.four_decks {
+                        self.config.four_decks = four;
+                        self.config.save();
+                    }
                 }
                 ui.separator();
-                let (view_button, _) = egui::containers::menu::MenuButton::new(tr("View").widget_text())
-                    .config(
-                        egui::containers::menu::MenuConfig::new()
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-                    )
-                    .menu(ui, |ui| self.view_menu(ui));
-                view_button.tour(Target::ViewMenu);
+                self.layout_buttons(ui);
                 ui.menu_button(tr("Tours"), |ui| {
                     for tour in &self.tours {
                         if ui.button(from_file(&tour.name)).clicked() {
                             start = Some(tour.id.clone());
                         }
                     }
+                    ui.separator();
+                    self.whats_new |= ui.button(tr("What's new")).clicked();
                 });
                 ui.separator();
                 let label = if self.config.back_to_back {
@@ -2608,7 +2648,44 @@ impl RofLoxBoxApp {
         }
     }
 
-    /// The View menu's contents: waveforms, what is shown, deck elements and
+    /// One button in two halves: what is on screen, and the presets of it.
+    fn layout_buttons(&mut self, ui: &mut Ui) {
+        use egui::containers::menu::{MenuButton, MenuConfig};
+        let round = ui.visuals().widgets.inactive.corner_radius;
+        let left = egui::CornerRadius { ne: 0, se: 0, ..round };
+        let right = egui::CornerRadius { nw: 0, sw: 0, ..round };
+        let half = |name: Text, corners| {
+            let stays = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            MenuButton::from_button(egui::Button::new(name).corner_radius(corners)).config(stays)
+        };
+        let buttons = ui.horizontal(|ui| {
+            // Their borders are one line between them.
+            ui.spacing_mut().item_spacing.x = -1.0;
+            half(tr("Layout"), left).menu(ui, |ui| self.view_menu(ui));
+            let four = self.config.four_decks;
+            half(tr("Layout presets"), right).menu(ui, |ui| self.layout_presets_menu(ui, four));
+        });
+        buttons.response.tour(crate::tour::Target::ViewMenu);
+    }
+
+    /// EXPORT's 1 or 2 decks, and the way back from it.
+    fn export_switch(&mut self, ui: &mut Ui, decks: &mut u8) {
+        ui.label(RichText::new(keep!("EXPORT")).strong());
+        let one = ui.selectable_value(decks, 1, tr("1 deck"));
+        let two = ui.selectable_value(decks, 2, tr("2 decks"));
+        one.union(two).tour(crate::tour::Target::DeckCount);
+        if *decks != self.config.export_decks {
+            self.config.export_decks = *decks;
+            self.config.save();
+        }
+        if ui.small_button(keep!("✖")).on_hover_text(tr("Back to the layout from before")).clicked() {
+            self.config.leave_export();
+            crate::widgets::apply_theme(ui.ctx(), &self.config.prefs);
+            self.config.save();
+        }
+    }
+
+    /// The Layout menu's contents: waveforms, what is shown, deck elements and
     /// layout, presets, screen arrangement. Also on Settings →
     /// Appearance, so both are the same.
     fn view_menu(&mut self, ui: &mut Ui) {
@@ -2627,7 +2704,10 @@ impl RofLoxBoxApp {
         ] {
             // In rows, the other setting only waits for columns again.
             let (vertical, rows) = (self.config.vertical_waveforms, self.config.deck_rows);
-            if ui.radio((vertical && !rows, rows) == place, name).clicked() {
+            // EXPORT has them beside the decks.
+            let free = self.config.exporting().is_none();
+            let radio = ui.add_enabled_ui(free, |ui| ui.radio((vertical && !rows, rows) == place, name)).inner;
+            if radio.clicked() {
                 (self.config.vertical_waveforms, self.config.deck_rows) = place;
             }
         }
@@ -2669,20 +2749,27 @@ impl RofLoxBoxApp {
         });
         ui.separator();
         let four = self.config.four_decks;
-        let which = if four { keep!("4-deck") } else { keep!("2-deck") };
+        let exporting = self.config.exporting().is_some();
+        let which = match four {
+            _ if exporting => keep!("EXPORT"),
+            true => keep!("4-deck"),
+            false => keep!("2-deck"),
+        };
         sticky_menu(ui, fill(tr("Deck elements ({} layout)"), &[&which]), |ui| {
             use crate::layout::DeckElement;
-            let layout = self.config.deck_layout_mut(four);
-            let mut changed = ScrollArea::vertical()
-                .show_in(ui, |ui| {
-                    crate::parts::grouped_checkboxes(
-                        ui,
-                        &DeckElement::GROUPS,
-                        DeckElement::label,
-                        &mut layout.hidden,
-                    )
-                })
-                .inner;
+            let before = self.config.shown_layout().hidden.clone();
+            let layout = self.config.shown_layout_mut();
+            let all = || DeckElement::GROUPS.iter().flat_map(|(_, elements)| elements.iter().copied());
+            let mut hidden: Vec<DeckElement> = all().filter(|e| !layout.is_shown(*e)).collect();
+            let boxes = |ui: &mut Ui| {
+                crate::parts::grouped_checkboxes(ui, &DeckElement::GROUPS, DeckElement::label, &mut hidden)
+            };
+            let mut changed = ScrollArea::vertical().show_in(ui, boxes).inner;
+            for element in all() {
+                if layout.is_shown(element) == hidden.contains(&element) {
+                    layout.set_shown(element, !hidden.contains(&element));
+                }
+            }
             ui.separator();
             changed |= ui.checkbox(&mut layout.mirror, tr("Mirror the right deck")).changed();
             let gap = egui::Slider::new(&mut layout.gap, 0..=40).worded(tr("Space between sections"));
@@ -2690,12 +2777,21 @@ impl RofLoxBoxApp {
             let play = crate::layout::Section::Play;
             let mut stacked = layout.stacked.contains(&play);
             if ui.checkbox(&mut stacked, tr("CUE over Play")).changed() {
-                layout.stacked = if stacked { vec![play] } else { Vec::new() };
+                layout.stacked.retain(|s| *s != play);
+                if stacked {
+                    layout.stacked.push(play);
+                }
                 changed = true;
             }
             changed |= ui.checkbox(&mut layout.filled, tr("Buttons and pads fill the deck")).changed();
             changed |= ui.checkbox(&mut layout.platter, tr("Tempo as a white platter")).changed();
             if changed {
+                // The deck's buttons stay the same when the number of decks
+                // changes; what needs more room is for each to say.
+                if !exporting {
+                    let now = self.config.shown_layout().hidden.clone();
+                    self.config.deck_layout_mut(!four).follow_buttons(&before, &now);
+                }
                 self.config.save();
             }
         });
@@ -2705,9 +2801,6 @@ impl RofLoxBoxApp {
         {
             ui.close();
         }
-        sticky_menu(ui, fill(tr("View presets ({})"), &[&which]), |ui| {
-            self.layout_presets_menu(ui, four);
-        });
         ui.menu_button(tr("Screen arrangement"), |ui| {
             for (name, layout) in crate::screen_layout::ScreenLayout::built_in() {
                 let current = self.config.screen_layout == layout;
@@ -2958,7 +3051,9 @@ impl RofLoxBoxApp {
     fn deck_row(&mut self, ui: &mut Ui, deck: usize, most: f32) {
         const CONTROLS: f32 = 640.0;
         let full = ui.available_width();
-        let waveform = self.config.show_waveforms;
+        // Beside the deck, unless it is in it.
+        let inside = self.config.shown_layout().section_shown(crate::layout::Section::Waveform);
+        let waveform = self.config.show_waveforms && !inside;
         let width = if waveform {
             (CONTROLS * self.config.prefs.button_scale as f32 / 100.0).min(full * 0.5)
         } else {
@@ -2994,7 +3089,7 @@ impl RofLoxBoxApp {
             .collect();
         const GAP: f32 = 8.0;
         // Two decks leave room for wider ones.
-        let wave_width = if self.config.four_decks { 112.0 } else { 84.0 };
+        let wave_width = if self.config.four() { 112.0 } else { 84.0 };
         let mixer_width = self.mixer_width();
         // Columns without decks are as wide as their contents; deck columns
         // share what is left.
@@ -3097,7 +3192,7 @@ impl RofLoxBoxApp {
         let (left_waves, right_waves) = channels.split_at(channels.len() / 2);
         let (left_waves, right_waves) = (left_waves.to_vec(), right_waves.to_vec());
         let (left, right): (Vec<usize>, Vec<usize>) =
-            if self.config.four_decks {
+            if self.config.four() {
                 (vec![0, 2], vec![1, 3])
             } else {
                 (vec![self.active_decks[0]], vec![self.active_decks[1]])
@@ -3188,7 +3283,7 @@ impl RofLoxBoxApp {
         use crate::parts::MixerPart as P;
         let hidden = &self.config.hidden_mixer_parts;
         let show = |part: P| !hidden.contains(&part);
-        let channels = if self.config.four_decks { 4.0 } else { 2.0 };
+        let channels = self.mixer_channels().len() as f32;
         let strips = channels * MIXER_STRIP + (channels - 1.0) * MIXER_SPACING;
         let master = if MIXER_MASTER_PARTS.iter().any(|&p| show(p)) {
             MIXER_MASTER + MIXER_SPACING
@@ -3196,7 +3291,7 @@ impl RofLoxBoxApp {
             0.0
         };
         let crossfader = if show(P::Crossfader) { 150.0 } else { 0.0 };
-        let order = if self.config.four_decks && show(P::ChannelOrder) { 180.0 } else { 0.0 };
+        let order = if self.config.four() && show(P::ChannelOrder) { 180.0 } else { 0.0 };
         // The panel's margins on both sides, and a little air.
         (strips + master).max(crossfader).max(order) + 16.0
     }
@@ -3219,7 +3314,7 @@ impl RofLoxBoxApp {
     fn framed_deck(&mut self, ui: &mut Ui, deck: usize, size: egui::Vec2, mirror: bool) {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         // With four decks, the one each controller side drives is framed.
-        if self.config.four_decks && self.active_decks[deck % 2] == deck {
+        if self.config.four() && self.active_decks[deck % 2] == deck {
             let stroke = Stroke::new(2.0_f32, crate::skin::deck(deck));
             ui.painter().rect_stroke(rect, crate::skin::corner(4.0), stroke, egui::StrokeKind::Inside);
         }
@@ -3242,8 +3337,8 @@ impl RofLoxBoxApp {
     /// 4) with two; with four, the connected controller's order or the
     /// chosen default.
     fn mixer_channels(&self) -> Vec<usize> {
-        if !self.config.four_decks {
-            return self.active_decks.to_vec();
+        if !self.config.four() {
+            return self.shown_decks();
         }
         let order = self.config.channel_order;
         order.iter().map(|&ch| ch.clamp(1, DECKS) - 1).collect()
@@ -3263,7 +3358,7 @@ impl RofLoxBoxApp {
         const KNOB: f32 = 24.0;
         const ORDERS: [[usize; 4]; 2] = [[3, 1, 2, 4], [1, 2, 3, 4]];
         let channels = self.mixer_channels();
-        let four = self.config.four_decks;
+        let four = self.config.four();
         let current_order = self.config.channel_order;
         let mut new_order = None;
         // Each channel's column, to drop tracks on.
@@ -3576,6 +3671,7 @@ impl RofLoxBoxApp {
 
     /// Beat FX, Color FX, Master Cue and the sampler, in one strip.
     fn fx_panel(&mut self, ui: &mut Ui) {
+        let decks = self.deck_count();
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
@@ -3583,7 +3679,6 @@ impl RofLoxBoxApp {
         let hidden = &self.config.hidden_fx_parts;
         let show = |part: FxPart| !hidden.contains(&part);
         let fx = &mut self.effects;
-        let decks = if self.config.four_decks { DECKS } else { 2 };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().slider_width = 64.0;
             let mut separate = false;
@@ -4040,7 +4135,7 @@ impl RofLoxBoxApp {
                         return;
                     }
                     PrefsTab::Keyboard => {
-                        prefs_changed |= self.keyboard.prefs_ui(ui, &mut self.config.prefs);
+                        prefs_changed |= self.keyboard.prefs_ui(ui, &mut self.config);
                         return;
                     }
                     PrefsTab::Stems => {
@@ -4077,7 +4172,7 @@ impl RofLoxBoxApp {
                     }
                     PrefsTab::View => {
                         let mut restart = false;
-                        prefs_changed |= view_prefs(ui, &mut self.config.prefs, &mut restart);
+                        prefs_changed |= view_prefs(ui, &mut self.config, &mut restart);
                         if restart {
                             // Saved first: the new start reads the choice.
                             self.config.save();
@@ -4103,11 +4198,13 @@ impl RofLoxBoxApp {
                             };
                             ui.label(RichText::new(text).small().weak());
                         });
-                        // The View menu too, so both are the same.
+                        // The Layout menu too, so both are the same.
                         ui.add_space(8.0);
                         ui.separator();
-                        ui.label(RichText::new(tr("View")).strong());
-                        ui.label(RichText::new(tr("As in the View menu.")).small().weak());
+                        ui.label(RichText::new(tr("Layout")).strong());
+                        ui.label(RichText::new(tr("As in the Layout menu.")).small().weak());
+                        let four = self.config.four_decks;
+                        sticky_menu(ui, tr("Layout presets"), |ui| self.layout_presets_menu(ui, four));
                         self.view_menu(ui);
                         return;
                     }
@@ -4817,6 +4914,119 @@ fn pad_face(
 /// A button lit while `on`.
 /// A submenu that stays open while its contents are clicked (checkboxes,
 /// text fields); clicking outside it closes it.
+/// The decks EXPORT shows: the active ones, or only the one on side `one`,
+/// and any other that is `playing`, so nothing is heard that isn't seen.
+fn export_decks(active: [usize; 2], one: Option<usize>, playing: impl Fn(usize) -> bool) -> Vec<usize> {
+    let chosen = |d: usize| match one {
+        Some(side) => active[side] == d,
+        None => active.contains(&d),
+    };
+    (0..DECKS).filter(|&d| chosen(d) || playing(d)).collect()
+}
+
+/// The button and menu of what a view preset brings along, or is brought
+/// by: shortcuts, a skin and (one's own presets) a controller. Returns
+/// whether that changed.
+fn links_menu(
+    ui: &mut Ui,
+    config: &Config,
+    links: &mut crate::presets::ViewLinks,
+    mut controller: Option<&mut Option<crate::layout::ControllerLink>>,
+    ports: &[String],
+) -> bool {
+    use crate::layout::ControllerLink;
+    use crate::presets::SkinRef;
+    let before = (links.clone(), controller.as_deref().cloned());
+    let keys = links.keys.as_ref().map(|k| keep!("⌨ {}", k.label()));
+    let skin = links.skin.as_ref().and_then(SkinRef::skin).map(|s| keep!("🎨 {}", s.name()));
+    let port = controller.as_deref().and_then(Option::as_ref).map(|link| match link {
+        ControllerLink::Any => tr("🎛 any"),
+        ControllerLink::Port(port) => keep!("🎛 {port}"),
+    });
+    let linked: Vec<Text> = [keys, skin, port].into_iter().flatten().collect();
+    let button = if linked.is_empty() {
+        RichText::new(tr("Link…")).small().weak()
+    } else {
+        RichText::new(Text::join(linked, "  ")).small()
+    };
+    ui.menu_button(button, |ui| {
+        ui.label(RichText::new(tr("This layout brings along")).small().weak());
+        ui.menu_button(tr("⌨ Shortcuts"), |ui| {
+            ui.radio_value(&mut links.keys, None, tr("Stay as they are"));
+            for keys in config.prefs.all_keys() {
+                let name = keys.label();
+                ui.radio_value(&mut links.keys, Some(keys), name);
+            }
+        });
+        ui.menu_button(tr("🎨 Skin"), |ui| {
+            ui.radio_value(&mut links.skin, None, tr("Stays as it is"));
+            for skin in crate::skin::Skin::ALL.into_iter().chain(crate::own_skins::list()) {
+                ui.radio_value(&mut links.skin, SkinRef::of(skin), skin.name());
+            }
+        });
+        if let Some(link) = controller.as_deref_mut() {
+            ui.separator();
+            ui.label(RichText::new(tr("Switch to this layout when…")).small().weak());
+            ui.menu_button(tr("🎛 Controller"), |ui| {
+                ui.radio_value(link, None, tr("No controller link"));
+                ui.radio_value(link, Some(ControllerLink::Any), tr("Any controller connects"));
+                for port in ports {
+                    let name = fill(tr("{} connects"), &[&data(port)]);
+                    ui.radio_value(link, Some(ControllerLink::Port(port.clone())), name);
+                }
+            });
+        }
+    })
+    .response
+    .on_hover_text(tr("Shortcuts and a skin that come with this layout, and go again with the next one"));
+    before != (links.clone(), controller.as_deref().cloned())
+}
+
+/// A menu to link `link` (shortcuts or a skin) to view presets; returns
+/// whether that changed.
+pub(crate) fn linked_views(ui: &mut Ui, config: &mut Config, link: &crate::presets::Link) -> bool {
+    let views = config.view_presets();
+    let linked: Vec<Text> = views.iter().filter(|(_, _, l)| l.has(link)).map(|(_, name, _)| name.clone()).collect();
+    let label = match linked.len() {
+        0 => tr("Link to layouts…"),
+        1..=2 => fill(tr("Comes with {}"), &[&Text::join(linked, ", ")]),
+        count => fill(tr("Comes with {} layouts"), &[&count]),
+    };
+    let mut changed = None;
+    sticky_menu(ui, label, |ui| {
+        ui.label(RichText::new(tr("Switch to it with these layouts")).small().weak());
+        for (view, name, mut links) in views {
+            let mut on = links.has(link);
+            if ui.checkbox(&mut on, name).changed() {
+                links.set(link, on);
+                changed = Some((view, links));
+            }
+        }
+    });
+    let Some((view, links)) = changed else { return false };
+    config.set_links(view, links);
+    true
+}
+
+/// Writes the view presets where the user picks; says how it went.
+fn export_views(config: &Config) -> Text {
+    let Some(path) = rfd::FileDialog::new()
+        .set_title(tr("Export layout presets"))
+        .set_file_name("RofLoxBox layout presets.json")
+        .add_filter(tr("RofLoxBox presets"), &["json"])
+        .save_file()
+    else {
+        return tr("Not exported");
+    };
+    match config.export_views(&path) {
+        Ok(()) => fill(
+            tr("Exported presets: {} (to {})"),
+            &[&config.layout_presets.len(), &data(path.file_name().unwrap_or_default().to_string_lossy())],
+        ),
+        Err(err) => fill(tr("Not exported: {}"), &[&crate::lang::why(&err)]),
+    }
+}
+
 fn sticky_menu<R>(ui: &mut Ui, label: Text, content: impl FnOnce(&mut Ui) -> R) {
     use egui::containers::menu::{MenuConfig, SubMenuButton};
     let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -4857,48 +5067,15 @@ mod tests {
     }
 }
 
-/// A file of view presets, as exported.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct PresetFile {
-    rofloxbox_view_presets: u32,
-    presets: Vec<crate::layout::LayoutPreset>,
-}
+#[cfg(test)]
+mod export_tests {
+    use super::export_decks;
 
-/// Writes `presets` where the user picks; says how it went.
-fn export_presets(presets: &[crate::layout::LayoutPreset]) -> String {
-    let Some(path) = rfd::FileDialog::new()
-        .set_title(tr("Export view presets"))
-        .set_file_name("RofLoxBox view presets.json")
-        .add_filter(tr("RofLoxBox presets"), &["json"])
-        .save_file()
-    else {
-        return tr("Not exported").into();
-    };
-    let file = PresetFile { rofloxbox_view_presets: 1, presets: presets.to_vec() };
-    let written = serde_json::to_string_pretty(&file)
-        .map_err(anyhow::Error::from)
-        .and_then(|text| Ok(std::fs::write(&path, text)?));
-    match written {
-        Ok(()) => fill(
-            tr("Exported presets: {} (to {})"),
-            &[&presets.len(), &data(path.file_name().unwrap_or_default().to_string_lossy())],
-        ).into(),
-        Err(err) => fill(tr("Not exported: {}"), &[&crate::lang::why(&err)]).into(),
+    #[test]
+    fn a_playing_deck_stays_until_it_stops() {
+        assert_eq!(export_decks([0, 1], Some(0), |_| false), [0]);
+        assert_eq!(export_decks([2, 1], Some(0), |_| false), [2]);
+        assert_eq!(export_decks([0, 1], Some(0), |d| d == 3), [0, 3]);
+        assert_eq!(export_decks([0, 1], None, |d| d == 1), [0, 1]);
     }
-}
-
-/// The presets in an exported file, their layouts repaired for this
-/// version.
-fn import_presets(path: &std::path::Path) -> anyhow::Result<Vec<crate::layout::LayoutPreset>> {
-    let text = std::fs::read_to_string(path)?;
-    let file: PresetFile = serde_json::from_str(&text)
-        .map_err(|e| anyhow::anyhow!(fill(tr("not a RofLoxBox presets file ({})"), &[&data(e.to_string())])))?;
-    Ok(file
-        .presets
-        .into_iter()
-        .map(|mut preset| {
-            preset.layout.repair();
-            preset
-        })
-        .collect())
 }

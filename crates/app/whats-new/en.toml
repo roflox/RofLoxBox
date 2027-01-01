@@ -1,0 +1,16 @@
+# What the app shows once after an update, and the release's notes start with.
+# Newest first, one [[version]] for each release. Kept short, or nobody reads
+# it: at most 5 items of 90 characters, and the 6 newest releases. The build
+# checks. How to write one: .claude/skills/whats-new/SKILL.md.
+# Other languages: a file each beside this one, named by its code (cs.toml).
+# A release that isn't in one shows in English.
+
+[[version]]
+number = 55
+items = [
+    "EXPORT, a layout for preparing tracks, with one deck or two: Layout presets",
+    "Shortcut presets: make your own, share them, link them to a layout: Settings > Keyboard",
+    "Cue list: a deck's memory cues and hot cues in one panel: Layout > Deck elements",
+    "The View menu is now Layout, with its presets beside it; QUEUE is now CUE NEXT",
+    "Cue templates can color memory cues",
+]

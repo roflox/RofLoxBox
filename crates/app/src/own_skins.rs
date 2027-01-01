@@ -247,7 +247,7 @@ pub fn change(skin: Skin, look: Look) {
 }
 
 /// Adds a skin to the ones there are, in a file of its own.
-fn add(look: Look) -> Result<Skin> {
+pub fn add(look: Look) -> Result<Skin> {
     let look = look.tidy();
     let mut own = all_mut();
     let Some(place) = u8::try_from(own.len()).ok().filter(|&p| p < Skin::MOST_OWN) else {

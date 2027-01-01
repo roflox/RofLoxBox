@@ -13,6 +13,7 @@ use std::process::Command;
 fn main() {
     version();
     check_tours();
+    check_whats_new();
     texts::check();
     languages();
     default_language();
@@ -90,27 +91,32 @@ fn version() {
     println!("cargo:rustc-env=ROFLOXBOX_VERSION={version}");
 }
 
-/// Lists the language files (`languages/*.toml`) for `lang.rs` to build in:
-/// a file added there is a language added.
+/// Lists the files for each language for the app to build in: its texts
+/// (`languages/*.toml`, for `lang.rs`) and What's new (`whats-new/*.toml`,
+/// for `whats_new.rs`). A file added there is a language added.
 fn languages() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("languages");
-    println!("cargo:rerun-if-changed={}", dir.display());
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
+    for (folder, list_name) in [("languages", "languages.rs"), ("whats-new", "whats-new.rs")] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
+        println!("cargo:rerun-if-changed={}", dir.display());
+        let mut list = String::from("&[\n");
+        for (code, path) in language_files(&dir) {
+            list.push_str(&format!("({code:?}, include_str!({:?})),\n", path.display().to_string()));
+        }
+        list.push_str("]\n");
+        let out = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join(list_name);
+        std::fs::write(out, list).unwrap_or_else(|e| panic!("writing {list_name}: {e}"));
+    }
+}
+
+/// The `.toml` files in `dir`, each with the language it is named by.
+fn language_files(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let mut files: Vec<_> = files
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .map(|p| (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), p))
         .collect();
     files.sort();
-    let mut list = String::from("&[\n");
-    for path in files {
-        let code = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        list.push_str(&format!("({code:?}, include_str!({:?})),\n", path.display().to_string()));
-    }
-    list.push_str("]\n");
-    let out = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("languages.rs");
-    std::fs::write(out, list).expect("writing languages.rs");
+    files
 }
 
 fn default_language() {
@@ -244,6 +250,63 @@ fn check_tours() {
     }
     if !problems.is_empty() {
         panic!("guided tours that would not work:\n  {}", problems.join("\n  "));
+    }
+}
+
+/// Keeps What's new (`whats-new/*.toml`, a file for each language) short, so
+/// that it gets read.
+fn check_whats_new() {
+    const RELEASES: usize = 6;
+    const ITEMS: usize = 5;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("whats-new");
+    let mut problems = Vec::new();
+    let mut numbers = std::collections::BTreeMap::new();
+    for (code, path) in language_files(&dir) {
+        // Other languages take more room than English.
+        let longest = if code == "en" { 90 } else { 120 };
+        let mut problem = |what: String| problems.push(format!("{code}.toml: {what}"));
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let file: toml::Table = text.parse().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let releases = file.get("version").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        if releases.len() > RELEASES {
+            problem(format!("{} releases: keep the {RELEASES} newest", releases.len()));
+        }
+        let (mut before, mut all) = (i64::MAX, 0);
+        for release in &releases {
+            let number = release.get("number").and_then(|n| n.as_integer()).unwrap_or(0);
+            if number <= 0 || number >= before {
+                problem(format!("number {number}: each release needs one, newest first"));
+            }
+            before = number;
+            numbers.entry(code.clone()).or_insert_with(Vec::new).push(number);
+            let items = release.get("items").and_then(|i| i.as_array()).cloned().unwrap_or_default();
+            if items.is_empty() || items.len() > ITEMS {
+                problem(format!("{number} has {} items: 1 to {ITEMS}, join or drop some", items.len()));
+            }
+            all += items.len();
+            for item in items.iter().filter_map(|i| i.as_str()) {
+                if item.contains('→') {
+                    problem(format!("{number}: the font has no →, use >: {item:?}"));
+                }
+                let length = item.chars().count();
+                if length > longest {
+                    problem(format!("{number}: {length} characters, {longest} at most: {item:?}"));
+                }
+            }
+        }
+        // scripts/whats-new.sh reads it line by line.
+        if text.lines().filter(|l| l.starts_with("    \"")).count() != all {
+            problem("each item goes on a line of its own, after four spaces".into());
+        }
+    }
+    let english = numbers.get("en").cloned().unwrap_or_default();
+    for (code, own) in &numbers {
+        for number in own.iter().filter(|n| !english.contains(n)) {
+            problems.push(format!("{code}.toml: {number} is not in en.toml"));
+        }
+    }
+    if !problems.is_empty() {
+        panic!("whats-new:\n  {}", problems.join("\n  "));
     }
 }
 

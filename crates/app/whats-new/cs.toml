@@ -1,0 +1,11 @@
+# Co je nového, česky: see en.toml.
+
+[[version]]
+number = 55
+items = [
+    "EXPORT, rozložení na přípravu skladeb, s jedním deckem nebo dvěma: Předvolby rozložení",
+    "Předvolby zkratek: vytvořte si vlastní, sdílejte je a propojte s rozložením: Nastavení > Klávesnice",
+    "Seznam cue bodů: paměťová cue a hot cue decku v jednom panelu: Rozložení > Prvky decku",
+    "Nabídka Zobrazení je teď Rozložení a předvolby má vedle sebe; QUEUE je teď CUE NEXT",
+    "Šablony cue umí barvit i paměťová cue",
+]

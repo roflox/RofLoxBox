@@ -82,7 +82,7 @@ pub enum Target {
     EditSnap,
     /// The section labels under a deck's overview (the first deck's).
     SectionLabels,
-    /// A deck's QUEUE button (the first deck's).
+    /// A deck's CUE NEXT button (the first deck's).
     QueueMode,
     /// Parts of the Cue templates window: the template on a track, its
     /// lines, the options under them, learning one, and setting the cues.
@@ -148,7 +148,7 @@ pub enum Condition {
     /// A deck on screen shows a track's sections (or none does).
     SectionsShown,
     NoSectionsShown,
-    /// The decks have a QUEUE button.
+    /// The decks have a CUE NEXT button.
     QueueButtonShown,
     /// The Cue templates window is open.
     CueTemplatesOpen,
