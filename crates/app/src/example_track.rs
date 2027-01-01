@@ -62,6 +62,7 @@ pub fn make(n: usize) -> (LoadedTrack, TrackAudio) {
         hot_cues,
         memory_cues: Vec::new(),
         memory_loops: Vec::new(),
+        memory_colors: Vec::new(),
         loop_beats: Vec::new(),
         analysis_path: None,
         gain_db: 0.0,

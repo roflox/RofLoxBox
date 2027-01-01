@@ -95,7 +95,7 @@ pub struct CollectionView {
     pending_adds: Vec<(u32, Vec<PathBuf>, Option<usize>)>,
     /// Playlists and folders picked by Cmd/Ctrl- or Shift-clicking (or one
     /// clicked), to move or delete together.
-    picked: Vec<u32>,
+    pub(super) picked: Vec<u32>,
     /// Where a Shift-click range starts.
     pick_anchor: Option<u32>,
     /// The tree's rows shown last frame, in order (for Shift-click ranges).
@@ -211,7 +211,7 @@ impl RofLoxBoxApp {
         if self.collection.is_history(id) {
             return !self.config.history_open;
         }
-        self.config.collapsed_folders.contains(&id)
+        !self.config.open_folders.contains(&id)
     }
 
     /// Closes or opens a folder in the tree.
@@ -222,32 +222,42 @@ impl RofLoxBoxApp {
             self.config.history_open = !closed;
             return;
         }
-        self.config.collapsed_folders.retain(|f| *f != id);
-        if closed {
-            self.config.collapsed_folders.push(id);
+        self.config.open_folders.retain(|f| *f != id);
+        if !closed {
+            self.config.open_folders.push(id);
         }
     }
 
-    /// Playlists the browse knob steps through: `None` (everything) first,
-    /// folders skipped.
-    pub(super) fn collection_browse_entries(&self) -> Vec<Option<u32>> {
-        // Playlists inside closed folders are not visible, so not visited.
-        let mut entries = vec![None];
-        let mut hidden_below: Option<usize> = None;
-        for (depth, node) in self.collection.tree() {
-            if hidden_below.is_some_and(|d| depth > d) {
-                continue;
-            }
-            hidden_below = None;
-            match node.kind {
-                NodeKind::Folder if self.folder_closed(node.id) => {
-                    hidden_below = Some(depth);
-                }
-                NodeKind::Folder => {}
-                NodeKind::Playlist => entries.push(Some(node.id)),
-            }
+    /// The collection's tree in the order it is shown.
+    fn shown_tree(&self) -> Vec<(usize, &rofloxbox_library::Node)> {
+        if self.config.playlists_by_name {
+            self.collection.tree_by_name()
+        } else {
+            self.collection.tree()
         }
-        entries
+    }
+
+    /// What the browse knob steps through: `None` (everything) first, then
+    /// the playlists and folders on show (not those in closed folders).
+    pub(super) fn collection_browse_entries(&self) -> Vec<Option<u32>> {
+        let rows = self.shown_tree();
+        let shown = crate::library::rows_on_show(
+            rows.iter().map(|(depth, n)| {
+                (*depth, n.kind == NodeKind::Folder && self.folder_closed(n.id))
+            }),
+        );
+        std::iter::once(None).chain(shown.into_iter().map(|i| Some(rows[i].1.id))).collect()
+    }
+
+    /// Opens a closed folder or closes an open one; `false` when `id` is no
+    /// folder.
+    pub(super) fn toggle_collection_folder(&mut self, id: u32) -> bool {
+        if self.collection.node(id).is_none_or(|n| n.kind != NodeKind::Folder) {
+            return false;
+        }
+        self.close_folder(id, !self.folder_closed(id));
+        self.config.save();
+        true
     }
 
     /// Adds folders or files to the collection, reading them in the background.
@@ -395,6 +405,11 @@ impl RofLoxBoxApp {
                     t.beats(t.duration.max(1.0) + 1.0)
                 },
                 parts,
+                stored: t
+                    .analysis
+                    .clone()
+                    .filter(|_| self.config.prefs.file_sections && !overwrite)
+                    .map(|path| (path, t.duration)),
             })
             .collect()
     }
@@ -1611,19 +1626,19 @@ impl RofLoxBoxApp {
             self.config.save();
         }
         if ui.button(tr("Expand all folders")).clicked() {
-            self.config.collapsed_folders.clear();
-            self.config.history_open = true;
-            self.config.save();
-            ui.close();
-        }
-        if ui.button(tr("Collapse all folders")).clicked() {
-            self.config.collapsed_folders = self
+            self.config.open_folders = self
                 .collection
                 .nodes
                 .iter()
                 .filter(|n| n.kind == NodeKind::Folder)
                 .map(|n| n.id)
                 .collect();
+            self.config.history_open = true;
+            self.config.save();
+            ui.close();
+        }
+        if ui.button(tr("Collapse all folders")).clicked() {
+            self.config.open_folders.clear();
             self.config.history_open = false;
             self.config.save();
             ui.close();
@@ -2162,11 +2177,7 @@ impl RofLoxBoxApp {
 
     /// The collection's playlists and folders in the sidebar tree.
     pub(super) fn collection_tree_rows(&mut self, ui: &mut Ui) {
-        let tree = if self.config.playlists_by_name {
-            self.collection.tree_by_name()
-        } else {
-            self.collection.tree()
-        };
+        let tree = self.shown_tree();
         let songs = self.songs();
         let unique = |tracks: &[u32]| unique_songs(&songs, tracks);
         let rows: Vec<(usize, u32, String, NodeKind, usize)> = tree
@@ -2302,7 +2313,10 @@ impl RofLoxBoxApp {
                     kind: CueKind::Memory,
                     start,
                     end,
-                    color: old.as_ref().and_then(|c| c.color),
+                    color: loaded
+                        .memory_color(start)
+                        .map(|c| [c.r(), c.g(), c.b()])
+                        .or(old.as_ref().and_then(|c| c.color)),
                     name: old.map(|c| c.name).unwrap_or_default(),
                     active: end.is_some_and(|end| loaded.is_active_loop((start, end))),
                     // A beat loop's length: as the deck knows it, else as stored

@@ -385,7 +385,7 @@ pub fn round_button(
 pub fn apply_theme(ctx: &crate::gui::Context, prefs: &crate::config::Preferences) {
     use crate::config::Theme;
     let (theme, text_scale) = (prefs.theme, prefs.text_scale);
-    crate::skin::set(prefs.skin, prefs.corners);
+    crate::skin::set(prefs.chosen_skin(), prefs.corners);
     use crate::gui::ThemePreference;
     // Both looks are set; egui picks one, following the system for System.
     ctx.set_visuals_of(crate::gui::Theme::Dark, visuals(true));
@@ -419,16 +419,21 @@ fn visuals(dark: bool) -> crate::gui::Visuals {
         v.extreme_bg_color = gray(12);
         v.faint_bg_color = gray(27);
         v.window_stroke = Stroke::new(1.0_f32, gray(55));
-        v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     } else {
         v.panel_fill = gray(236);
         v.window_fill = gray(246);
         v.extreme_bg_color = gray(252);
         v.faint_bg_color = gray(226);
         v.window_stroke = Stroke::new(1.0_f32, gray(180));
-        v.selection.stroke = Stroke::new(1.0_f32, Color32::BLACK);
+    }
+    if crate::skin::on_black() {
+        let panel = gray(if dark { 30 } else { 236 });
+        v.panel_fill = panel;
+        v.faint_bg_color = panel;
     }
     v.selection.bg_fill = crate::skin::now().selection(dark);
+    let on_it = if crate::own_skins::lightness(v.selection.bg_fill) > 140.0 { Color32::BLACK } else { Color32::WHITE };
+    v.selection.stroke = Stroke::new(1.0_f32, on_it);
     v.window_corner_radius = CornerRadius::from(crate::skin::corner(6.0));
     v.menu_corner_radius = v.window_corner_radius;
     let shades = if dark {
@@ -469,7 +474,8 @@ pub fn skin_card(ui: &mut Ui, skin: crate::skin::Skin, chosen: bool) -> Response
         _ => Stroke::new(1.0_f32, shade(60, 175)),
     };
     let radius = crate::skin::corner(3.0);
-    painter.rect(face, radius, shade(20, 236), edge, StrokeKind::Middle);
+    let back = if skin.colors().on_black { shade(0, 200) } else { shade(20, 236) };
+    painter.rect(face, radius, back, edge, StrokeKind::Middle);
     let inside = face.shrink(8.0);
     for deck in 0..4 {
         let place = inside.min + vec2(deck as f32 * 12.0, 0.0);
@@ -485,10 +491,17 @@ pub fn skin_card(ui: &mut Ui, skin: crate::skin::Skin, chosen: bool) -> Response
     painter.circle(knob, 11.0, shade(35, 208), Stroke::new(2.0_f32, skin.knob()));
     painter.line_segment([knob, knob + vec2(6.0, -6.0)], Stroke::new(2.0_f32, shade(230, 40)));
     let color = if chosen { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
-    painter.write(
-        pos2(rect.center().x, rect.bottom()),
-        Align2::CENTER_BOTTOM,
-        skin.name(),
+    // A long name of someone's own skin ends at the card's edge.
+    let name = skin.name();
+    let (x, align) = if name.chars().count() > 14 {
+        (rect.left(), Align2::LEFT_BOTTOM)
+    } else {
+        (rect.center().x, Align2::CENTER_BOTTOM)
+    };
+    ui.painter_at(rect).write(
+        pos2(x, rect.bottom()),
+        align,
+        name,
         FontId::proportional(12.0),
         color,
     );

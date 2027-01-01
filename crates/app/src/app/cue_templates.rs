@@ -122,18 +122,13 @@ pub(super) fn cue_menu(
 /// from its analysis files when `from_files` (as Settings choose), else
 /// the ones found.
 fn stored_sections(track: &Track, beats: &[(f64, u16)], from_files: bool) -> Vec<Section> {
-    use rofloxbox_formats::anlz::AnlzFile;
     if track.sections.is_empty()
         && from_files
         && let Some(path) = &track.analysis
-        && let (Ok(dat), Ok(ext)) =
-            (AnlzFile::open(path), AnlzFile::open(path.with_extension("EXT")))
-        && let (Some(grid), Some(structure)) = (dat.beat_grid(), ext.song_structure())
-        && crate::sections::file_grid_fits(grid, beats)
     {
-        let phrases = crate::sections::from_file(structure, grid, beats, track.duration);
-        if !phrases.is_empty() {
-            return crate::sections::merge_runs(&phrases).0;
+        let sections = crate::sections::in_files(path, beats, track.duration);
+        if !sections.is_empty() {
+            return sections;
         }
     }
     let marks = if track.sections.is_empty() { &track.analysed_sections } else { &track.sections };
@@ -305,6 +300,10 @@ impl RofLoxBoxApp {
             track.hot_cues = [None; HOT_CUES];
             track.memory_cues = cues.iter().filter(|c| is_memory_cue(c)).map(|c| c.start).collect();
             track.memory_cues.sort_by(f64::total_cmp);
+            let memory = cues.iter().filter(|c| c.kind == CueKind::Memory);
+            track.memory_colors = memory
+                .filter_map(|c| c.color.map(|[r, g, b]| (c.start, egui::Color32::from_rgb(r, g, b))))
+                .collect();
             for cue in cues {
                 if let Some(slot) = hot_slot(cue) {
                     let [r, g, b] = cue.color.unwrap_or(crate::cue_template::DEFAULT_COLOR);

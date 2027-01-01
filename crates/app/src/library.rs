@@ -34,6 +34,21 @@ pub struct UsbLibrary {
     pub removable: bool,
 }
 
+/// Which rows of a flattened tree (depth, and whether it is a closed folder)
+/// are on show: all but those inside closed folders.
+pub fn rows_on_show(rows: impl IntoIterator<Item = (usize, bool)>) -> Vec<usize> {
+    let mut hidden_below: Option<usize> = None;
+    let mut shown = Vec::new();
+    for (i, (depth, closed)) in rows.into_iter().enumerate() {
+        if hidden_below.is_some_and(|d| depth > d) {
+            continue;
+        }
+        hidden_below = closed.then_some(depth);
+        shown.push(i);
+    }
+    shown
+}
+
 impl UsbLibrary {
     /// Opens the export whose `PIONEER` directory is directly below `root`.
     pub fn open(root: &Path) -> Result<Self> {
@@ -41,12 +56,13 @@ impl UsbLibrary {
         let library = Library::open(&pdb).with_context(|| fill(tr("reading {}"), &[&pdb.display()]))?;
         let mut playlists = Vec::new();
         flatten(&library.playlists, 0, &mut playlists);
+        let collapsed = (0..playlists.len()).filter(|&i| playlists[i].track_ids.is_none()).collect();
         Ok(Self {
             root: root.to_path_buf(),
             library,
             playlists,
             playlist: None,
-            collapsed: HashSet::new(),
+            collapsed,
             open: true,
             removable: is_drive(root),
         })
@@ -61,7 +77,8 @@ impl UsbLibrary {
 
     /// Tracks of a playlist (or the whole collection for `None`), filtered
     /// by a case-insensitive search over title, artist, album and genre,
-    /// each with its position in the list before searching.
+    /// each with its position in the list before searching. A folder has the
+    /// tracks of all playlists in it, each once.
     pub fn numbered_tracks(
         &self,
         playlist: Option<usize>,
@@ -75,7 +92,17 @@ impl UsbLibrary {
                     .flatten()
                     .any(|field| field.to_lowercase().contains(&needle))
         };
-        match playlist.and_then(|i| self.playlists.get(i)).and_then(|p| p.track_ids.as_ref()) {
+        let row = playlist.and_then(|i| Some((i, self.playlists.get(i)?)));
+        let ids = row.map(|(i, row)| match &row.track_ids {
+            Some(ids) => ids.clone(),
+            None => {
+                let mut seen = HashSet::new();
+                let inside = self.playlists[i + 1..].iter().take_while(|r| r.depth > row.depth);
+                let ids = inside.filter_map(|r| r.track_ids.as_ref()).flatten().copied();
+                ids.filter(|id| seen.insert(*id)).collect()
+            }
+        });
+        match ids {
             Some(ids) => ids
                 .iter()
                 .enumerate()
@@ -269,4 +296,26 @@ fn windows_eject(root: &Path) -> anyhow::Result<()> {
 pub fn format_time(seconds: f64) -> Text {
     let total = seconds.max(0.0).round() as u64;
     keep!("{}:{:02}", total / 60, total % 60)
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::rows_on_show;
+
+    #[test]
+    fn rows_in_closed_folders_are_not_on_show() {
+        // A closed folder with a folder in it, a playlist, an open folder
+        // with a playlist and a closed folder.
+        let rows = [
+            (0, true),
+            (1, false),
+            (2, false),
+            (0, false),
+            (0, false),
+            (1, false),
+            (1, true),
+            (2, false),
+        ];
+        assert_eq!(rows_on_show(rows), [0, 3, 4, 5, 6]);
+    }
 }

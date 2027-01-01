@@ -121,7 +121,7 @@ impl RofLoxBoxApp {
                 && is_controller(&port)
                 && !self.controllers.iter().any(|c| c.port() == Some(port.as_str()))
             {
-                self.status = Some(fill(tr("Second controller: {}. To play with both, turn on Back to back in the Controller window."), &[&data(port)]));
+                self.status = Some(fill(tr("Second controller: {}. To play with both, pick B2B in the Controller window."), &[&data(port)]));
             }
         }
     }

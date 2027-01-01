@@ -272,11 +272,11 @@ impl RofLoxBoxApp {
         ui.add_space(8.0);
         ui.label(RichText::new(tr("Pick your colors")).strong().size(16.0));
         let prefs = &mut self.config.prefs;
-        let before = (prefs.skin, prefs.corners);
+        let before = (prefs.chosen_skin(), prefs.corners);
         crate::prefs_view::skin_cards(ui, prefs);
         ui.add_space(4.0);
         crate::prefs_view::corner_choice(ui, prefs);
-        if (prefs.skin, prefs.corners) != before {
+        if (prefs.chosen_skin(), prefs.corners) != before {
             crate::widgets::apply_theme(ui.ctx(), prefs);
         }
         self.setup_buttons(ui, Page::Language, Some(Page::Stems));

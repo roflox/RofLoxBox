@@ -400,11 +400,17 @@ impl RofLoxBoxApp {
         let pdb = library.pdb_path();
         let one_library = library.has_one_library();
         let selected = library.playlist.and_then(|i| library.playlists.get(i)).map(|r| r.id);
+        // A folder something new goes into opens, so it shows.
+        let opened = match &edit {
+            UsbEdit::Create { parent, .. } => *parent,
+            _ => None,
+        };
         let closed: Vec<u32> = library
             .collapsed
             .iter()
             .filter_map(|&i| library.playlists.get(i))
             .map(|r| r.id)
+            .filter(|&id| Some(id) != opened)
             .collect();
         let result = rofloxbox_formats::pdb::edit_playlists(&pdb, |t| match edit {
             UsbEdit::Create { parent, folder } => {
@@ -481,8 +487,9 @@ impl RofLoxBoxApp {
         self.tree.ejecting = Some(Ejecting { root, done });
     }
 
-    /// Everything the browse knob steps through, in tree order: playlists
-    /// (and "all tracks") of open sections; folders are skipped.
+    /// Everything the browse knob steps through, in the order shown: "all
+    /// tracks", folders and playlists of open sections, except what is
+    /// inside closed folders.
     pub(super) fn tree_entries(&self) -> Vec<TreeEntry> {
         let mut entries = Vec::new();
         if self.tree.collection_open {
@@ -490,18 +497,13 @@ impl RofLoxBoxApp {
         }
         for library in self.libraries.iter().filter(|l| l.open) {
             entries.push(TreeEntry::Usb(library.root.clone(), None));
-            let mut hidden_below: Option<usize> = None;
-            for (i, row) in library.playlists.iter().enumerate() {
-                if hidden_below.is_some_and(|d| row.depth > d) {
-                    continue;
-                }
-                hidden_below = None;
-                match &row.track_ids {
-                    None if library.collapsed.contains(&i) => hidden_below = Some(row.depth),
-                    None => {}
-                    Some(_) => entries.push(TreeEntry::Usb(library.root.clone(), Some(i))),
-                }
-            }
+            let rows = library.playlists.iter().enumerate();
+            let shown = crate::library::rows_on_show(
+                rows.map(|(i, row)| (row.depth, library.collapsed.contains(&i))),
+            );
+            entries.extend(
+                shown.into_iter().map(|i| TreeEntry::Usb(library.root.clone(), Some(i))),
+            );
         }
         entries.extend(self.explorer_folders().into_iter().map(TreeEntry::Folder));
         entries
@@ -515,6 +517,48 @@ impl RofLoxBoxApp {
             Source::Explorer => {
                 self.explorer.folder.clone().map_or(TreeEntry::Collection(None), TreeEntry::Folder)
             }
+        }
+    }
+
+    /// Where the browse knob is among `entries`: at the one shown in the
+    /// list, or at the closed folder it is in.
+    pub(super) fn place_in_tree(&self, entries: &[TreeEntry]) -> Option<usize> {
+        let mut entry = self.current_entry();
+        loop {
+            if let Some(i) = entries.iter().position(|e| *e == entry) {
+                return Some(i);
+            }
+            entry = match entry {
+                TreeEntry::Collection(Some(id)) => {
+                    TreeEntry::Collection(Some(self.collection.node(id)?.parent?))
+                }
+                TreeEntry::Usb(root, Some(i)) => {
+                    let rows = &self.libraries.iter().find(|l| l.root == root)?.playlists;
+                    let depth = rows.get(i)?.depth;
+                    let folder = rows[..i].iter().rposition(|r| r.depth < depth)?;
+                    TreeEntry::Usb(root, Some(folder))
+                }
+                _ => return None,
+            };
+        }
+    }
+
+    /// Opens or closes the folder selected in the tree; `false` when what
+    /// is selected is no folder.
+    pub(super) fn toggle_selected_folder(&mut self) -> bool {
+        match self.current_entry() {
+            TreeEntry::Collection(Some(id)) => self.toggle_collection_folder(id),
+            TreeEntry::Usb(root, Some(i)) => {
+                let Some(library) = self.usb_mut(&root) else { return false };
+                if library.playlists.get(i).is_none_or(|row| row.track_ids.is_some()) {
+                    return false;
+                }
+                if !library.collapsed.remove(&i) {
+                    library.collapsed.insert(i);
+                }
+                true
+            }
+            _ => false,
         }
     }
 

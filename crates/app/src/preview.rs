@@ -11,7 +11,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use rofloxbox_formats::anlz::{AnlzFile, CueListKind};
-use crate::gui::{self as egui, Color32, Painter, Rect, Stroke, pos2};
+use crate::gui::{self as egui, Color32, Painter, Rect, Stroke, Write as _, pos2};
+use crate::lang::keep;
 
 use crate::waveform::{Column, WaveformData};
 
@@ -21,7 +22,7 @@ const COLUMNS: usize = 400;
 const KEEP: usize = 5000;
 /// Requests waiting; the newest go first, the oldest are dropped.
 const WAITING: usize = 100;
-const MEMORY_CUE: Color32 = Color32::from_rgb(230, 50, 50);
+use crate::waveform::MEMORY_CUE;
 
 /// Where a track's preview comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -31,8 +32,11 @@ pub struct Source {
     pub analysis: Option<PathBuf>,
 }
 
-/// A cue on a preview: seconds, colour, and whether it is a hot cue.
-pub type Mark = (f64, Color32, bool);
+/// A cue on a preview: seconds, colour, and a hot cue's letter.
+pub type Mark = (f64, Color32, Option<char>);
+
+/// How high the cues are, along the top.
+const CUES: f32 = 9.0;
 
 /// A track's preview.
 #[derive(Debug, Default)]
@@ -157,9 +161,13 @@ fn from_analysis(source: &Source) -> Option<Preview> {
                     let color = cue.hot_cue_color.map_or(crate::deck::HOT_CUE_DEFAULT, |c| {
                         Color32::from_rgb(c.rgb[0], c.rgb[1], c.rgb[2])
                     });
-                    cues.push((t, color, true));
+                    cues.push((t, color, Some(letter(n - 1))));
                 }
-                (CueListKind::Memory, _) => cues.push((t, MEMORY_CUE, false)),
+                (CueListKind::Memory, _) => {
+                    let color = crate::rekordbox_db::memory_color(cue.color_id.unwrap_or(0).into());
+                    let color = color.map_or(MEMORY_CUE, |[r, g, b]| Color32::from_rgb(r, g, b));
+                    cues.push((t, color, None));
+                }
                 _ => {}
             }
         }
@@ -236,51 +244,50 @@ fn save_cache(audio: &Path, preview: &Preview) {
     let _ = std::fs::write(path, bytes);
 }
 
-/// Draws a preview into `rect` with `cues` (hot cues as coloured lines with
-/// a tab, memory cues as red ticks at the bottom) over `seconds`.
+/// A hot cue's letter, from its number (0 is A).
+fn letter(number: impl Into<u32>) -> char {
+    char::from_u32(u32::from(b'A') + number.into()).unwrap_or('?')
+}
+
+/// Draws a preview into `rect`, with `cues` along its top (hot cues as
+/// boxes with their letter, memory cues as triangles) over `seconds`.
 pub fn draw(painter: &Painter, rect: Rect, preview: &Preview, cues: &[Mark], seconds: f64) {
     let n = preview.columns.len();
     if n == 0 {
         return;
     }
-    let width = rect.width();
-    let per = width / n as f32;
+    let seconds = if seconds > 0.0 { seconds } else { preview.seconds };
+    let cues = if seconds > 0.0 { cues } else { &[] };
+    let strip = if cues.is_empty() { 0.0 } else { CUES.min(rect.height() / 2.0) };
+    // Rows are low: the loudest parts reach behind the lower half of the cues.
+    let wave = rect.with_min_y(rect.top() + strip * 0.5);
+    let per = rect.width() / n as f32;
     for (i, column) in preview.columns.iter().enumerate() {
         let x = rect.left() + (i as f32 + 0.5) * per;
-        let h = column.height * (rect.height() - 1.0);
+        let h = column.height * (wave.height() - 1.0);
         painter.line_segment(
-            [pos2(x, rect.bottom() - h), pos2(x, rect.bottom())],
+            [pos2(x, wave.bottom() - h), pos2(x, wave.bottom())],
             Stroke::new(per.max(1.0), column.color),
         );
     }
-    let seconds = if seconds > 0.0 { seconds } else { preview.seconds };
-    if seconds <= 0.0 {
-        return;
+    let x_of = |t: f64| rect.left() + (t / seconds).clamp(0.0, 1.0) as f32 * rect.width();
+    // Around each, so that it stands out on a selected row and from others.
+    let edge = Stroke::new(1.0_f32, Color32::BLACK);
+    let bottom = rect.top() + strip;
+    for &(t, color, _) in cues.iter().filter(|c| c.2.is_none()) {
+        let (x, half) = (x_of(t), strip * 0.42);
+        let top = bottom - strip * 0.72;
+        let corners = vec![pos2(x - half, top), pos2(x + half, top), pos2(x, bottom)];
+        painter.add(egui::Shape::convex_polygon(corners, color, edge));
     }
-    let x_of = |t: f64| rect.left() + (t / seconds).clamp(0.0, 1.0) as f32 * width;
     for &(t, color, hot) in cues {
-        let x = x_of(t);
-        if hot {
-            painter.line_segment(
-                [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                Stroke::new(1.0_f32, color),
-            );
-            painter.rect_filled(
-                Rect::from_min_max(pos2(x, rect.top()), pos2(x + 3.0, rect.top() + 3.0)),
-                0.0,
-                color,
-            );
-        } else {
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    pos2(x - 2.5, rect.bottom()),
-                    pos2(x + 2.5, rect.bottom()),
-                    pos2(x, rect.bottom() - 4.0),
-                ],
-                color,
-                Stroke::NONE,
-            ));
-        }
+        let Some(hot) = hot else { continue };
+        let left = x_of(t).min(rect.right() - strip);
+        let place = Rect::from_min_max(pos2(left, rect.top()), pos2(left + strip, bottom));
+        painter.rect(place, 1.0, color, edge, egui::StrokeKind::Inside);
+        let ink = if crate::own_skins::lightness(color) > 140.0 { Color32::BLACK } else { Color32::WHITE };
+        let font = egui::FontId::proportional(strip);
+        painter.write(place.center(), egui::Align2::CENTER_CENTER, keep!("{}", hot), font, ink);
     }
 }
 
@@ -290,15 +297,15 @@ pub fn track_marks(track: &rofloxbox_library::Track) -> Vec<Mark> {
         .cues
         .iter()
         .map(|cue| match cue.kind {
-            rofloxbox_library::CueKind::Hot(_) => {
+            rofloxbox_library::CueKind::Hot(n) => {
                 let color = cue
                     .color
                     .map_or(crate::deck::HOT_CUE_DEFAULT, |[r, g, b]| Color32::from_rgb(r, g, b));
-                (cue.start, color, true)
+                (cue.start, color, Some(letter(n)))
             }
             rofloxbox_library::CueKind::Memory => {
                 let color = cue.color.map_or(MEMORY_CUE, |[r, g, b]| Color32::from_rgb(r, g, b));
-                (cue.start, color, false)
+                (cue.start, color, None)
             }
         })
         .collect()
@@ -318,6 +325,23 @@ mod tests {
         assert!(preview.seconds > 10.0, "{}", preview.seconds);
         assert!(preview.columns.iter().any(|c| c.height > 0.5));
         assert!(preview.cues.iter().all(|c| c.0 >= 0.0 && c.0 <= preview.seconds));
+    }
+
+    #[test]
+    fn hot_and_memory_cues_are_both_drawn() {
+        use egui::epaint::Shape;
+        let ctx = eframe::egui::Context::default();
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(160.0, 19.0));
+        let column = Column { height: 1.0, color: Color32::BLUE };
+        let preview = Preview { columns: vec![column; 10], cues: Vec::new(), seconds: 100.0 };
+        let cues = [(10.0, Color32::RED, Some(letter(1u8))), (50.0, Color32::GREEN, None)];
+        let output = ctx.run(Default::default(), |ctx| {
+            draw(&ctx.debug_painter(), rect, &preview, &cues, 100.0);
+        });
+        let count = |is: fn(&Shape) -> bool| output.shapes.iter().filter(|s| is(&s.shape)).count();
+        assert_eq!(count(|s| matches!(s, Shape::Path(_))), 1, "the memory cue");
+        assert_eq!(count(|s| matches!(s, Shape::Rect(_))), 1, "the hot cue");
+        assert_eq!(count(|s| matches!(s, Shape::Text(t) if t.galley.text() == "B")), 1);
     }
 
     #[test]

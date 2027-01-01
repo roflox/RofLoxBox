@@ -320,6 +320,22 @@ pub fn length_text(section: &Section, beats: &[(f64, u16)]) -> Text {
     }
 }
 
+/// The sections in a track's analysis files (`dat`, and the `.EXT` beside
+/// it), read without its audio; empty when they have none or were made for
+/// another grid than `beats`.
+pub fn in_files(dat: &std::path::Path, beats: &[(f64, u16)], duration: f64) -> Vec<Section> {
+    use rofloxbox_formats::anlz::AnlzFile;
+    let (Ok(dat), Ok(ext)) = (AnlzFile::open(dat), AnlzFile::open(dat.with_extension("EXT"))) else {
+        return Vec::new();
+    };
+    match (dat.beat_grid(), ext.song_structure()) {
+        (Some(grid), Some(structure)) if file_grid_fits(grid, beats) => {
+            merge_runs(&from_file(structure, grid, beats, duration)).0
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Sections from an analysis file's phrases: their beat numbers count
 /// beats of `grid`, the grid stored with them.
 ///

@@ -7,6 +7,7 @@ use rofloxbox_audio::Engine;
 use rofloxbox_control::{DeckAction, PadMode, Value};
 use crate::gui::{self as egui, Color32, Rect, RichText, Sense, Slider, Stroke, Ui, UiBuilder, pos2, vec2};
 
+use super::cue_color::CueRef;
 use super::deck_edit::{Change, Strip};
 use super::deck_sizes::{BIG_TRACK, GAP, LINE, NARROW_TRACK, PAD, Sizes, TITLE, button_lines, shown, units};
 use super::{
@@ -34,8 +35,8 @@ struct DeckOut {
     make_master_pressed: bool,
     key_sync: bool,
     pad_events: Vec<(DeckAction, bool)>,
-    /// Pick this hot cue's colour, in a menu there.
-    pick_color: Option<(usize, egui::Pos2)>,
+    /// Pick this cue's colour, in a menu there.
+    pick_color: Option<(CueRef, egui::Pos2)>,
     /// The track's title started being dragged.
     drag_track: bool,
     /// A Pad FX pad set to something else: (slot 0–15, what it does now).
@@ -111,7 +112,7 @@ fn toggle(ui: &mut Ui, on: bool, label: Text) -> egui::Response {
 }
 
 fn toggle_in(ui: &mut Ui, on: bool, label: Text, accent: Color32) -> egui::Response {
-    crate::widgets::lit_button_filling(ui, label, on, accent)
+    crate::widgets::lit_button_filling(ui, label, on, crate::skin::lit(accent))
 }
 
 /// A button that is never lit, filling its place.
@@ -253,8 +254,8 @@ impl RofLoxBoxApp {
         if out.key_sync {
             self.key_sync(index);
         }
-        if let Some((slot, at)) = out.pick_color {
-            self.cue_color = Some(super::cue_color::Picking { deck: index, slot, at });
+        if let Some((cue, at)) = out.pick_color {
+            self.cue_color = Some(super::cue_color::Picking { deck: index, cue, at });
         }
         if out.status.is_some() {
             self.status = out.status;
@@ -322,7 +323,7 @@ fn tempo_display(
     let painter = ui.painter_at(rect.expand(2.0));
     let center = rect.center();
     let radius = size / 2.0 - 2.0;
-    let color = crate::skin::deck(index);
+    let color = crate::skin::lit(crate::skin::deck(index));
     // The mark, turning as a record at 33⅓ does (one turn in 1.8 s).
     let turn = (position / 1.8).fract() as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
     let way = vec2(turn.cos(), turn.sin());
@@ -547,7 +548,8 @@ fn draw_section(ui: &mut Ui, section: Section, p: &mut Parts<'_>) {
         Section::Space(..) => return,
         _ => {}
     }
-    let outline = Stroke::new(1.0_f32, crate::skin::gray(48));
+    let outline =
+        if crate::skin::on_black() { Stroke::NONE } else { Stroke::new(1.0_f32, crate::skin::gray(48)) };
     let fill = ui.visuals().faint_bg_color;
     ui.painter().rect(rect, crate::skin::corner(6.0), fill, outline, egui::StrokeKind::Inside);
     let inner = rect.shrink(base(PAD));
@@ -1111,11 +1113,12 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             let (whole, response) = ui.allocate_exact_size(place.size(), Sense::click_and_drag());
             let rect = egui::Rect::from_min_size(whole.min, vec2(width, height));
             let hot_cues = hot_cue_marks(track);
+            let (memory_cues, memory_loops) = track.memory_marks();
             let markers = Markers {
                 beats: &[],
                 hot_cues: &hot_cues,
-                memory_cues: &track.memory_cues,
-                memory_loops: &track.memory_loops,
+                memory_cues: &memory_cues,
+                memory_loops: &memory_loops,
                 cue_point: deck.cue_point,
                 active_loop: deck.loop_region.map(|r| (r, deck.loop_active)),
                 grid_strength: 0.0,
@@ -1476,7 +1479,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                                 && deck.hot_cue_color(slot).is_some()
                             {
                                 if response.clicked() {
-                                    p.out.pick_color = Some((slot, response.rect.left_bottom()));
+                                    p.out.pick_color = Some((CueRef::Hot(slot), response.rect.left_bottom()));
                                 }
                                 continue;
                             }
@@ -1767,7 +1770,7 @@ fn hold_pad(
 /// stems: lit where they play, dim where the deck still plays the original.
 fn stems_strip(ui: &Ui, rect: egui::Rect, layers: &rofloxbox_audio::StemLayers) {
     let painter = ui.painter_at(rect);
-    let lit = STEM_COLORS[1];
+    let lit = Color32::from_rgb(90, 200, 120);
     painter.rect_filled(rect, 1.0, lit.gamma_multiply(0.25));
     let ready: Vec<bool> = layers.ready_blocks().collect();
     let x = |block: usize| rect.left() + rect.width() * block as f32 / ready.len() as f32;
@@ -1790,14 +1793,6 @@ fn stems_strip(ui: &Ui, rect: egui::Rect, layers: &rofloxbox_audio::StemLayers) 
         tr("Stems ready")
     });
 }
-
-/// The stem parts' colours on the STEMS pads.
-pub(super) const STEM_COLORS: [Color32; 4] = [
-    Color32::from_rgb(235, 200, 60),
-    Color32::from_rgb(90, 200, 120),
-    Color32::from_rgb(70, 150, 235),
-    Color32::from_rgb(225, 90, 70),
-];
 
 /// STEMS pad mode, like the GRV6's: pads 1–4 turn the vocals, instruments,
 /// bass and drums off and on; 5 is Part Isolator; 6 shows the separation
@@ -1826,7 +1821,7 @@ fn stems_pads(
         ui.with_layout(line, |ui| {
         ui.horizontal(|ui| {
             for (part, label) in rofloxbox_control::STEM_PARTS.iter().enumerate() {
-                let color = STEM_COLORS[part];
+                let color = crate::skin::stem(part);
                 let on = deck.stem_on[part] && deck.has_part(part);
                 let text = RichText::new(keep!("{label}")).strong().size(size);
                 let button = egui::Button::new(if on { text.color(Color32::BLACK) } else { text.color(color) })
@@ -1924,6 +1919,8 @@ fn memory_list(
         return;
     };
     let points = deck.memory_points();
+    let colors: Vec<Color32> =
+        points.iter().map(|p| track.memory_color(p.0).unwrap_or(crate::waveform::MEMORY_CUE)).collect();
     let bpm = track.bpm;
     let active: Vec<bool> =
         points.iter().map(|&(s, e)| e.is_some_and(|e| track.is_active_loop((s, e)))).collect();
@@ -1951,7 +1948,8 @@ fn memory_list(
                 ui.horizontal(|ui| {
                     let width = ui.available_width();
                     let (active_w, delete_w) = (width * 0.24, row);
-                    let main = width - active_w - delete_w - 2.0 * PAD_GAP;
+                    let color_w = row * 0.6;
+                    let main = width - active_w - delete_w - color_w - 3.0 * PAD_GAP;
                     let what = match end {
                         Some(end) if bpm > 0.0 => {
                             let beats = ((end - start) * bpm / 60.0 * 100.0).round() / 100.0;
@@ -1963,6 +1961,11 @@ fn memory_list(
                     let tenths = (start * 10.0).round() as u64;
                     let time = format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10);
                     let text = RichText::new(keep!("{:>2}  {time}   {what}", i + 1)).monospace().size(size);
+                    let color = egui::Button::new(keep!("")).fill(colors[i]).min_size(vec2(color_w, row));
+                    let color = ui.add(color).on_hover_text(tr("Pick its color"));
+                    if color.clicked() {
+                        out.pick_color = Some((CueRef::Memory(start), color.rect.left_bottom()));
+                    }
                     let mut button = egui::Button::new(text).min_size(vec2(main, row)).selected(here == Some(i));
                     if active[i] {
                         button = button.stroke(Stroke::new(1.5f32, WARN));
@@ -1986,7 +1989,7 @@ fn memory_list(
                     } else {
                         ui.add_space(active_w);
                     }
-                    let delete = egui::Button::new(RichText::new(keep!("✕")).size(size)).min_size(vec2(delete_w, row));
+                    let delete = egui::Button::new(RichText::new(keep!("×")).size(size)).min_size(vec2(delete_w, row));
                     if ui.add(delete).on_hover_text(tr("Delete it")).clicked() {
                         remove = Some((start, end));
                     }

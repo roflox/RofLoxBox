@@ -27,7 +27,8 @@ pub enum WaveformDetail {
 }
 
 const BLUE: Color32 = Color32::from_rgb(40, 120, 230);
-const MEMORY_CUE: Color32 = Color32::from_rgb(230, 50, 50);
+/// A memory cue or loop without a colour of its own.
+pub const MEMORY_CUE: Color32 = Color32::from_rgb(230, 50, 50);
 const CUE_POINT: Color32 = Color32::from_rgb(255, 170, 0);
 
 /// How the scrolling waveform is drawn.
@@ -328,6 +329,10 @@ fn eq_rgb(column: Column, gains: [f32; 3]) -> Column {
     }
 }
 
+fn see_through(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
 /// A hot cue: time, color and letter.
 pub type HotCueMark = (f64, Color32, char);
 
@@ -336,9 +341,9 @@ pub struct Markers<'a> {
     /// Beat times in seconds with their bar position (1 = downbeat).
     pub beats: &'a [(f64, u16)],
     pub hot_cues: &'a [HotCueMark],
-    pub memory_cues: &'a [f64],
+    pub memory_cues: &'a [(f64, Color32)],
     /// Stored memory loops (start, end).
-    pub memory_loops: &'a [(f64, f64)],
+    pub memory_loops: &'a [((f64, f64), Color32)],
     pub cue_point: f64,
     /// The deck's current loop and whether it is active.
     pub active_loop: Option<((f64, f64), bool)>,
@@ -483,6 +488,37 @@ pub fn detail_time(
     position + from_centre / f64::from(axes.length()) * seconds_visible
 }
 
+/// `position` moved to a whole pixel of a screen with `per_sec` pixels to a
+/// second: scrolling, the picture then moves as one piece. Between pixels,
+/// each bar's edges would jump to the next pixel in another frame, which
+/// shimmers, most on screens without a high resolution.
+fn whole_pixels(position: f64, per_sec: f64) -> f64 {
+    if per_sec > 0.0 { (position * per_sec).round() / per_sec } else { position }
+}
+
+/// How many waveform columns a drawn bar takes together. The bars are counted
+/// from the track's start, not from the screen's edge: each keeps the same
+/// columns, so its height and colour, as it scrolls by.
+struct Bars {
+    columns: usize,
+}
+
+impl Bars {
+    /// Bars at least a point wide, with `per_point` columns to a point.
+    fn new(per_point: f64) -> Self {
+        Self { columns: (per_point - 1e-3).ceil().max(1.0) as usize }
+    }
+
+    /// The columns of each bar showing `from` to `to`, and of the one on
+    /// either side, of `count` columns.
+    fn between(&self, from: f64, to: f64, count: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+        let size = self.columns;
+        let first = ((from.max(0.0) as usize) / size).saturating_sub(1);
+        let last = (to.max(0.0) as usize) / size + 2;
+        (first..last).map(move |bar| bar * size..((bar + 1) * size).min(count)).take_while(|r| r.start < r.end)
+    }
+}
+
 /// The scrolling waveform around `position` (seconds), `seconds_visible`
 /// long, horizontal or `vertical`, with EQ `gains` (low, mid, high; 1.0 =
 /// flat, 0.0 = killed).
@@ -505,6 +541,7 @@ pub fn draw_detail(
     let (length, breadth) = (axes.length(), axes.breadth());
     let center = length / 2.0;
     let px_per_sec = f64::from(length) / seconds_visible;
+    let position = whole_pixels(position, px_per_sec * f64::from(painter.pixels_per_point()));
     let mid = breadth / 2.0;
     let half = breadth / 2.0 - 2.0;
     let along_of = |t: f64| center + ((t - position) * px_per_sec) as f32;
@@ -517,8 +554,8 @@ pub fn draw_detail(
             painter.rect_filled(axes.span(from, to), 0.0, color);
         }
     };
-    for &range in markers.memory_loops {
-        shade(range, Color32::from_rgba_unmultiplied(230, 50, 50, 55));
+    for &(range, color) in markers.memory_loops {
+        shade(range, see_through(color, 55));
     }
     // The deck's loop: bright orange with solid in/out lines while it loops,
     // a grey outline when it is set but off.
@@ -535,7 +572,7 @@ pub fn draw_detail(
 
     let use_bands = style == WaveformStyle::ThreeBand && data.has_bands();
     let mut mesh = crate::gui::Mesh::default();
-    // RGB pixel columns: where along, extent up and down, colour.
+    // RGB bars: where along, extent up and down, colour.
     let mut rgb: Vec<(f32, f32, f32, Color32)> = Vec::with_capacity(length as usize);
     let drawing = drawing.shape();
     let shaped = !use_bands && drawing != WaveformDrawing::Simple && !data.rgb.is_empty();
@@ -544,26 +581,21 @@ pub fn draw_detail(
     let stops = look.stops(drawing);
     let columns = if use_bands { data.bands.len() } else { data.detail.len() };
     let per_second = data.columns_per_second();
-    for step in 0..length as usize {
-        let t = start + step as f64 / px_per_sec;
-        if t < 0.0 {
-            continue;
-        }
-        // Every column under this pixel counts, the loudest showing (as in
-        // the overview), so zoomed out nothing falls between pixels.
-        let first = (t * per_second) as usize;
-        if first >= columns {
-            break;
-        }
-        let end = (((t + 1.0 / px_per_sec) * per_second) as usize).clamp(first + 1, columns);
-        let a = step as f32;
+    // Every column of a bar counts, the loudest showing (as in the
+    // overview), so zoomed out nothing falls between bars.
+    let bars = Bars::new(per_second / px_per_sec);
+    let width = (bars.columns as f64 / per_second * px_per_sec) as f32;
+    for std::ops::Range { start: first, end } in
+        bars.between(start * per_second, (start + seconds_visible) * per_second, columns)
+    {
+        let a = along_of(first as f64 / per_second);
         let mut bar = |height: f32, color: Color32, shaded: bool| {
             let h = height.min(1.0) * half;
             if h > 0.3 {
                 if shaded {
-                    gradient_column(&mut mesh, axes, a, mid, h, h, color, stops);
+                    gradient_column(&mut mesh, axes, a, width, mid, h, h, color, stops);
                 } else {
-                    column_strip(&mut mesh, axes, a, &[(mid - h, color), (mid + h, color)]);
+                    column_strip(&mut mesh, axes, a, width, &[(mid - h, color), (mid + h, color)]);
                 }
             }
         };
@@ -593,7 +625,7 @@ pub fn draw_detail(
             let column = eq_rgb(column, gains);
             bar(column.height, look.band_colours(drawing, column.color), true);
         } else {
-            // The signal's top and bottom (the loudest of the pixel's
+            // The signal's top and bottom (the loudest of the bar's
             // columns each way), in the colour of its biggest column.
             let from = first.min(data.rgb.len() - 1);
             let shapes = &data.rgb[from..end.min(data.rgb.len())];
@@ -625,11 +657,11 @@ pub fn draw_detail(
             if soft {
                 rgb.push((a, up, down, eq.color));
             } else if up + down > 0.3 {
-                gradient_column(&mut mesh, axes, a, mid, up, down, eq.color, stops);
+                gradient_column(&mut mesh, axes, a, width, mid, up, down, eq.color, stops);
             }
         }
     }
-    // Soft: each pixel column blended a little with its neighbours (never
+    // Soft: each bar blended a little with its neighbours (never
     // made smaller), for a smoother outline.
     let blend = |i: usize, of: fn(&(f32, f32, f32, Color32)) -> f32| {
         if !look.smooth_outline {
@@ -642,7 +674,7 @@ pub fn draw_detail(
     for (i, &(a, _, _, full)) in rgb.iter().enumerate() {
         let (up, down) = (blend(i, |c| c.1), blend(i, |c| c.2));
         if up + down > 0.3 {
-            gradient_column(&mut mesh, axes, a, mid, up, down, full, stops);
+            gradient_column(&mut mesh, axes, a, width, mid, up, down, full, stops);
         }
     }
     painter.add(Shape::mesh(mesh));
@@ -682,11 +714,11 @@ pub fn draw_detail(
         axes.line(painter, a, 0.0, breadth, Stroke::new(width + 2.0, Color32::from_black_alpha(170)));
         axes.line(painter, a, 0.0, breadth, Stroke::new(width, color));
     };
-    for &t in markers.memory_cues {
+    for &(t, color) in markers.memory_cues {
         let a = along_of(t);
         if visible(a) {
-            marker_line(a, 1.5 * line, MEMORY_CUE);
-            pointer(painter, axes.at(a, 0.0), size * 0.7, inward, MEMORY_CUE);
+            marker_line(a, 1.5 * line, color);
+            pointer(painter, axes.at(a, 0.0), size * 0.7, inward, color);
         }
     }
     let a = along_of(markers.cue_point);
@@ -811,11 +843,11 @@ pub fn draw_overview(
         return;
     }
     let x_of = |t: f64| rect.left() + (t / duration).clamp(0.0, 1.0) as f32 * rect.width();
-    for &(a, b) in markers.memory_loops {
+    for &((a, b), color) in markers.memory_loops {
         painter.rect_filled(
             Rect::from_x_y_ranges(x_of(a)..=x_of(b).max(x_of(a) + 1.0), rect.y_range()),
             0.0,
-            Color32::from_rgba_unmultiplied(230, 50, 50, 50),
+            see_through(color, 50),
         );
     }
     if let Some(((a, b), active)) = markers.active_loop {
@@ -856,8 +888,8 @@ pub fn draw_overview(
         painter.rect_filled(span, 0.0, color);
     }
     let size = (rect.height() * 0.3).clamp(10.0, 14.0);
-    for &t in markers.memory_cues {
-        triangle(painter, pos2(x_of(t), rect.bottom()), size * 0.55, false, MEMORY_CUE);
+    for &(t, color) in markers.memory_cues {
+        triangle(painter, pos2(x_of(t), rect.bottom()), size * 0.55, false, color);
     }
     triangle(painter, pos2(x_of(markers.cue_point), rect.bottom()), size * 0.55, false, CUE_POINT);
     for &(t, color, letter) in markers.hot_cues {
@@ -888,6 +920,7 @@ fn gradient_column(
     mesh: &mut crate::gui::Mesh,
     axes: Axes,
     along: f32,
+    width: f32,
     mid: f32,
     up: f32,
     down: f32,
@@ -905,19 +938,25 @@ fn gradient_column(
         points[n - 1 - k] = (mid - up * stop.at, c);
         points[n - 1 + k] = (mid + down * stop.at, c);
     }
-    column_strip(mesh, axes, along, &points[..2 * n - 1]);
+    column_strip(mesh, axes, along, width, &points[..2 * n - 1]);
 }
 
 /// Most gradient stops drawn.
 const MAX_STOPS: usize = 8;
 
-/// A one-point-wide strip at `along` through `stops` (across, colour),
+/// A strip `width` wide from `along` through `stops` (across, colour),
 /// shaded between them; neighbouring pieces share their vertices.
-fn column_strip(mesh: &mut crate::gui::Mesh, axes: Axes, along: f32, stops: &[(f32, Color32)]) {
+fn column_strip(
+    mesh: &mut crate::gui::Mesh,
+    axes: Axes,
+    along: f32,
+    width: f32,
+    stops: &[(f32, Color32)],
+) {
     let first = mesh.vertices.len() as u32;
     for &(across, color) in stops {
         mesh.colored_vertex(axes.at(along, across), color);
-        mesh.colored_vertex(axes.at(along + 1.0, across), color);
+        mesh.colored_vertex(axes.at(along + width, across), color);
     }
     for k in 0..stops.len().saturating_sub(1) as u32 {
         let i = first + 2 * k;
@@ -965,6 +1004,45 @@ pub fn overview_time(rect: Rect, pointer: Pos2, duration: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+
+    /// Playing, what is on the screen only shifts by whole pixels: which bar
+    /// each pixel shows is the same as before, that many pixels along.
+    #[test]
+    fn the_picture_scrolls_as_one_piece() {
+        // 1000 pixels show 8 s of a waveform with 600 columns a second.
+        let (per_sec, columns) = (1000.0 / 8.0, 600.0);
+        let size = Bars::new(columns / per_sec).columns as f64;
+        let bar_at = |pixel: i64, position: f64| {
+            let t = whole_pixels(position, per_sec) + (pixel as f64 + 0.5 - 500.0) / per_sec;
+            (t * columns / size + 1e-6).floor() as i64
+        };
+        let start = 60.0;
+        for frame in 1..200 {
+            let now = start + f64::from(frame) / 144.0;
+            let moved = ((whole_pixels(now, per_sec) - whole_pixels(start, per_sec)) * per_sec).round() as i64;
+            for pixel in moved..1000 {
+                assert_eq!(bar_at(pixel - moved, now), bar_at(pixel, start), "frame {frame}, pixel {pixel}");
+            }
+        }
+        assert_eq!(whole_pixels(3.0, 0.0), 3.0);
+    }
+
+    /// Scrolled by any bit, the bars still showing have the same columns.
+    #[test]
+    fn bars_stay_the_same_while_scrolling() {
+        let bars = Bars::new(2.86);
+        assert_eq!((bars.columns, Bars::new(3.0).columns, Bars::new(0.2).columns), (3, 3, 1));
+        let at = |from: f64| bars.between(from, from + 300.0, 100_000).collect::<Vec<_>>();
+        let still = at(5000.0);
+        for shift in [0.4, 1.0, 1.7, 2.9, 7.3] {
+            let moved = at(5000.0 + shift);
+            let both = moved.iter().filter(|r| still.contains(r)).count();
+            assert!(both >= still.len() - 4, "{shift}: {both} of {}", still.len());
+        }
+        // Past the ends of the track there is nothing.
+        assert_eq!(bars.between(-50.0, 4.0, 5).collect::<Vec<_>>(), [0..3, 3..5]);
+        assert_eq!(bars.between(90.0, 99.0, 5).count(), 0);
+    }
 
     /// How colourful a track's High detail waveform is (`ROFLOXBOX_TRACK`):
     /// the share of columns that are one band alone (a channel over 90 % of

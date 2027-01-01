@@ -3,12 +3,13 @@
 use rofloxbox_control::input_ports;
 
 use super::RofLoxBoxApp;
+use super::controller_pictures::{Setup, Sketch, faders, library_card, setup_card};
 use super::hotplug::is_controller;
 use crate::config::DeckSplit;
 use crate::controller::{Controller, DjDecks};
 use crate::gui as egui;
-use crate::gui::{Choices as _, Show as _, Worded as _};
-use crate::lang::{data, fill, tr};
+use crate::gui::{Choices as _, Worded as _};
+use crate::lang::{Text, data, fill, keep, tr};
 
 impl RofLoxBoxApp {
     /// The second DJ's controller, as last used.
@@ -81,50 +82,122 @@ impl RofLoxBoxApp {
         }
     }
 
-    /// Which controllers are connected, and back to back on or off.
-    pub(super) fn controller_ports(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let mut on = self.config.back_to_back;
-        if !on {
-            ui.horizontal(|ui| self.port_row(ui, 0, ctx));
+    /// A controller as the pictures show it: its channel faders, and the
+    /// decks they work for a DJ with `decks` (`None`: one DJ, on all).
+    fn sketch(&self, slot: usize, decks: Option<[usize; 2]>) -> Sketch {
+        use rofloxbox_control::{Action, DeckAction};
+        let mapping = self.controllers[slot].mapping();
+        let has = |deck| {
+            mapping.bindings.iter().any(|b| b.action == Action::Deck(deck, DeckAction::Volume))
+        };
+        // Two channels until a mapping says there are four.
+        let physical: Vec<usize> = if has(2) || has(3) {
+            let order = mapping.channel_order.unwrap_or(self.config.channel_order);
+            order.iter().map(|ch| ch.clamp(&1, &4) - 1).collect()
         } else {
-            egui::Grid::new("back to back").num_columns(2).show_in(ui, |ui| {
-                for slot in 0..2 {
-                    let [one, two] = self.config.dj_decks(slot).map(|d| d + 1);
-                    let name = fill(tr("DJ {}: decks {} and {}"), &[&(slot + 1), &one, &two]);
+            vec![0, 1]
+        };
+        let name = match decks {
+            Some(_) => keep!("DJ {}", slot + 1),
+            None => Text::EMPTY,
+        };
+        Sketch { name, faders: faders(&physical, decks) }
+    }
+
+    /// What two controllers work with the decks split like `split`.
+    fn split_setup(&self, split: DeckSplit) -> Setup {
+        let sketch = |slot| self.sketch(slot, Some(self.config.dj_decks_split(split, slot)));
+        Setup {
+            channels: self.config.channel_order.map(|ch| ch.clamp(1, 4) - 1).to_vec(),
+            controllers: vec![sketch(0), sketch(1)],
+            crossfader: split.has_crossfaders(),
+        }
+    }
+
+    /// One controller, or two DJs back to back.
+    fn mode_choice(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let on = self.config.back_to_back;
+        let four = if on { self.config.four_before_back_to_back } else { self.config.four_decks };
+        let single = Setup {
+            channels: if four {
+                self.config.channel_order.map(|ch| ch.clamp(1, 4) - 1).to_vec()
+            } else {
+                vec![0, 1]
+            },
+            controllers: vec![self.sketch(0, None)],
+            crossfader: true,
+        };
+        let both = self.split_setup(self.config.deck_split);
+        let mut wanted = on;
+        ui.horizontal(|ui| {
+            if setup_card(ui, &single, &tr("Single: one controller"), !on)
+                .on_hover_text(tr("One DJ, one controller for all decks"))
+                .clicked()
+            {
+                wanted = false;
+            }
+            if setup_card(ui, &both, &tr("B2B: two controllers"), on)
+                .on_hover_text(tr("Two DJs: a controller for each, working two of the four decks. The master and headphone knobs of the first one count."))
+                .clicked()
+            {
+                wanted = true;
+            }
+        });
+        if wanted != on {
+            self.set_back_to_back(wanted, ctx);
+        }
+    }
+
+    /// One controller or two, and which are connected.
+    pub(super) fn controller_ports(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.mode_choice(ui, ctx);
+        ui.add_space(4.0);
+        if !self.config.back_to_back {
+            ui.horizontal(|ui| self.port_row(ui, 0, ctx));
+            return;
+        }
+        self.deck_split_choice(ui);
+        ui.add_space(4.0);
+        for slot in 0..2 {
+            let [one, two] = self.config.dj_decks(slot).map(|d| d + 1);
+            let name = fill(tr("DJ {}: decks {} and {}"), &[&(slot + 1), &one, &two]);
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
                     let row = ui.selectable_label(self.edited == slot, name);
                     if row.on_hover_text(tr("Shows this controller's mapping below")).clicked() {
                         self.edit_controller(slot);
                     }
-                    ui.horizontal(|ui| {
-                        self.port_row(ui, slot, ctx);
-                        self.library_side_choice(ui, slot);
-                    });
-                    ui.end_row();
-                }
-            });
-            self.deck_split_choice(ui);
-            ui.horizontal(|ui| {
-                if ui.button(tr("Swap decks")).clicked() {
-                    self.swap_controllers();
-                }
-                ui.weak(tr("Which is which? The dot lights up when you touch a controller."));
+                    self.port_row(ui, slot, ctx);
+                });
+                self.library_side_choice(ui, slot);
             });
         }
-        let hover = tr("Two DJs: a controller for each, working two of the four decks. The master and headphone knobs of the first one count.");
-        if ui.checkbox(&mut on, tr("Back to back: two controllers")).on_hover_text(hover).changed() {
-            self.set_back_to_back(on, ctx);
-        }
+        ui.horizontal(|ui| {
+            if ui.button(tr("Swap decks")).clicked() {
+                self.swap_controllers();
+            }
+            ui.weak(tr("Which is which? The dot lights up when you touch a controller."));
+        });
     }
 
     /// Who has which decks.
     fn deck_split_choice(&mut self, ui: &mut egui::Ui) {
         let mut split = self.config.deck_split;
+        ui.label(tr("Split the decks:"));
         ui.horizontal(|ui| {
-            ui.label(tr("Split the decks:"));
-            ui.selectable_value(&mut split, DeckSplit::Rows, tr("Top / bottom (1+2, 3+4)"))
-                .on_hover_text(tr("Each DJ has a crossfader of their own"));
-            ui.selectable_value(&mut split, DeckSplit::Columns, tr("Left / right (1+3, 2+4)"))
-                .on_hover_text(tr("The crossfader is off: each DJ has both decks on one side of it"));
+            for (choice, name, hover) in [
+                (DeckSplit::Rows, tr("Top / bottom (1+2, 3+4)"), tr("Each DJ has a crossfader of their own")),
+                (
+                    DeckSplit::Columns,
+                    tr("Left / right (1+3, 2+4)"),
+                    tr("The crossfader is off: each DJ has both decks on one side of it"),
+                ),
+            ] {
+                let setup = self.split_setup(choice);
+                if setup_card(ui, &setup, &name, split == choice).on_hover_text(hover).clicked() {
+                    split = choice;
+                }
+            }
         });
         if split != self.config.deck_split {
             self.config.deck_split = split;
@@ -135,19 +208,18 @@ impl RofLoxBoxApp {
 
     /// The half of the library a DJ's controller browses and loads from.
     fn library_side_choice(&mut self, ui: &mut egui::Ui, slot: usize) {
-        let names = [tr("Library: left"), tr("Library: right")];
-        let mut side = self.library_of(slot);
-        let before = side;
-        egui::ComboBox::from_id_salt(("library side", slot))
-            .worded(names[side].clone())
-            .width(110.0)
-            .choices(ui, |ui| {
-                for (i, name) in names.into_iter().enumerate() {
-                    ui.selectable_value(&mut side, i, name);
+        let before = self.library_of(slot);
+        let mut side = before;
+        ui.horizontal(|ui| {
+            for (half, name) in [tr("Library: left"), tr("Library: right")].into_iter().enumerate() {
+                if library_card(ui, half, &name, side == half)
+                    .on_hover_text(tr("The half its browse knob and LOAD buttons work"))
+                    .clicked()
+                {
+                    side = half;
                 }
-            })
-            .response
-            .on_hover_text(tr("The half its browse knob and LOAD buttons work"));
+            }
+        });
         if side != before {
             self.config.library_sides[slot] = side;
             self.config.save();

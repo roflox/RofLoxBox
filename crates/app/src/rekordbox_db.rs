@@ -475,11 +475,29 @@ pub(crate) fn hot_cue_color(index: i64) -> Option<[u8; 3]> {
     HOT_CUE_COLORS.iter().find(|(i, _)| *i == index).map(|(_, rgb)| *rgb)
 }
 
+/// The colours of memory cues and loops, numbered from 1 in the order of
+/// [`crate::browser::COLOR_NAMES`]: the numbers tracks' colours have too.
+pub(crate) const MEMORY_COLORS: [[u8; 3]; 8] = [
+    [248, 112, 248],
+    [248, 0, 0],
+    [248, 160, 48],
+    [248, 227, 49],
+    [30, 224, 0],
+    [22, 192, 248],
+    [1, 80, 248],
+    [152, 8, 248],
+];
+
+/// A memory cue's colour by its number; other numbers mean none.
+pub(crate) fn memory_color(number: i64) -> Option<[u8; 3]> {
+    MEMORY_COLORS.get(usize::try_from(number).ok()?.checked_sub(1)?).copied()
+}
+
 fn read(db: &rusqlite::Connection, share: &Path) -> Result<XmlLibrary> {
     let mut cues: HashMap<String, Vec<Cue>> = HashMap::new();
     let mut statement = db.prepare(
         "SELECT ContentID, InMsec, OutMsec, Kind, ColorTableIndex, Comment, ActiveLoop,
-            BeatLoopSize
+            BeatLoopSize, Color
          FROM djmdCue WHERE rb_local_deleted = 0 ORDER BY ContentID, InMsec",
     )?;
     let mut rows = statement.query([])?;
@@ -496,7 +514,7 @@ fn read(db: &rusqlite::Connection, share: &Path) -> Result<XmlLibrary> {
         let end = Some(integer(row, 2)?).filter(|ms| *ms > 0).map(|ms| ms as f64 / 1000.0);
         let color = match kind {
             CueKind::Hot(_) => hot_cue_color(integer(row, 4)?),
-            _ => None,
+            CueKind::Memory => memory_color(integer(row, 8)?),
         };
         let end = end.filter(|e| *e > start);
         cues.entry(row.get(0)?).or_default().push(Cue {
@@ -513,11 +531,13 @@ fn read(db: &rusqlite::Connection, share: &Path) -> Result<XmlLibrary> {
     }
 
     let mut tracks = Vec::new();
+    // When each track was last changed (sorts as text).
+    let mut changed = Vec::new();
     let mut statement = db.prepare(
         "SELECT c.ID, c.FolderPath, c.Title, ar.Name, al.Name, g.Name, l.Name, k.ScaleName,
                 c.BPM, c.Length, c.TrackNo, c.BitRate, c.SampleRate, c.Commnt, c.Rating,
                 c.ReleaseYear, c.ColorID, c.DJPlayCount, c.StockDate, c.DateCreated,
-                c.AnalysisDataPath, c.ImagePath
+                c.AnalysisDataPath, c.ImagePath, c.updated_at
          FROM djmdContent c
          LEFT JOIN djmdArtist ar ON ar.ID = c.ArtistID
          LEFT JOIN djmdAlbum al ON al.ID = c.AlbumID
@@ -569,6 +589,7 @@ fn read(db: &rusqlite::Connection, share: &Path) -> Result<XmlLibrary> {
             modified,
         };
         let added = [text(18)?, text(19)?].iter().find_map(|d| added_seconds(d));
+        changed.push(text(22)?);
         tracks.push(XmlTrack {
             location: path.to_string_lossy().into_owned(),
             file,
@@ -582,6 +603,8 @@ fn read(db: &rusqlite::Connection, share: &Path) -> Result<XmlLibrary> {
             id,
         });
     }
+
+    latest_of_each_file(&mut tracks, &changed);
 
     let mut songs: HashMap<String, Vec<String>> = HashMap::new();
     let mut statement = db.prepare(
@@ -609,6 +632,23 @@ fn read(db: &rusqlite::Connection, share: &Path) -> Result<XmlLibrary> {
         .collect::<rusqlite::Result<_>>()?;
     let playlists = children("root", &nodes, &mut songs, 0);
     Ok(XmlLibrary { tracks, playlists })
+}
+
+/// A file can be in the library more than once, with other cues in each
+/// entry; it is one track here. All its entries (they stay, for the
+/// playlists they are in) become the one last changed, going by `changed`.
+fn latest_of_each_file(tracks: &mut [XmlTrack], changed: &[String]) {
+    let mut entries: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    for (i, track) in tracks.iter().enumerate() {
+        entries.entry(track.file.path.clone()).or_default().push(i);
+    }
+    for entries in entries.into_values().filter(|e| e.len() > 1) {
+        let Some(&latest) = entries.iter().max_by_key(|&&i| &changed[i]) else { continue };
+        for i in entries.into_iter().filter(|&i| i != latest) {
+            let id = std::mem::take(&mut tracks[i].id);
+            tracks[i] = XmlTrack { id, ..tracks[latest].clone() };
+        }
+    }
 }
 
 /// The playlist tree below `parent`. Intelligent playlists (attribute 4)
@@ -741,7 +781,7 @@ pub(crate) mod tests {
              INSERT INTO djmdCue (ID, ContentID, InMsec, OutMsec, Kind, ColorTableIndex,
                 Comment) VALUES ('c2', 't1', 2000, -1, 5, 42, 'drop');
              INSERT INTO djmdCue (ID, ContentID, InMsec, OutMsec, Kind, ColorTableIndex,
-                Comment) VALUES ('c3', 't1', 3000, 5000, 0, 0, '');
+                Comment, Color) VALUES ('c3', 't1', 3000, 5000, 0, 0, '', 4);
              INSERT INTO djmdCue (ID, ContentID, InMsec, OutMsec, Kind, ColorTableIndex,
                 Comment, BeatLoopSize) VALUES ('c4', 't1', 100, 900, 4, 0, '', 131073);
              INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID)
@@ -761,6 +801,31 @@ pub(crate) mod tests {
             COMMON = "UUID, rb_data_status DEFAULT 0, rb_local_data_status DEFAULT 0, rb_local_deleted DEFAULT 0, rb_local_synced DEFAULT 0, usn, rb_local_usn, created_at NOT NULL DEFAULT '', updated_at NOT NULL DEFAULT ''"
         ))
         .unwrap();
+    }
+
+    /// A file in the library twice has the cues of the entry last changed,
+    /// wherever that is in the library.
+    #[test]
+    fn a_file_entered_twice_is_as_last_changed() {
+        for (one, twin) in [("2026-12-31 17:29", "2026-12-29 02:05"), ("2026-12-29 02:05", "2026-12-31 17:29")] {
+            let path = temporary("twice");
+            library(&path, "secret");
+            let db = connect(&path, "secret", true).unwrap();
+            db.execute_batch(&format!(
+                "INSERT INTO djmdContent (ID, FolderPath, Title, rb_local_deleted, updated_at)
+                    VALUES ('t9', '/music/One.wav', 'One', 0, '{twin}');
+                 INSERT INTO djmdCue (ID, ContentID, InMsec, OutMsec, Kind, Color, rb_local_deleted)
+                    VALUES ('c9', 't9', 7000, -1, 0, 2, 0);
+                 UPDATE djmdContent SET updated_at = '{one}' WHERE ID = 't1';"
+            ))
+            .unwrap();
+            drop(db);
+            let tracks = open(&path, "secret").unwrap().library.tracks;
+            let _ = std::fs::remove_file(&path);
+            let cues = |id: &str| tracks.iter().find(|t| t.id == id).unwrap().cues.len();
+            let expected = if one > twin { 4 } else { 1 };
+            assert_eq!((cues("t1"), cues("t9")), (expected, expected));
+        }
     }
 
     /// A temporary file name for a test library.
@@ -799,7 +864,7 @@ pub(crate) mod tests {
                 (CueKind::Memory, 0.1, Some(0.9), None),
                 (CueKind::Hot(0), 1.0, None, Some([40, 226, 20])),
                 (CueKind::Hot(3), 2.0, None, Some([230, 40, 40])),
-                (CueKind::Memory, 3.0, Some(5.0), None),
+                (CueKind::Memory, 3.0, Some(5.0), Some(MEMORY_COLORS[3])),
             ]
         );
         assert_eq!(one.cues[2].name, "drop");

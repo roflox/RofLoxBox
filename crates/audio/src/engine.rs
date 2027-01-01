@@ -7,8 +7,10 @@
 use rofloxbox_lang::{data, fill, keep, tr};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::time::Instant;
+
+use crate::shown::ShownPosition;
 
 use anyhow::{Context, Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -40,7 +42,7 @@ const STEM_RELEASE_SECS: f64 = 0.15;
 /// Fastest scratch, times normal speed.
 const MAX_SCRATCH_SPEED: f64 = 8.0;
 /// The screen guesses the position at most this far past the last buffer.
-const MAX_EXTRAPOLATION_SECS: f64 = 0.05;
+const MAX_EXTRAPOLATION_SECS: f64 = 0.1;
 /// How far before the track's first frame the playhead can be moved (the
 /// waveform dragged, the jog turned, searched): silence, until playback
 /// reaches the track.
@@ -354,6 +356,9 @@ pub enum Command {
 /// Deck state the audio thread publishes for the UI.
 #[derive(Debug, Default)]
 struct DeckMeter {
+    /// Odd while the audio thread is changing the position and what goes
+    /// with it, so the screen never puts an old position to a new time.
+    version: AtomicU64,
     position_secs: AtomicU64,
     /// How fast the position moved over the last buffer (track seconds per
     /// second) and when it was published (nanoseconds since [`Shared::epoch`]),
@@ -364,12 +369,51 @@ struct DeckMeter {
     /// The jog is bending the tempo right now.
     bending: AtomicBool,
     peak: AtomicU32,
+    channel_peak: AtomicU32,
     /// Slip: where the track would be (seconds), NaN when not slipping,
     /// and how fast that runs (track seconds per second).
     slip_secs: AtomicU64,
     slip_speed: AtomicU64,
     /// How many queued jumps ([`Command::JumpAt`]) have been made.
     jumped: AtomicU64,
+}
+
+/// A deck's position as published with the last buffer.
+struct Published {
+    position: f64,
+    speed: f64,
+    /// Nanoseconds since [`Shared::epoch`].
+    nanos: u64,
+    /// NaN when not slipping.
+    slip: f64,
+    slip_speed: f64,
+}
+
+impl DeckMeter {
+    /// What belongs together, from one buffer.
+    fn published(&self) -> Published {
+        let load = |slot: &AtomicU64| f64::from_bits(slot.load(Ordering::Relaxed));
+        // The audio thread is done in well under a microsecond: a few tries
+        // always do.
+        let mut tries = 0;
+        loop {
+            let before = self.version.load(Ordering::Acquire);
+            let published = Published {
+                position: load(&self.position_secs),
+                speed: load(&self.speed),
+                nanos: self.published_nanos.load(Ordering::Relaxed),
+                slip: load(&self.slip_secs),
+                slip_speed: load(&self.slip_speed),
+            };
+            fence(Ordering::Acquire);
+            tries += 1;
+            let whole = before.is_multiple_of(2) && self.version.load(Ordering::Relaxed) == before;
+            if whole || tries > 1000 {
+                return published;
+            }
+            std::hint::spin_loop();
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -469,6 +513,10 @@ pub struct Engine {
     info: OutputInfo,
     /// The master on a second output too, if asked for.
     mirror: Option<crate::mirror::Mirror>,
+    /// Where the screen shows each deck, how far that is from the estimate,
+    /// and when that was worked out (see [`Engine::next_frame`]).
+    shown: [(ShownPosition, f64); DECKS],
+    shown_nanos: u64,
     _stream: cpal::Stream,
 }
 
@@ -562,7 +610,7 @@ impl Engine {
             other => return Err(anyhow!(fill(tr("unsupported sample format {}"), &[&data(other.to_string())]))),
         };
         stream.play()?;
-        Ok(Self { jog: Some(JogSender(jog_tx)), commands, trash, shared, info, mirror: None, _stream: stream })
+        Ok(Self { jog: Some(JogSender(jog_tx)), commands, trash, shared, info, mirror: None, shown: Default::default(), shown_nanos: 0, _stream: stream })
     }
 
     /// Plays the master on `device` too (as well as this output), or stops
@@ -601,34 +649,42 @@ impl Engine {
         f64::from_bits(self.shared.decks[deck].position_secs.load(Ordering::Relaxed))
     }
 
-    /// Where the record is right now, for drawing: the last published
-    /// position moved on by its speed since then, so waveforms glide
-    /// smoothly however large the audio buffer is.
-    pub fn display_position_secs(&self, deck: usize) -> f64 {
-        let meter = &self.shared.decks[deck];
-        let speed = f64::from_bits(meter.speed.load(Ordering::Relaxed));
-        let published = meter.published_nanos.load(Ordering::Relaxed);
+    /// Moves the shown positions on to now; call once at the start of every
+    /// frame. Each is led by the last published position moved on by its
+    /// speed since then, so waveforms glide however large the audio buffer
+    /// is and however unevenly the buffers come.
+    pub fn next_frame(&mut self) {
         let now = self.shared.epoch.elapsed().as_nanos() as u64;
-        let since = now.saturating_sub(published) as f64 * 1e-9;
-        self.position_secs(deck) + speed * since.min(MAX_EXTRAPOLATION_SECS)
+        let elapsed = now.saturating_sub(self.shown_nanos) as f64 * 1e-9;
+        self.shown_nanos = now;
+        for (meter, (shown, off)) in self.shared.decks.iter().zip(&mut self.shown) {
+            let published = meter.published();
+            let since = now.saturating_sub(published.nanos) as f64 * 1e-9;
+            let estimate = published.position + published.speed * since.min(MAX_EXTRAPOLATION_SECS);
+            shown.step(estimate, published.speed, elapsed);
+            *off = shown.at - estimate;
+        }
+    }
+
+    /// Where the record is in this frame, for drawing.
+    pub fn display_position_secs(&self, deck: usize) -> f64 {
+        self.shown[deck].0.at
     }
 
     /// Slip mode: where the track would be now if it had played on
     /// (scratched, held, looping), glided between buffers like the
     /// record; `None` while playback is where it would be.
     pub fn slip_position_secs(&self, deck: usize) -> Option<f64> {
-        let meter = &self.shared.decks[deck];
-        let at = f64::from_bits(meter.slip_secs.load(Ordering::Relaxed));
-        if at.is_nan() {
+        let published = self.shared.decks[deck].published();
+        if published.slip.is_nan() {
             return None;
         }
         // It runs at the deck's playing speed: the record's, unless that
         // is being moved by hand; then estimated from where it was.
-        let published = meter.published_nanos.load(Ordering::Relaxed);
-        let now = self.shared.epoch.elapsed().as_nanos() as u64;
-        let since = (now.saturating_sub(published) as f64 * 1e-9).min(MAX_EXTRAPOLATION_SECS);
-        let speed = f64::from_bits(meter.slip_speed.load(Ordering::Relaxed));
-        Some(at + speed * since)
+        let since = self.shown_nanos.saturating_sub(published.nanos) as f64 * 1e-9;
+        let estimate = published.slip + published.slip_speed * since.min(MAX_EXTRAPOLATION_SECS);
+        // As far from it as the record is shown, so both move as one.
+        Some(estimate + self.shown[deck].1)
     }
 
     /// The record is moving (playing, scratched or gliding to a jog position).
@@ -648,6 +704,13 @@ impl Engine {
     /// Recent peak level of a deck after its fader, 0.0–1.0+.
     pub fn deck_peak(&self, deck: usize) -> f32 {
         load_f32(&self.shared.decks[deck].peak)
+    }
+
+    /// Recent peak level of a deck's channel before its fader and the
+    /// crossfader, 0.0–1.0+: what a mixer's channel meters show, so the next
+    /// track's gain can be set while its fader is still down.
+    pub fn channel_peak(&self, deck: usize) -> f32 {
+        load_f32(&self.shared.decks[deck].channel_peak)
     }
 
     /// Starts recording the master to a 24-bit WAV at `path`.
@@ -773,6 +836,8 @@ struct DeckState {
     gate: f32,
     gate_open: bool,
     peak: f32,
+    /// As `peak`, before the fader and the crossfader.
+    channel_peak: f32,
     /// Since the last look (offline only, not kept in snapshots): the
     /// loudest the track played, and the loudest that reached the mix.
     played_peak: f32,
@@ -984,6 +1049,7 @@ impl Mixer {
             gate: 1.0,
             gate_open: true,
             peak: 0.0,
+            channel_peak: 0.0,
             played_peak: 0.0,
             heard_peak: 0.0,
             low: {
@@ -1648,6 +1714,7 @@ impl Mixer {
                 let sample = [raw[0] * deck.trim, raw[1] * deck.trim];
                 let sample = deck.eq.process(sample);
                 let sample = deck.color.process(sample);
+                deck.channel_peak = deck.channel_peak.max(sample[0].abs()).max(sample[1].abs());
                 let xfade = xfades[index];
                 let side_gain = match deck.side {
                     CrossfaderSide::A => xfade[0],
@@ -1735,6 +1802,9 @@ impl Mixer {
             // Jumps (cues, loops, seeks) are not movement to carry on with.
             let speed = (position - previous) / buffer_secs.max(1e-6);
             let speed = if speed.abs() <= MAX_SCRATCH_SPEED * 1.5 { speed } else { 0.0 };
+            let version = meter.version.load(Ordering::Relaxed);
+            meter.version.store(version + 1, Ordering::Relaxed);
+            fence(Ordering::Release);
             store_f64(&meter.speed, speed);
             meter.published_nanos.store(now, Ordering::Relaxed);
             store_f64(&meter.position_secs, position);
@@ -1748,9 +1818,12 @@ impl Mixer {
                 if slip_speed.is_finite() && slip_speed.abs() <= 4.0 { slip_speed } else { 0.0 };
             store_f64(&meter.slip_speed, slip_speed);
             store_f64(&meter.slip_secs, slip);
+            meter.version.store(version + 2, Ordering::Release);
             // Publish and decay the peak so meters fall back smoothly.
             store_f32(&meter.peak, deck.peak);
             deck.peak *= 0.9;
+            store_f32(&meter.channel_peak, deck.channel_peak);
+            deck.channel_peak *= 0.9;
         }
         store_f32(&self.shared.master_peak, self.master_peak);
         for (voice, playing) in self.sampler.iter().zip(&self.shared.sampler_playing) {
@@ -2424,7 +2497,7 @@ mod tests {
 
     #[test]
     fn headphones_hear_cued_deck_before_fader() {
-        let (mut mixer, mut tx, _shared) = mixer(48_000);
+        let (mut mixer, mut tx, shared) = mixer(48_000);
         let audio = Arc::new(TrackAudio::new(48_000, vec![0.25; 48_000 * 2]));
         tx.push(Command::Load { deck: 1, audio }).unwrap();
         tx.push(Command::SetPlaying { deck: 1, playing: true }).unwrap();
@@ -2436,6 +2509,14 @@ mod tests {
         let frame = &out[60 * 4..61 * 4];
         assert_eq!(&frame[..2], &[0.0, 0.0], "fader is down, master must be silent");
         assert!(frame[2] > 0.0 && frame[3] > 0.0, "cue must reach the headphones");
+        let channel_peak = || load_f32(&shared.decks[1].channel_peak);
+        assert_eq!(load_f32(&shared.decks[1].peak), 0.0);
+        assert!(channel_peak() > 0.2, "the controller's meter shows it all the same");
+        tx.push(Command::SetPlaying { deck: 1, playing: false }).unwrap();
+        for _ in 0..200 {
+            mixer.render(&mut out, 4);
+        }
+        assert!(channel_peak() < 0.001, "and falls dark once it stops");
     }
     #[test]
     fn slip_returns_to_where_the_track_would_be() {

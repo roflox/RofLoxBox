@@ -122,11 +122,157 @@ pub fn general_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
 /// The skins to choose from.
 pub fn skin_cards(ui: &mut Ui, p: &mut Preferences) {
     ui.horizontal_wrapped(|ui| {
-        for skin in Skin::ALL {
-            if crate::widgets::skin_card(ui, skin, p.skin == skin).clicked() {
-                p.skin = skin;
+        let chosen = p.chosen_skin();
+        for skin in Skin::ALL.into_iter().chain(crate::own_skins::list()) {
+            if crate::widgets::skin_card(ui, skin, chosen == skin).clicked() {
+                p.choose_skin(skin);
             }
         }
+    });
+}
+
+/// Making, importing, changing and exporting skins of one's own; returns
+/// whether the one in use changed.
+fn own_skins(ui: &mut Ui, p: &mut Preferences) -> bool {
+    use crate::own_skins as own;
+    let note = ui.id().with("skin note");
+    let asked = ui.id().with("delete skin");
+    let mut went: Option<(anyhow::Result<Skin>, fn(&Text) -> Text)> = None;
+    let skin = p.chosen_skin();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let hover = tr("Makes a copy of the chosen skin and lets you pick its colors");
+        if ui.button(tr("Make my own…")).on_hover_text(hover).clicked() {
+            went = Some((own::copy(skin), |why| fill(tr("The skin couldn't be made: {}"), &[why])));
+        }
+        if ui.button(tr("Import a skin…")).clicked()
+            && let Some(path) =
+                rfd::FileDialog::new().add_filter(tr("RofLoxBox skin"), &["toml"]).pick_file()
+        {
+            went = Some((own::import(&path), |why| fill(tr("Not imported: {}"), &[why])));
+        }
+    });
+    if let Some((result, failed)) = went {
+        let text = match result {
+            Ok(skin) => {
+                p.choose_skin(skin);
+                Text::EMPTY
+            }
+            Err(err) => failed(&crate::lang::why(&err)),
+        };
+        ui.data_mut(|d| {
+            d.insert_temp(note, text);
+            d.remove::<bool>(asked);
+        });
+        return true;
+    }
+    let mut changed = false;
+    if let Some(before) = own::look(skin) {
+        let mut look = before.clone();
+        let mut said = None;
+        ui.group(|ui| {
+            skin_colors(ui, &mut look);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button(tr("Export…")).on_hover_text(tr("Saves the skin as a file to share")).clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_file_name(format!("{}.toml", own::file_name(&look.name, |_| false)))
+                        .add_filter(tr("RofLoxBox skin"), &["toml"])
+                        .save_file()
+                {
+                    said = Some(match own::export(&look, &path) {
+                        Ok(()) => fill(tr("Exported {}"), &[&data(&look.name)]),
+                        Err(err) => fill(tr("Not exported: {}"), &[&crate::lang::why(&err)]),
+                    });
+                }
+                if !ui.data(|d| d.get_temp(asked).unwrap_or(false)) {
+                    if ui.button(tr("Delete")).clicked() {
+                        ui.data_mut(|d| d.insert_temp(asked, true));
+                    }
+                    return;
+                }
+                ui.label(fill(tr("Delete {}?"), &[&data(&look.name)]));
+                if ui.button(tr("Delete it")).clicked() {
+                    match own::delete(skin) {
+                        Ok(()) => {
+                            p.choose_skin(p.skin);
+                            changed = true;
+                        }
+                        Err(err) => said = Some(crate::lang::why(&err)),
+                    }
+                    ui.data_mut(|d| d.remove::<bool>(asked));
+                }
+                if ui.button(tr("Cancel")).clicked() {
+                    ui.data_mut(|d| d.remove::<bool>(asked));
+                }
+            });
+        });
+        if look != before && !changed {
+            own::change(skin, look);
+            changed = true;
+        }
+        // Not on every step of a drag.
+        if !ui.input(|i| i.pointer.any_down())
+            && let Err(err) = own::save()
+        {
+            said = Some(fill(tr("The skin couldn't be saved: {}"), &[&crate::lang::why(&err)]));
+        }
+        if let Some(said) = said {
+            ui.data_mut(|d| d.insert_temp(note, said));
+        }
+    }
+    if let Some(text) = ui.data(|d| d.get_temp::<Text>(note)).filter(|t| !t.is_empty()) {
+        ui.label(text);
+    }
+    changed
+}
+
+/// A skin's name and colors, to change.
+fn skin_colors(ui: &mut Ui, look: &mut crate::own_skins::Look) {
+    use crate::own_skins::{BRIGHTNESS, NAME_CHARS};
+    egui::Grid::new("own skin").num_columns(2).show_in(ui, |ui| {
+        ui.label(tr("Name"));
+        ui.add(egui::TextEdit::singleline(&mut look.name).char_limit(NAME_CHARS).desired_width(180.0));
+        ui.end_row();
+        ui.label(tr("Background"));
+        ui.horizontal(|ui| {
+            ui.color_edit_button_srgb(&mut look.background.0);
+            ui.add(egui::Slider::new(&mut look.strength, 0.0..=1.0).show_value(false).worded(tr("Color")));
+            ui.add(egui::Slider::new(&mut look.brightness, BRIGHTNESS).show_value(false).worded(tr("Brightness")));
+        });
+        ui.end_row();
+        for (name, color) in [
+            (tr("Lit buttons"), &mut look.accent),
+            (tr("Knobs"), &mut look.knob),
+            (tr("Selected row, dark theme"), &mut look.selected_dark),
+            (tr("Selected row, light theme"), &mut look.selected_light),
+        ] {
+            ui.label(name);
+            ui.color_edit_button_srgb(&mut color.0);
+            ui.end_row();
+        }
+        ui.label(tr("Decks"));
+        ui.horizontal(|ui| {
+            for (n, color) in look.decks.iter_mut().enumerate() {
+                ui.label(keep!("{}", n + 1));
+                ui.color_edit_button_srgb(&mut color.0);
+            }
+        });
+        ui.end_row();
+        ui.label(tr("Stems"));
+        ui.horizontal(|ui| {
+            let names = [tr("Vocals"), tr("Instruments"), tr("Bass"), tr("Drums")];
+            for (name, color) in names.into_iter().zip(&mut look.stems) {
+                ui.color_edit_button_srgb(&mut color.0).on_hover_text(name);
+            }
+        });
+        ui.end_row();
+        ui.label(tr("Panels"));
+        ui.checkbox(&mut look.on_black, tr("On black, without outlines"));
+        ui.end_row();
+        ui.label(tr("One color"));
+        ui.checkbox(&mut look.one_color, tr("Tempo rings, Q and loops like the lit buttons"));
+        ui.end_row();
     });
 }
 
@@ -143,6 +289,7 @@ pub fn corner_choice(ui: &mut Ui, p: &mut Preferences) {
 /// `restart`: set when "Restart now" is clicked.
 pub fn view_prefs(ui: &mut Ui, p: &mut Preferences, restart: &mut bool) -> bool {
     let before = p.clone();
+    let mut recolored = false;
     section(ui, tr("Theme"), tr("Waveforms stay dark."), |ui| {
         ui.radio_value(&mut p.theme, Theme::Dark, tr("Dark"));
         ui.radio_value(&mut p.theme, Theme::Light, tr("Light"));
@@ -151,6 +298,7 @@ pub fn view_prefs(ui: &mut Ui, p: &mut Preferences, restart: &mut bool) -> bool 
     });
     section(ui, tr("Skin"), tr("Each one is there in dark and light. CUE, PLAY and hot cues keep their colors."), |ui| {
         skin_cards(ui, p);
+        recolored = own_skins(ui, p);
     });
     section(ui, tr("Corners"), Text::EMPTY, |ui| {
         corner_choice(ui, p);
@@ -222,7 +370,7 @@ pub fn view_prefs(ui: &mut Ui, p: &mut Preferences, restart: &mut bool) -> bool 
             help(ui, tr("Keys that mix with the master deck's turn green."));
         });
     });
-    *p != before
+    recolored || *p != before
 }
 
 /// How the waveforms are drawn and look; returns whether anything changed.
@@ -268,12 +416,12 @@ pub fn analysis_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
         ui.radio_value(&mut p.analysis, AnalysisMethod::RofLoxBox, tr("RofLoxBox (quicker)"));
     });
     section(ui, tr("Sections"), tr("Intro, build-up, drop, … on the waveforms."), |ui| {
-        ui.radio_value(&mut p.file_sections, false, tr("Worked out by RofLoxBox, for every track"));
         ui.radio_value(
             &mut p.file_sections,
             true,
             tr("From the track's analysis files when it has them"),
         );
+        ui.radio_value(&mut p.file_sections, false, tr("Worked out by RofLoxBox, for every track"));
         help(
             ui,
             tr("Sections you set by hand win either way. Also what goes into the analysis \
@@ -291,6 +439,7 @@ pub fn analysis_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
         let defaults = Preferences::default();
         p.analysis = defaults.analysis;
         p.analyze_on_load = defaults.analyze_on_load;
+        p.file_sections = defaults.file_sections;
     }
     *p != before
 }

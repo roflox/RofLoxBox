@@ -203,6 +203,8 @@ pub struct LoadedTrack {
     pub memory_cues: Vec<f64>,
     /// Stored loops (start, end) from the memory cue list.
     pub memory_loops: Vec<(f64, f64)>,
+    /// The memory cues and loops with a colour of their own, by their start.
+    pub memory_colors: Vec<(f64, Color32)>,
     /// Memory loops made as beat loops: their length in beats (numerator,
     /// denominator), by their (start, end).
     pub loop_beats: Vec<((f64, f64), (u16, u16))>,
@@ -234,6 +236,35 @@ impl LoadedTrack {
             .iter()
             .find(|(r, _)| (r.0 - range.0).abs() < 0.001 && (r.1 - range.1).abs() < 0.001)
             .map(|(_, beats)| *beats)
+    }
+
+    /// The colour of the memory cue or loop at `start`, if it has one of its
+    /// own.
+    pub fn memory_color(&self, start: f64) -> Option<Color32> {
+        self.memory_colors.iter().find(|(s, _)| (s - start).abs() < 0.001).map(|(_, color)| *color)
+    }
+
+    /// Whether a memory cue or loop starts at `start`.
+    fn has_memory_at(&self, start: f64) -> bool {
+        let mut starts = self.memory_cues.iter().copied().chain(self.memory_loops.iter().map(|l| l.0));
+        starts.any(|s| (s - start).abs() < 0.001)
+    }
+
+    /// Drops the colours of memory cues and loops that are gone.
+    fn tidy_memory_colors(&mut self) {
+        let mut colors = std::mem::take(&mut self.memory_colors);
+        colors.retain(|c| self.has_memory_at(c.0));
+        self.memory_colors = colors;
+    }
+
+    /// Its memory cues and loops as waveform markers.
+    #[allow(clippy::type_complexity)]
+    pub fn memory_marks(&self) -> (Vec<(f64, Color32)>, Vec<((f64, f64), Color32)>) {
+        let color = |start| self.memory_color(start).unwrap_or(crate::waveform::MEMORY_CUE);
+        (
+            self.memory_cues.iter().map(|&t| (t, color(t))).collect(),
+            self.memory_loops.iter().map(|&l| (l, color(l.0))).collect(),
+        )
     }
 
     /// Whether `range` is the track's active loop.
@@ -1392,6 +1423,7 @@ impl Deck {
             }
             None => track.memory_cues.retain(|m| (m - start).abs() >= 0.001),
         }
+        track.tidy_memory_colors();
         self.edited = true;
     }
 
@@ -1405,6 +1437,7 @@ impl Deck {
             if track.active_loop.is_some_and(|l| (l.0 - t).abs() < AT_CUE) {
                 track.active_loop = None;
             }
+            track.tidy_memory_colors();
         }
     }
 
@@ -1509,6 +1542,23 @@ impl Deck {
         }
     }
 
+    /// The colour of the memory cue or loop at `start`; `None` when there is
+    /// none there.
+    pub fn memory_color(&self, start: f64) -> Option<Color32> {
+        let track = self.track.as_ref().filter(|t| t.has_memory_at(start))?;
+        Some(track.memory_color(start).unwrap_or(crate::waveform::MEMORY_CUE))
+    }
+
+    pub fn set_memory_color(&mut self, start: f64, color: Color32) {
+        let Some(track) = self.track.as_mut().filter(|t| t.has_memory_at(start)) else { return };
+        if track.memory_color(start) == Some(color) {
+            return;
+        }
+        track.memory_colors.retain(|(s, _)| (s - start).abs() >= 0.001);
+        track.memory_colors.push((start, color));
+        self.edited = true;
+    }
+
     /// Moves the memory cue at `from` to `to`; returns where it is now.
     pub fn move_memory_cue(&mut self, from: f64, to: f64) -> f64 {
         let Some(track) = self.track.as_mut() else { return from };
@@ -1518,8 +1568,13 @@ impl Deck {
         if (from - to).abs() < 1e-6 {
             return from;
         }
+        let color = track.memory_color(from);
         track.memory_cues[i] = to;
         track.memory_cues.sort_by(f64::total_cmp);
+        track.tidy_memory_colors();
+        if let Some(color) = color.filter(|_| track.memory_color(to).is_none()) {
+            track.memory_colors.push((to, color));
+        }
         self.edited = true;
         to
     }
@@ -2580,7 +2635,7 @@ impl Default for DeckPrefs {
             vinyl_start: 0.0,
             vinyl_brake: 0.0,
             analysis: AnalysisMethod::default(),
-            file_sections: false,
+            file_sections: true,
             analyze_on_load: true,
             auto_gain: true,
             waveform_detail: Default::default(),
@@ -2815,6 +2870,7 @@ struct Known {
     hot_cues: [Option<HotCue>; HOT_CUES],
     memory_cues: Vec<f64>,
     memory_loops: Vec<(f64, f64)>,
+    memory_colors: Vec<(f64, Color32)>,
     loop_beats: Vec<((f64, f64), (u16, u16))>,
     active_loop: Option<(f64, f64)>,
 }
@@ -2828,10 +2884,14 @@ impl Known {
             hot_cues: [None; HOT_CUES],
             memory_cues: Vec::new(),
             memory_loops: Vec::new(),
+            memory_colors: Vec::new(),
             loop_beats: Vec::new(),
             active_loop: None,
         };
         for cue in &track.cues {
+            if let (rofloxbox_library::CueKind::Memory, Some([r, g, b])) = (cue.kind, cue.color) {
+                known.memory_colors.push((cue.start, Color32::from_rgb(r, g, b)));
+            }
             match (cue.kind, cue.end) {
                 (rofloxbox_library::CueKind::Hot(n), _) if usize::from(n) < HOT_CUES => {
                     let color =
@@ -3012,6 +3072,7 @@ impl LoadRequest {
             let mut hot_cues = [None; HOT_CUES];
             let mut memory_cues = Vec::new();
             let mut memory_loops = Vec::new();
+            let mut memory_colors = Vec::new();
             let mut loop_beats = Vec::new();
             let lists: Vec<_> = ext
                 .iter()
@@ -3023,6 +3084,10 @@ impl LoadRequest {
             for list in lists.into_iter().filter(|l| l.extended == extended) {
                 for cue in &list.cues {
                     let seconds = f64::from(cue.time_ms) / 1000.0;
+                    let memory_color = crate::rekordbox_db::memory_color(cue.color_id.unwrap_or(0).into());
+                    if let (CueListKind::Memory, Some([r, g, b])) = (list.kind, memory_color) {
+                        memory_colors.push((seconds, Color32::from_rgb(r, g, b)));
+                    }
                     match (list.kind, cue.hot_cue) {
                         (CueListKind::Hot, Some(n)) if (1..=HOT_CUES as u32).contains(&n) => {
                             let color = cue.hot_cue_color.map_or(HOT_CUE_DEFAULT, |c| {
@@ -3072,10 +3137,11 @@ impl LoadRequest {
                     beats = known.beats;
                 }
                 if no_cues || (self.from_collection && known_cues) {
-                    (hot_cues, memory_cues, memory_loops, loop_beats, active_loop) = (
+                    (hot_cues, memory_cues, memory_loops, memory_colors, loop_beats, active_loop) = (
                         known.hot_cues,
                         known.memory_cues,
                         known.memory_loops,
+                        known.memory_colors,
                         known.loop_beats,
                         known.active_loop,
                     );
@@ -3137,6 +3203,7 @@ impl LoadRequest {
                 hot_cues,
                 memory_cues,
                 memory_loops,
+                memory_colors,
                 loop_beats,
                 analysis_path: self.analysis_path.clone(),
                 gain_db,
@@ -3257,6 +3324,7 @@ mod tests {
                 path: path.clone(),
                 beats: beats.clone(),
                 parts: crate::analyze::Parts::SECTIONS,
+                stored: None,
             })
             .collect();
         let analysis = crate::analyze::Analysis::start(jobs, false);
@@ -3383,6 +3451,7 @@ mod tests {
             hot_cues: [None; HOT_CUES],
             memory_cues: Vec::new(),
             memory_loops: Vec::new(),
+            memory_colors: Vec::new(),
             loop_beats: Vec::new(),
             analysis_path: None,
             gain_db: 0.0,
@@ -3618,6 +3687,31 @@ mod tests {
         assert_eq!(deck.hot_cue_color(2), Some(red));
         deck.track = None;
         assert_eq!(deck.hot_cue_color(2), None);
+    }
+
+    /// Memory cues and loops take colours, keep them when moved, and a new
+    /// one where a coloured one was deleted has none.
+    #[test]
+    fn a_memory_cue_takes_a_color() {
+        let mut deck = grid_deck();
+        let blue = Color32::from_rgb(1, 80, 248);
+        deck.edited = false;
+        deck.set_memory_color(4.0, blue);
+        assert_eq!((deck.memory_color(4.0), deck.edited), (None, false), "no cue there");
+        let track = deck.track.as_mut().unwrap();
+        track.memory_cues = vec![4.0, 6.0];
+        track.memory_loops = vec![(10.0, 12.0)];
+        assert_eq!(deck.memory_color(4.0), Some(crate::waveform::MEMORY_CUE));
+        deck.set_memory_color(4.0, blue);
+        deck.set_memory_color(10.0, blue);
+        assert!(deck.edited);
+        deck.move_memory_cue(4.0, 8.0);
+        let marks = deck.track.as_ref().unwrap().memory_marks();
+        assert_eq!(marks.0, [(6.0, crate::waveform::MEMORY_CUE), (8.0, blue)]);
+        assert_eq!(marks.1, [((10.0, 12.0), blue)]);
+        deck.memory_remove(8.0, None);
+        deck.track.as_mut().unwrap().memory_cues.push(8.0);
+        assert_eq!(deck.memory_color(8.0), Some(crate::waveform::MEMORY_CUE));
     }
 
     /// A grid one beat late, with the drop put right by hand: fixing the

@@ -215,7 +215,12 @@ fn cues_and_grid(dat: Option<&AnlzFile>, ext: Option<&AnlzFile>) -> (Vec<Cue>, V
                 kind,
                 start: f64::from(cue.time_ms) / 1000.0,
                 end,
-                color: cue.hot_cue_color.map(|c| c.rgb),
+                color: match kind {
+                    CueKind::Hot(_) => cue.hot_cue_color.map(|c| c.rgb),
+                    CueKind::Memory => {
+                        crate::rekordbox_db::memory_color(cue.color_id.unwrap_or(0).into())
+                    }
+                },
                 name: cue.comment.clone().unwrap_or_default(),
                 active: kind == CueKind::Memory
                     && end.is_some()

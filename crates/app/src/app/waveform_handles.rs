@@ -13,6 +13,7 @@ use crate::gui::{
 };
 
 use super::RofLoxBoxApp;
+use super::cue_color::{CueRef, Picking};
 use crate::sections::{self, CHOICES, SectionKind, Snap};
 use crate::waveform::{cue_marker_size, detail_time};
 
@@ -121,7 +122,7 @@ impl RofLoxBoxApp {
             let response = ui.interact(area, id, Sense::click_and_drag()).on_hover_ui(|ui| {
                 ui.label(fill(tr("Drag to move this {} (a beat at a time; hold Shift to place it freely), \
                  click to jump to it"), &[&what.tr()]));
-                if matches!(handle, Handle::HotCue(_)) {
+                if matches!(handle, Handle::HotCue(_) | Handle::Memory(_)) {
                     ui.label(tr("Right-click: its color"));
                 }
             });
@@ -136,9 +137,14 @@ impl RofLoxBoxApp {
                 jump = Some(time);
             }
             if response.secondary_clicked()
-                && let (Handle::HotCue(slot), Some(at)) = (handle, pointer)
+                && let Some(at) = pointer
+                && let Some(cue) = match handle {
+                    Handle::HotCue(slot) => Some(CueRef::Hot(slot)),
+                    Handle::Memory(start) => Some(CueRef::Memory(start)),
+                    Handle::Section(_) => None,
+                }
             {
-                self.cue_color = Some(super::cue_color::Picking { deck: index, slot, at });
+                self.cue_color = Some(Picking { deck: index, cue, at });
             }
         }
 

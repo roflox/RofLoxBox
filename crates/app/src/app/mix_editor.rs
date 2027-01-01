@@ -755,9 +755,13 @@ fn library_cues<'a>(
                         Color32::from_rgb(r, g, b)
                     }),
                 },
-                rofloxbox_library::CueKind::Memory => {
-                    ClipCue { seconds: c.start, hot: None, color: Color32::from_rgb(230, 50, 50) }
-                }
+                rofloxbox_library::CueKind::Memory => ClipCue {
+                    seconds: c.start,
+                    hot: None,
+                    color: c.color.map_or(crate::waveform::MEMORY_CUE, |[r, g, b]| {
+                        Color32::from_rgb(r, g, b)
+                    }),
+                },
             })
             .collect();
         found.insert(path.clone(), cues);

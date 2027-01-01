@@ -1282,6 +1282,7 @@ impl Collection {
             by_location.insert(location, id);
         }
 
+        let before = self.folders_in(folder);
         let existing: Vec<u32> = self
             .nodes
             .iter()
@@ -1347,8 +1348,51 @@ impl Collection {
             }
         }
         add(self, &library.playlists, root, &by_key, &by_location, &mut summary.playlists);
+        self.keep_folder_ids(before, folder);
         self.dirty = true;
         summary
+    }
+
+    /// The top-level folder `name` and every folder in it: its id,
+    /// rekordbox's id of it, and the names leading to it.
+    fn folders_in(&self, name: &str) -> Vec<(u32, Option<String>, Vec<String>)> {
+        let folders = || self.nodes.iter().filter(|n| n.kind == NodeKind::Folder);
+        let mut found: Vec<_> = folders()
+            .filter(|n| n.parent.is_none() && n.name == name)
+            .map(|n| (n.id, n.rekordbox.clone(), vec![n.name.clone()]))
+            .collect();
+        let mut i = 0;
+        while i < found.len() {
+            let (parent, _, path) = found[i].clone();
+            found.extend(folders().filter(|n| n.parent == Some(parent)).map(|n| {
+                let path = path.iter().chain([&n.name]).cloned().collect();
+                (n.id, n.rekordbox.clone(), path)
+            }));
+            i += 1;
+        }
+        found
+    }
+
+    /// Gives the folders just imported into `folder` the ids they had
+    /// `before`, so what goes by them (which ones are open) stays.
+    fn keep_folder_ids(&mut self, mut before: Vec<(u32, Option<String>, Vec<String>)>, folder: &str) {
+        before.retain(|(id, ..)| self.node(*id).is_none());
+        for (new, rekordbox, path) in self.folders_in(folder) {
+            let same = before
+                .iter()
+                .position(|b| rekordbox.is_some() && b.1 == rekordbox)
+                .or_else(|| before.iter().position(|b| b.2 == path));
+            let Some(same) = same else { continue };
+            let old = before.swap_remove(same).0;
+            for node in &mut self.nodes {
+                if node.id == new {
+                    node.id = old;
+                }
+                if node.parent == Some(new) {
+                    node.parent = Some(old);
+                }
+            }
+        }
     }
 
     // Playlists
@@ -2092,6 +2136,35 @@ mod tests {
         c.import_rekordbox(XmlLibrary::parse(xml).unwrap());
         assert_eq!(c.tree().iter().filter(|(_, n)| n.name == "Set").count(), 1);
         assert_eq!(c.tracks.len(), 2);
+    }
+
+    /// Imported again, folders are the same ones as before, also renamed
+    /// ones, with what is in them now.
+    #[test]
+    fn folders_keep_their_ids_when_imported_again() {
+        let folder = |name: &str, id: Option<&str>, children| XmlNode::Folder {
+            name: name.into(),
+            children,
+            id: id.map(Into::into),
+        };
+        let library = |playlists| XmlLibrary { playlists, ..XmlLibrary::default() };
+        let mut c = Collection::default();
+        c.import_rekordbox(library(vec![
+            folder("Sets", Some("f1"), vec![folder("Friday", None, vec![])]),
+            folder("Old", Some("f2"), vec![]),
+        ]));
+        let id = |c: &Collection, name: &str| c.nodes.iter().find(|n| n.name == name).unwrap().id;
+        let before = [REKORDBOX_FOLDER, "Sets", "Friday", "Old"].map(|n| id(&c, n));
+        c.import_rekordbox(library(vec![
+            folder("New", Some("f3"), vec![]),
+            folder("Older", Some("f2"), vec![]),
+            folder("Sets", Some("f1"), vec![folder("Friday", None, vec![])]),
+        ]));
+        assert_eq!([REKORDBOX_FOLDER, "Sets", "Friday", "Older"].map(|n| id(&c, n)), before);
+        assert!(!before.contains(&id(&c, "New")));
+        let parent = |name: &str| c.node(id(&c, name)).unwrap().parent;
+        assert_eq!(parent("Friday"), Some(before[1]));
+        assert_eq!(parent("New"), Some(before[0]));
     }
 
     /// Mirroring makes the collection rekordbox's: tracks it doesn't have

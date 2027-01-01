@@ -24,7 +24,7 @@ use rofloxbox_library::{Cue, CueKind, Node, NodeKind, Track};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::deck::{KeyNotation, format_key, parse_key};
-use crate::rekordbox_db::{Backup, HOT_CUE_COLORS, Usn, integer, now, rekordbox_closed, write};
+use crate::rekordbox_db::{Backup, HOT_CUE_COLORS, MEMORY_COLORS, Usn, integer, now, rekordbox_closed, write};
 
 /// How far a save is with the tracks' waveforms, which take nearly all of
 /// its time; read while it runs.
@@ -987,13 +987,14 @@ impl<'a> Library<'a> {
     /// and loops (only tells, without `write`); returns whether they
     /// changed. rekordbox's other cue kinds stay.
     fn save_cues(&mut self, id: &str, uuid: &str, cues: &[Cue], write: bool) -> Result<bool> {
-        // (row id, kind, in, out, colour index, comment, active loop, beat
-        // loop size)
+        // (row id, kind, in, out, hot cue colour, comment, active loop, beat
+        // loop size, memory cue colour)
         let mut statement = self.db.prepare(
-            "SELECT ID, Kind, InMsec, OutMsec, ColorTableIndex, Comment, ActiveLoop, BeatLoopSize
+            "SELECT ID, Kind, InMsec, OutMsec, ColorTableIndex, Comment, ActiveLoop, BeatLoopSize,
+                Color
              FROM djmdCue WHERE ContentID = ?1 AND rb_local_deleted = 0 ORDER BY InMsec",
         )?;
-        type Row = (String, i64, i64, i64, i64, String, bool, i64);
+        type Row = (String, i64, i64, i64, i64, String, bool, i64, i64);
         let mut existing: Vec<Row> = statement
             .query_map([id], |row| {
                 Ok((
@@ -1005,6 +1006,7 @@ impl<'a> Library<'a> {
                     row.get::<_, Option<String>>(5)?.unwrap_or_default(),
                     integer(row, 6)? != 0,
                     integer(row, 7)?,
+                    integer(row, 8)?,
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1026,9 +1028,10 @@ impl<'a> Library<'a> {
             };
             let start = (cue.start * 1000.0).round().max(0.0) as i64;
             let end = cue.end.map_or(-1, |e| (e * 1000.0).round().max(0.0) as i64);
-            let color = match cue.kind {
-                CueKind::Hot(_) => cue.color.map(nearest_hot_cue_color),
-                CueKind::Memory => None,
+            // Hot cues and memory cues have their colours in different columns.
+            let (color, memory_color) = match cue.kind {
+                CueKind::Hot(_) => (cue.color.map(nearest_hot_cue_color), None),
+                CueKind::Memory => (None, cue.color.map(nearest_memory_color)),
             };
             let found = existing
                 .iter()
@@ -1045,7 +1048,9 @@ impl<'a> Library<'a> {
                     used[i] = true;
                     let row = &existing[i];
                     let out = if row.3 > 0 { row.3 } else { -1 };
+                    // Without one here, the library's stays.
                     let color = color.unwrap_or(row.4);
+                    let recolored = memory_color.filter(|&c| c != row.8);
                     // A beat loop's length: the collection's where it knows
                     // it, else rekordbox's as it is (a plain cue's too).
                     let size = match cue.loop_beats {
@@ -1053,6 +1058,7 @@ impl<'a> Library<'a> {
                         _ => row.7,
                     };
                     let same = out == end
+                        && recolored.is_none()
                         && row.4 == color
                         && row.5 == cue.name
                         && row.1 == kind
@@ -1066,9 +1072,9 @@ impl<'a> Library<'a> {
                         self.db.execute(
                             "UPDATE djmdCue SET OutMsec = ?2, OutFrame = ?3, ColorTableIndex = ?4,
                                 Comment = ?5, BeatLoopSize = ?8, ActiveLoop = 0, Kind = ?7,
-                                updated_at = ?6
+                                Color = coalesce(?9, Color), updated_at = ?6
                              WHERE ID = ?1",
-                            params![row.0, end, frames(end), color, cue.name, self.now, kind, size],
+                            params![row.0, end, frames(end), color, cue.name, self.now, kind, size, recolored],
                         )?;
                         changed = true;
                     }
@@ -1096,7 +1102,7 @@ impl<'a> Library<'a> {
                             if looped { frames(end) } else { 0 },
                             kind,
                             // rekordbox's own: -1 for a plain memory cue.
-                            if kind == 0 && !looped { -1 } else { 255 },
+                            memory_color.unwrap_or(if kind == 0 && !looped { -1 } else { 255 }),
                             color.unwrap_or(0),
                             cue.name,
                             uuid,
@@ -1465,9 +1471,16 @@ fn grid_differs(analysis: &str, track: &Track, share: &Path) -> Grid {
 
 /// rekordbox's colour number nearest to a hot cue's colour.
 pub(crate) fn nearest_hot_cue_color(rgb: [u8; 3]) -> i64 {
-    let distance =
-        |c: &[u8; 3]| -> i32 { (0..3).map(|i| (i32::from(c[i]) - i32::from(rgb[i])).pow(2)).sum() };
-    HOT_CUE_COLORS.iter().min_by_key(|(_, c)| distance(c)).map_or(0, |(index, _)| *index)
+    HOT_CUE_COLORS.iter().min_by_key(|(_, c)| color_distance(*c, rgb)).map_or(0, |(index, _)| *index)
+}
+
+/// The number (1–8) of the memory cue colour nearest to `rgb`.
+pub(crate) fn nearest_memory_color(rgb: [u8; 3]) -> i64 {
+    (1..).zip(MEMORY_COLORS).min_by_key(|(_, c)| color_distance(*c, rgb)).map_or(0, |(number, _)| number)
+}
+
+fn color_distance(a: [u8; 3], b: [u8; 3]) -> i32 {
+    (0..3).map(|i| (i32::from(a[i]) - i32::from(b[i])).pow(2)).sum()
 }
 
 /// A time in rekordbox's frames (150 a second), as it stores beside
@@ -2231,6 +2244,42 @@ mod tests {
         assert_eq!((path.as_str(), file_type, bitrate), ("/music/One.mp3", 1, 320));
         c.moved_in_rekordbox(&saved.moved);
         assert!(c.track(one).unwrap().rekordbox_path.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Memory cues' colours go into the library and come back; one without a
+    /// colour here leaves the library's as it is.
+    #[test]
+    fn saves_memory_cue_colors() {
+        let root = folder("memory-colors");
+        let backups = root.join("backups");
+        let mut c = collection(&root);
+        let one = c.tracks.iter().find(|t| t.path == Path::new("/music/One.wav")).unwrap().id;
+        let color_at = |c: &Collection, start: f64| {
+            let track = c.tracks.iter().find(|t| t.path == Path::new("/music/One.wav")).unwrap();
+            track.cues.iter().find(|q| (q.start - start).abs() < 1e-6).unwrap().color
+        };
+        assert_eq!(color_at(&c, 3.0), Some(MEMORY_COLORS[3]));
+        let new = |start: f64, color| Cue {
+            kind: CueKind::Memory,
+            start,
+            end: None,
+            color,
+            name: String::new(),
+            active: false,
+            loop_beats: None,
+        };
+        c.update_track(one, |t| {
+            for cue in t.cues.iter_mut().filter(|q| q.kind == CueKind::Memory) {
+                // The active loop (at 0.1 s) turns blue, the yellow one unknown.
+                cue.color = cue.active.then_some(MEMORY_COLORS[6]);
+            }
+            t.cues.extend([new(20.0, Some(MEMORY_COLORS[4])), new(21.0, None)]);
+        });
+        save(&root.join("master.db"), "secret", &snapshot(&c), &backups, false, false).unwrap();
+        let c = collection(&root);
+        let colors = [0.1, 3.0, 20.0, 21.0].map(|start| color_at(&c, start));
+        assert_eq!(colors, [Some(MEMORY_COLORS[6]), Some(MEMORY_COLORS[3]), Some(MEMORY_COLORS[4]), None]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -1,5 +1,6 @@
 //! Audio for RofLoxBox: decoding tracks and the real-time two-deck mixer.
 
+mod shown;
 mod decode;
 mod encode;
 mod engine;

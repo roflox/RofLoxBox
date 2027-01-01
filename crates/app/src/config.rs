@@ -109,9 +109,9 @@ pub struct Config {
     pub tours_done: Vec<String>,
     #[serde(default)]
     pub prefs: Preferences,
-    /// Collection folders shown closed in the sidebar.
+    /// Collection folders shown open in the sidebar; the others are closed.
     #[serde(default)]
-    pub collapsed_folders: Vec<u32>,
+    pub open_folders: Vec<u32>,
     /// The play history's folder is open in the tree.
     #[serde(default)]
     pub history_open: bool,
@@ -137,6 +137,8 @@ pub struct Config {
     /// Mixer and FX strip parts not shown.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_mixer_parts: Vec<crate::parts::MixerPart>,
+    #[serde(default)]
+    pub meters_by_knobs: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_fx_parts: Vec<crate::parts::FxPart>,
     /// Deck layouts saved under a name.
@@ -342,7 +344,10 @@ pub struct Preferences {
     /// (`None`: ask each time).
     pub edit_delete: Option<rofloxbox_audio::DeleteOptions>,
     pub theme: Theme,
+    /// One of the app's skins, and the file of one of the user's own used
+    /// instead (empty: none); see [`Self::chosen_skin`].
     pub skin: crate::skin::Skin,
+    pub own_skin: String,
     pub corners: crate::skin::Corners,
     /// What draws the window (from the next start).
     pub draw_engine: DrawEngine,
@@ -402,7 +407,9 @@ pub struct Preferences {
     /// How tracks without rekordbox's analysis are analysed.
     pub analysis: crate::deck::AnalysisMethod,
     /// Sections come from a track's analysis files when it has them, rather
-    /// than RofLoxBox's own analysis.
+    /// than RofLoxBox's own analysis. (Not under its old name, which every
+    /// config has as off, the default then.)
+    #[serde(rename = "sections_from_files")]
     pub file_sections: bool,
     /// The scrolling waveforms' gradients and colours.
     pub waveform_look: crate::waveform_look::WaveformLook,
@@ -518,6 +525,7 @@ impl Default for Preferences {
             edit_delete: None,
             theme: Theme::Dark,
             skin: crate::skin::Skin::default(),
+            own_skin: String::new(),
             corners: crate::skin::Corners::default(),
             draw_engine: DrawEngine::Automatic,
             text_scale: 100,
@@ -543,7 +551,7 @@ impl Default for Preferences {
             keyboard_mixing: true,
             key_bindings: Default::default(),
             analysis: Default::default(),
-            file_sections: false,
+            file_sections: true,
             waveform_look: Default::default(),
             analyze_on_load: true,
             call_resizes_loop: false,
@@ -655,6 +663,30 @@ fn yes() -> bool {
     true
 }
 
+/// [`crate::skin::Skin::Classic`] in `own_skin`; no file is called that.
+const CLASSIC_SKIN: &str = "*classic";
+
+impl Preferences {
+    pub fn chosen_skin(&self) -> crate::skin::Skin {
+        if self.own_skin == CLASSIC_SKIN {
+            return crate::skin::Skin::Classic;
+        }
+        crate::own_skins::by_file(&self.own_skin).unwrap_or(self.skin)
+    }
+
+    pub fn choose_skin(&mut self, skin: crate::skin::Skin) {
+        use crate::skin::Skin;
+        match skin {
+            Skin::Own(place) => self.own_skin = crate::own_skins::file(place).unwrap_or_default(),
+            Skin::Classic => self.own_skin = CLASSIC_SKIN.to_owned(),
+            _ => {
+                self.skin = skin;
+                self.own_skin.clear();
+            }
+        }
+    }
+}
+
 /// Which decks each of two DJs has.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -685,8 +717,9 @@ fn default_library_sides() -> [usize; 2] {
     [0, 1]
 }
 
+/// As mixers with four channels have them: each deck's channel on its side.
 fn default_channel_order() -> [usize; 4] {
-    [1, 2, 3, 4]
+    [3, 1, 2, 4]
 }
 
 fn default_grid_strength() -> f32 {
@@ -708,8 +741,13 @@ impl Config {
     /// left to right: the controller's left side works the left one, so its
     /// faders move the way the ones on screen do.
     pub fn dj_decks(&self, dj: usize) -> [usize; 2] {
+        self.dj_decks_split(self.deck_split, dj)
+    }
+
+    /// [`Self::dj_decks`], were the decks split like `split`.
+    pub fn dj_decks_split(&self, split: DeckSplit, dj: usize) -> [usize; 2] {
         let place = |deck: usize| self.channel_order.iter().position(|&ch| ch == deck + 1);
-        let mut decks = self.deck_split.decks(dj);
+        let mut decks = split.decks(dj);
         decks.sort_by_key(|&deck| place(deck));
         decks
     }
@@ -759,7 +797,7 @@ impl Default for Config {
             tours_done: Vec::new(),
             prefs: Preferences::default(),
             recordings_dir: None,
-            collapsed_folders: Vec::new(),
+            open_folders: Vec::new(),
             history_open: false,
             playlists_by_name: false,
             session: Session::default(),
@@ -768,6 +806,7 @@ impl Default for Config {
             layout_presets: Vec::new(),
             view_before_controller: None,
             hidden_mixer_parts: Vec::new(),
+            meters_by_knobs: false,
             hidden_fx_parts: Vec::new(),
             screen_layout: Default::default(),
             sample_rate: None,
@@ -849,6 +888,7 @@ impl Config {
             show_fx: self.show_fx,
             screen_layout: self.screen_layout.clone(),
             hidden_mixer_parts: self.hidden_mixer_parts.clone(),
+            meters_by_knobs: self.meters_by_knobs,
             hidden_fx_parts: self.hidden_fx_parts.clone(),
         }
     }
@@ -864,6 +904,7 @@ impl Config {
         self.screen_layout = view.screen_layout;
         self.screen_layout.repair();
         self.hidden_mixer_parts = view.hidden_mixer_parts;
+        self.meters_by_knobs = view.meters_by_knobs;
         self.hidden_fx_parts = view.hidden_fx_parts;
     }
 
@@ -882,7 +923,7 @@ impl Config {
             four_decks: self.four_decks,
             layouts: [self.layout_two.clone(), self.layout_four.clone()],
             view: self.view(),
-            skin: self.prefs.skin,
+            skin: self.prefs.chosen_skin(),
             corners: self.prefs.corners,
             rekordbox_write: self.prefs.rekordbox_write,
             rekordbox_at_start: self.prefs.rekordbox_at_start,
@@ -896,7 +937,7 @@ impl Config {
         self.four_decks = before.four_decks;
         [self.layout_two, self.layout_four] = before.layouts;
         self.set_view(before.view);
-        self.prefs.skin = before.skin;
+        self.prefs.choose_skin(before.skin);
         self.prefs.corners = before.corners;
         self.prefs.rekordbox_write = before.rekordbox_write;
         self.prefs.rekordbox_at_start = before.rekordbox_at_start;
@@ -934,6 +975,7 @@ mod tests {
     #[test]
     fn a_djs_faders_are_in_the_order_on_screen() {
         let mut config = Config { deck_split: DeckSplit::Columns, ..Config::default() };
+        config.channel_order = [1, 2, 3, 4];
         assert_eq!([0, 1].map(|dj| config.dj_decks(dj)), [[0, 2], [1, 3]]);
         config.channel_order = [3, 1, 2, 4];
         assert_eq!([0, 1].map(|dj| config.dj_decks(dj)), [[2, 0], [1, 3]]);
@@ -987,6 +1029,18 @@ mod tests {
         config.cancel_setup();
         assert_eq!(toml::to_string(&config).unwrap(), before);
         assert!(config.before_setup.is_none());
+    }
+
+    /// Every config so far says the files' sections aren't used, which was
+    /// only the default: they are now, until switched off.
+    #[test]
+    fn sections_in_the_files_are_used_from_now_on() {
+        let old: Config = toml::from_str("[prefs]\nfile_sections = false").unwrap();
+        assert!(old.prefs.file_sections);
+        let mut config = Config::default();
+        config.prefs.file_sections = false;
+        let read: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
+        assert!(!read.prefs.file_sections);
     }
 
     #[test]

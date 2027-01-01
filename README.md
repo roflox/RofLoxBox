@@ -2,7 +2,8 @@
 
 A free DJ app for Windows, macOS and Linux: two or four decks, a full mixer
 with effects, live stems, track sections you can play and queue, and a
-library that is your rekordbox library. No subscriptions, accounts, telemetry
+library that is your rekordbox library. Two DJs can play back to back with a
+controller each (very experimental). No subscriptions, accounts, telemetry
 or ads.
 
 <p align="center">
@@ -31,7 +32,8 @@ or ads.
 **Contents:** [Views and skins](#views-and-skins) ·
 [Decks](#decks) · [Sections](#sections) · [Mixer and effects](#mixer-and-effects) ·
 [Stems](#stems) · [Library](#library) · [Layout editing](#layout-editing) ·
-[Controllers](#controllers-and-keyboard) · [Recording and EDIT](#recording-and-edit-mode-work-in-progress) ·
+[Controllers](#controllers-and-keyboard) · [B2B](#back-to-back-b2b-very-experimental) ·
+[Recording and EDIT](#recording-and-edit-mode-work-in-progress) ·
 [Building](#building-and-running)
 
 ## Disclaimer: back up your rekordbox library first
@@ -68,6 +70,9 @@ Pick a ready-made view, for two or four decks, and make it yours from there.
 The first start shows each one with example tracks loaded; later they are
 under **View → View presets**.
 
+Coming from rekordbox? The view **rekordbox-like** puts things where you are
+used to them, and the skin of the same name has the colors to go with it.
+
 ![Choosing a view and colors at the first start](docs/screenshots/setup.png)
 *The first start: a view, colors and corners*
 
@@ -78,11 +83,15 @@ under **View → View presets**.
 ![Four decks with every control](docs/screenshots/four-decks.png)
 *Everything, with four decks*
 
-Six **skins**, each with square, slightly rounded or round corners, dark or
+Seven **skins**, each with square, slightly rounded or round corners, dark or
 light (**Settings → View**):
 
 ![Neon, Midnight, Ember, Forest, Carbon, and Original in light](docs/screenshots/skins.jpg)
 *Neon, Midnight, Ember; Forest, Carbon, and Original in light*
+
+**Your own skin:** in **Settings → View**, pick a skin to start from, click
+**Make my own…** and choose its colors; the app changes as you pick. **Export**
+saves it as a file for others, **Import a skin…** adds one you got.
 
 ### Decks
 
@@ -124,8 +133,9 @@ light (**Settings → View**):
   They are rekordbox's colors, so they stay the same there.
 - Sections go into the analysis files when saving into rekordbox's library
   and exporting to USB, so CDJs and rekordbox show them as phrases.
-  **Settings → Analysis → Sections** chooses between RofLoxBox's
-  sections and the ones already in the analysis files; sections you set by
+  Sections already in a track's analysis files, on a USB stick too, are used
+  as they are; **Settings → Analysis → Sections** can have RofLoxBox work
+  them out for every track instead; sections you set by
   hand always win.
 - Sections follow the beat grid: fix a track's grid and they are worked out
   again on the new one. Sections set by hand move with the bar lines they
@@ -271,16 +281,31 @@ The screen is yours to arrange, all from the **View** menu:
 - Any MIDI controller can be mapped: open **Controller**, pick its port,
   press **Learn** next to a function and move the control. Mappings are
   saved in `mappings/` next to the settings.
-- Two DJs back to back: plug in a second controller and tick **Back to back**
-  in the Controller window. The decks are split top / bottom (1 2 and 3 4, a
-  crossfader for each DJ) or left / right (1 3 and 2 4, crossfader off), and
-  each controller keeps its own mapping. The library is in two
-  halves, each with its own playlist, search and selected track; a controller's
-  browse knob and LOAD buttons work the half chosen for it. The effects and,
-  for now, one headphone output are shared (not tried on real ones yet).
 - The computer keyboard mixes too, with the keys of rekordbox's
   Performance 1 preset (`Z`/`N` play, `A`/`H` cue, `Q`/`Y` sync, `1`–`4` /
   `6`–`9` hot cues, …). Settings → Keyboard lists and moves them.
+
+### Back to back (B2B): very experimental
+
+> **B2B is very experimental.** It is new and has hardly been used with two
+> real controllers: lights, faders or the sound may misbehave. Try it at
+> home with your own two controllers first, not at a gig.
+
+Two DJs, two controllers, one computer: each DJ has two of the four decks.
+Plug in the second controller, open **Controller** and pick **B2B**. The
+pictures show which fader on which controller moves which one on screen.
+
+<p align="center"><img src="docs/screenshots/b2b.png" alt="The Controller window: pictures of one controller or two, how the decks are split, and each DJ's half of the library" width="500"></p>
+
+- **Split the decks** top / bottom (1+2 and 3+4, a crossfader for each DJ)
+  or left / right (1+3 and 2+4, crossfader off).
+- **The library is in two halves**, each with its own playlist, search and
+  selected track. A controller's browse knob and LOAD buttons work the half
+  chosen for it.
+- **Each controller keeps its own mapping.** Of one with four channels, only
+  the first two are used.
+- **Shared for now:** the effects, the headphone output, and the master and
+  headphone knobs, which are the first DJ's.
 
 ### Recording and EDIT mode (work in progress)
 

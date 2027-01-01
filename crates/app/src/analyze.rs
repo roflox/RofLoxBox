@@ -103,6 +103,20 @@ pub struct Job {
     pub beats: Vec<(f64, u16)>,
     /// What to look for (sections: on the grid it ends up with).
     pub parts: Parts,
+    /// Its analysis file, when sections in there are to be used rather than
+    /// worked out, and the track's length in seconds.
+    pub stored: Option<(PathBuf, f64)>,
+}
+
+impl Job {
+    /// The sections its analysis files have, on the grid it has.
+    fn stored_sections(&self) -> Option<Vec<crate::sections::Section>> {
+        let (path, duration) = self.stored.as_ref().filter(|s| s.1 > 0.0)?;
+        if !self.parts.sections || self.beats.is_empty() {
+            return None;
+        }
+        Some(crate::sections::in_files(path, &self.beats, *duration)).filter(|s| !s.is_empty())
+    }
 }
 
 /// A running analysis of some tracks.
@@ -183,6 +197,19 @@ fn work(
         let Some(job) = queue.lock().ok().and_then(|mut q| q.next()) else { break };
         let id = job.id;
         set(id, true);
+        let stored = job.stored_sections();
+        if stored.is_some() && job.parts == Parts::SECTIONS {
+            // Nothing to work out: the audio isn't needed.
+            let parts = job.parts;
+            let found =
+                Analysed { id, overwrite, grid: None, key: None, sections: stored, failed: false, parts };
+            set(id, false);
+            if cancelled.load(Ordering::Relaxed) || tx.send(found).is_err() {
+                break;
+            }
+            done.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
         let result = match rofloxbox_audio::decode_file(&job.path) {
             Ok(audio) => {
                 wait_for_decks(cancelled);
@@ -204,9 +231,11 @@ fn work(
                     ),
                     _ => job.beats,
                 };
-                let sections = (parts.sections && !beats.is_empty())
-                    .then(|| crate::sections::analyse(&audio, &beats).0)
-                    .filter(|s| !s.is_empty());
+                let sections = stored.or_else(|| {
+                    (parts.sections && !beats.is_empty())
+                        .then(|| crate::sections::analyse(&audio, &beats).0)
+                        .filter(|s| !s.is_empty())
+                });
                 Analysed { id, overwrite, grid, key, sections, failed: false, parts }
             }
             Err(_) => Analysed {
@@ -283,7 +312,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("track.wav");
         write_track(&file);
-        let job = |id, path| Job { id, path, beats: Vec::new(), parts: Parts::ALL };
+        let job = |id, path| Job { id, path, beats: Vec::new(), parts: Parts::ALL, stored: None };
         let analysis = Analysis::start(vec![job(7, file), job(8, dir.join("missing.wav"))], true);
         let mut results: Vec<Analysed> = (0..2)
             .map(|_| analysis.results.recv_timeout(std::time::Duration::from_secs(60)).unwrap())
@@ -312,6 +341,71 @@ mod tests {
 mod parts_tests {
     use super::*;
 
+    /// Sections the analysis files have are taken as they are: the audio
+    /// isn't even opened (here there is none). On another grid they aren't.
+    #[test]
+    fn stored_sections_are_not_worked_out_again() {
+        use rofloxbox_formats::anlz::{AnlzFile, Beat, BeatGrid, Mood, Phrase, Section, SongStructure};
+        let dir = std::env::temp_dir().join(format!("rofloxbox-stored-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let beats = crate::deck::straight_beats(0.2, 1, 120.0, 40.0);
+        let grid = BeatGrid {
+            beats: beats
+                .iter()
+                .map(|&(t, n)| Beat {
+                    bar_position: n,
+                    tempo: 12_000,
+                    time_ms: (t * 1000.0).round() as u32,
+                })
+                .collect(),
+        };
+        let phrase = |beat, kind| Phrase {
+            index: 1,
+            beat,
+            kind,
+            k1: 0,
+            k2: 0,
+            k3: 0,
+            b: 0,
+            extra_beats: [0; 3],
+            fill: false,
+            fill_beat: 0,
+        };
+        let structure = SongStructure {
+            mood: Mood::High,
+            end_beat: 65,
+            bank: 0,
+            phrases: vec![phrase(1, 1), phrase(33, 5)],
+            unknown: 0,
+            masked: true,
+            masked_whole: false,
+        };
+        let dat = dir.join("ANLZ0000.DAT");
+        let file = AnlzFile { sections: vec![Section::BeatGrid(grid)] };
+        std::fs::write(&dat, file.to_bytes()).unwrap();
+        let file = AnlzFile { sections: vec![Section::SongStructure(structure)] };
+        std::fs::write(dir.join("ANLZ0000.EXT"), file.to_bytes()).unwrap();
+        let job = |beats| Job {
+            id: 1,
+            path: dir.join("missing.wav"),
+            beats,
+            parts: Parts::SECTIONS,
+            stored: Some((dat.clone(), 40.0)),
+        };
+        let run = |beats| {
+            let analysis = Analysis::start(vec![job(beats)], false);
+            analysis.results.recv_timeout(std::time::Duration::from_secs(10)).unwrap()
+        };
+        let found = run(beats);
+        assert!(!found.failed);
+        let starts: Vec<f64> = found.sections.unwrap().iter().map(|s| s.start).collect();
+        assert_eq!(starts.len(), 2);
+        assert!((starts[1] - 16.2).abs() < 0.01, "{starts:?}");
+        // The grid was changed since: they'd have to be worked out.
+        assert!(run(crate::deck::straight_beats(0.45, 1, 120.0, 40.0)).failed);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn one_part_is_looked_for_alone() {
         let dir = std::env::temp_dir().join(format!("rofloxbox-parts-{}", std::process::id()));
@@ -319,7 +413,7 @@ mod parts_tests {
         let file = dir.join("track.wav");
         tests::write_track_for(&file);
         let beats = crate::deck::straight_beats(0.2, 1, 128.0, 40.0);
-        let job = |id, parts| Job { id, path: file.clone(), beats: beats.clone(), parts };
+        let job = |id, parts| Job { id, path: file.clone(), beats: beats.clone(), parts, stored: None };
         let analysis = Analysis::start(vec![job(1, Parts::KEY), job(2, Parts::SECTIONS)], true);
         let mut results: Vec<Analysed> = (0..2)
             .map(|_| analysis.results.recv_timeout(std::time::Duration::from_secs(60)).unwrap())

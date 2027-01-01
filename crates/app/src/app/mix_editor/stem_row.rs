@@ -16,7 +16,6 @@ use rofloxbox_control::{STEM_PARTS, stem_part};
 use crate::gui::{self as egui, Color32, Pos2, Rect, RichText, Stroke, Ui, pos2, vec2};
 
 use super::{RofLoxBoxApp, Edit, FxGrip, GRAB, LABELS, MixEditor, pack, value_tag};
-use crate::app::deck_view::STEM_COLORS;
 
 /// The height of a deck's stems row.
 pub(super) const STEM_ROW: f32 = 46.0;
@@ -236,11 +235,11 @@ impl MixEditor {
                     painter.rect_stroke(
                         strip.shrink(0.5),
                         1.0,
-                        Stroke::new(1.0_f32, STEM_COLORS[part].gamma_multiply(0.35)),
+                        Stroke::new(1.0_f32, crate::skin::stem(part).gamma_multiply(0.35)),
                         egui::StrokeKind::Inside,
                     );
                 } else {
-                    painter.rect_filled(strip, 1.0, STEM_COLORS[part].gamma_multiply(0.25 + 0.6 * level));
+                    painter.rect_filled(strip, 1.0, crate::skin::stem(part).gamma_multiply(0.25 + 0.6 * level));
                 }
             }
             let picked = chosen.is_some_and(|at| block.from <= at && at < block.to);
@@ -486,10 +485,10 @@ impl MixEditor {
                         let text = RichText::new(stem_part(part)).strong().color(if on {
                             Color32::BLACK
                         } else {
-                            STEM_COLORS[part]
+                            crate::skin::stem(part)
                         });
                         let button = egui::Button::new(text).fill(if on {
-                            STEM_COLORS[part].gamma_multiply(0.85)
+                            crate::skin::stem(part).gamma_multiply(0.85)
                         } else {
                             Color32::from_gray(30)
                         });

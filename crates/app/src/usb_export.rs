@@ -708,6 +708,9 @@ fn collection_cues(track: &CollectionTrack, original: &[AnlzCue]) -> (CueList, C
         {
             entry.hot_cue_color = Some(HotCueColor { code: 0, rgb });
         }
+        if let (None, Some(rgb)) = (hot_cue, cue.color) {
+            entry.color_id = u8::try_from(crate::rekordbox_save::nearest_memory_color(rgb)).ok();
+        }
         // A beat loop's length in beats, as rekordbox keeps it (the
         // analysis's own stays where the collection doesn't know it).
         entry.loop_beats = loop_end_ms.and(cue.loop_beats.or(entry.loop_beats));
@@ -1168,6 +1171,31 @@ mod tests {
         // Back to the default one, after an export in blue.
         let green = Some(HotCueColor { code: 0, rgb: [40, 200, 80] });
         assert_eq!(exported(blue, Some([40, 200, 80])), green);
+    }
+
+    #[test]
+    fn memory_cues_keep_their_colors() {
+        let mut collection = rofloxbox_library::Collection::default();
+        collection.merge(vec![rofloxbox_library::ScannedFile { path: "/a.wav".into(), ..Default::default() }]);
+        let mut track = collection.tracks[0].clone();
+        let exported = |track: &CollectionTrack, original: &[AnlzCue]| {
+            collection_cues(track, original).1.cues.remove(0)
+        };
+        let cue = |color| rofloxbox_library::Cue {
+            kind: CueKind::Memory,
+            start: 5.0,
+            end: None,
+            color,
+            name: String::new(),
+            active: false,
+            loop_beats: None,
+        };
+        track.cues = vec![cue(Some(crate::rekordbox_db::MEMORY_COLORS[5]))];
+        let aqua = exported(&track, &[]);
+        assert_eq!((aqua.color_id, aqua.hot_cue_color), (Some(6), None));
+        // One not known here keeps what the analysis has.
+        track.cues = vec![cue(None)];
+        assert_eq!(exported(&track, &[aqua]).color_id, Some(6));
     }
 
     #[test]

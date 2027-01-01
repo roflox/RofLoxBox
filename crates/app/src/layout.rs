@@ -4,6 +4,7 @@
 
 use crate::lang::{Msg, Text, keep, msg, tr};
 use crate::panes::{Edge, Pane, Part};
+use crate::parts::MixerPart;
 use serde::{Deserialize, Serialize};
 
 /// A section of a deck's controls: drawn and moved as one; its controls can
@@ -406,6 +407,8 @@ pub struct ViewSettings {
     pub show_fx: bool,
     pub screen_layout: crate::screen_layout::ScreenLayout,
     pub hidden_mixer_parts: Vec<crate::parts::MixerPart>,
+    /// A channel's level meter is beside its knobs, not its fader.
+    pub meters_by_knobs: bool,
     pub hidden_fx_parts: Vec<crate::parts::FxPart>,
 }
 
@@ -421,6 +424,7 @@ impl Default for ViewSettings {
             show_fx: true,
             screen_layout: Default::default(),
             hidden_mixer_parts: Vec::new(),
+            meters_by_knobs: false,
             hidden_fx_parts: Vec::new(),
         }
     }
@@ -442,6 +446,7 @@ impl ViewSettings {
                 v.show_library,
                 v.show_fx,
                 v.screen_layout.clone(),
+                v.meters_by_knobs,
             )
         };
         plain(self) == plain(other)
@@ -503,6 +508,22 @@ impl LayoutPreset {
                 },
             ),
             preset(
+                &tr("rekordbox-like"),
+                DeckLayout::classic(),
+                ViewSettings {
+                    show_waveform_settings: false,
+                    // Only the channels and the crossfader.
+                    hidden_mixer_parts: vec![
+                        MixerPart::MasterLevel,
+                        MixerPart::MasterMeter,
+                        MixerPart::PhonesMix,
+                        MixerPart::PhonesLevel,
+                    ],
+                    meters_by_knobs: true,
+                    ..ViewSettings::default()
+                },
+            ),
+            preset(
                 &tr("Vertical with ring"),
                 DeckLayout::ring(),
                 ViewSettings {
@@ -539,6 +560,7 @@ impl LayoutPreset {
             Some(tr("What you need to mix, and nothing more.")),
             Some(tr("Decks in rows, each with its waveform beside it, and a big library. The mixer is your controller.")),
             Some(tr("Upright waveforms between two platters. The mixer is your controller.")),
+            Some(tr("Effects above the decks, a mixer between the decks, and the pads, loops, CUE, Play and the BPM ring in one row.")),
             Some(tr("Upright waveforms between the decks, with the BPM ring beside the pads.")),
             Some(tr("Adds beat grid editing, waveform settings and more deck buttons.")),
             None,
@@ -670,6 +692,45 @@ impl DeckLayout {
             ],
             stacked: vec![S::Play],
             ..Self::of_rows(rows, vec![S::Key])
+        }
+    }
+
+    /// The track with the sync buttons beside it, the overview under them,
+    /// then in one row, towards the mixer: pads, loops over beat jump, CUE
+    /// over Play, and the ring.
+    fn classic() -> Self {
+        use {DeckElement as E, Section as S};
+        let loops = Pane::column([S::Loop.into(), S::Jump.into()]);
+        Self {
+            panes: Pane::column([
+                Pane::Row(vec![Pane::One(S::Track).at(300), Pane::One(S::Transport).at(100)]),
+                S::Overview.into(),
+                Pane::Row(vec![
+                    Pane::One(S::Pads).at(300),
+                    loops.at(100),
+                    Pane::One(S::Play).at(60),
+                    Pane::One(S::Tempo).at(120),
+                ]),
+                Pane::row([S::Functions.into(), S::Memory.into(), S::Key.into(), S::Fader.into()]),
+            ]),
+            hidden: vec![
+                E::LoopInOut,
+                E::MemoryCall,
+                E::MemorySet,
+                E::PadShift,
+                E::Gate,
+                E::GridEdit,
+                E::KeyShift,
+                E::KeySyncTap,
+                E::Vinyl,
+                E::QueueMode,
+                E::TempoRange,
+                E::TempoFader,
+                E::TempoReset,
+                E::Nudge,
+            ],
+            stacked: vec![S::Play],
+            ..Self::everything()
         }
     }
 
