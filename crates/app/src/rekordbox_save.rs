@@ -1006,7 +1006,7 @@ impl<'a> Library<'a> {
                     row.get::<_, Option<String>>(5)?.unwrap_or_default(),
                     integer(row, 6)? != 0,
                     integer(row, 7)?,
-                    integer(row, 8)?,
+                    crate::rekordbox_db::cue_color(row, 8)?,
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1031,7 +1031,8 @@ impl<'a> Library<'a> {
             // Hot cues and memory cues have their colours in different columns.
             let (color, memory_color) = match cue.kind {
                 CueKind::Hot(_) => (cue.color.map(nearest_hot_cue_color), None),
-                CueKind::Memory => (None, cue.color.map(nearest_memory_color)),
+                // Numbered from 0 here.
+                CueKind::Memory => (None, cue.color.map(|c| nearest_memory_color(c) - 1)),
             };
             let found = existing
                 .iter()
@@ -2259,7 +2260,7 @@ mod tests {
             let track = c.tracks.iter().find(|t| t.path == Path::new("/music/One.wav")).unwrap();
             track.cues.iter().find(|q| (q.start - start).abs() < 1e-6).unwrap().color
         };
-        assert_eq!(color_at(&c, 3.0), Some(MEMORY_COLORS[3]));
+        assert_eq!(color_at(&c, 3.0), Some(MEMORY_COLORS[4]));
         let new = |start: f64, color| Cue {
             kind: CueKind::Memory,
             start,
@@ -2274,12 +2275,17 @@ mod tests {
                 // The active loop (at 0.1 s) turns blue, the yellow one unknown.
                 cue.color = cue.active.then_some(MEMORY_COLORS[6]);
             }
-            t.cues.extend([new(20.0, Some(MEMORY_COLORS[4])), new(21.0, None)]);
+            t.cues.extend([new(20.0, Some(MEMORY_COLORS[7])), new(21.0, None)]);
         });
         save(&root.join("master.db"), "secret", &snapshot(&c), &backups, false, false).unwrap();
         let c = collection(&root);
         let colors = [0.1, 3.0, 20.0, 21.0].map(|start| color_at(&c, start));
-        assert_eq!(colors, [Some(MEMORY_COLORS[6]), Some(MEMORY_COLORS[3]), Some(MEMORY_COLORS[4]), None]);
+        assert_eq!(colors, [Some(MEMORY_COLORS[6]), Some(MEMORY_COLORS[4]), Some(MEMORY_COLORS[7]), None]);
+        let db = crate::rekordbox_db::connect(&root.join("master.db"), "secret", true).unwrap();
+        let purple: i64 = db
+            .query_row("SELECT Color FROM djmdCue WHERE InMsec = 20000", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(purple, 7, "pink is 0");
         let _ = std::fs::remove_dir_all(&root);
     }
 

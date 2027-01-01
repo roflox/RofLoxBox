@@ -408,6 +408,8 @@ pub struct Collection {
     pub rekordbox_playlists_print: Option<u64>,
     next_track: u32,
     next_node: u32,
+    #[serde(default)]
+    version: u32,
     #[serde(skip)]
     path: PathBuf,
     #[serde(skip)]
@@ -448,7 +450,12 @@ struct CacheView<'a> {
     rekordbox_playlists_print: Option<u64>,
     next_track: u32,
     next_node: u32,
+    version: u32,
 }
+
+/// The library cache's version: before 1, memory cues could have the colour
+/// next to theirs.
+const CACHE_VERSION: u32 = 1;
 
 /// What saving into rekordbox writes of a track, as a fingerprint.
 fn rekordbox_print(t: &Track) -> u64 {
@@ -525,12 +532,38 @@ impl Collection {
             Err(e) => return Err(e).with_context(|| fill(tr("opening {}"), &[&side_path.display()])),
         }
         collection.keep_fixed_folders_on_top();
+        if collection.version < 1 {
+            collection.forget_memory_colors();
+        }
         if splitting {
             collection.dirty = true;
             collection.save()?;
             std::fs::rename(&legacy, legacy.with_extension("json.before-split"))?;
         }
         Ok(collection)
+    }
+
+    /// Memory cues of rekordbox's library lose their colours here, and it is
+    /// read again for them. A save before that is refused, as the library
+    /// counts as changed; one without colours leaves the library's.
+    fn forget_memory_colors(&mut self) {
+        if self.rekordbox_count.is_none() {
+            return;
+        }
+        for track in &mut self.tracks {
+            let memory = |c: &&mut Cue| c.kind == CueKind::Memory && c.color.is_some();
+            if !track.cues.iter_mut().any(|c| memory(&c)) {
+                continue;
+            }
+            // Still unchanged here, if it was.
+            let unchanged = self.rekordbox_prints.get(&track.path) == Some(&rekordbox_print(track));
+            track.cues.iter_mut().filter(memory).for_each(|c| c.color = None);
+            if unchanged {
+                self.rekordbox_prints.insert(track.path.clone(), rekordbox_print(track));
+            }
+        }
+        self.rekordbox_count = Some(-1);
+        self.dirty = true;
     }
 
     fn side_path(&self) -> PathBuf {
@@ -569,6 +602,7 @@ impl Collection {
             rekordbox_playlists_print: self.rekordbox_playlists_print,
             next_track: self.next_track,
             next_node: self.next_node,
+            version: CACHE_VERSION,
         };
         write_atomically(&self.path, &serde_json::to_vec(&cache)?)?;
         self.side = side;
@@ -1937,6 +1971,37 @@ mod tests {
         reopened.merge(vec![scanned("/b.mp3", "B")]);
         assert!(reopened.tracks[1].id > reopened.tracks[0].id);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Caches from before memory cue colours were right: forgotten once, the
+    /// library read again, and the tracks don't count as changed here.
+    #[test]
+    fn wrong_memory_colors_are_forgotten_once() {
+        let dir = std::env::temp_dir().join(format!("rofloxbox-colors-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = dir.join("library-cache.json");
+        let mut c = Collection::open(&cache).unwrap();
+        c.merge(vec![scanned("/a.mp3", "A")]);
+        let id = c.tracks[0].id;
+        let cue = |kind| Cue { kind, start: 1.0, end: None, color: Some([1, 80, 248]), name: String::new(), active: false, loop_beats: None };
+        c.update_track(id, |t| t.cues = vec![cue(CueKind::Hot(0)), cue(CueKind::Memory)]);
+        c.rekordbox_count = Some(7);
+        c.note_rekordbox_state();
+        c.save().unwrap();
+        let colors = |c: &Collection| c.tracks[0].cues.iter().map(|q| q.color).collect::<Vec<_>>();
+        let blue = Some([1, 80, 248]);
+        let same = Collection::open(&cache).unwrap();
+        assert_eq!((colors(&same), same.rekordbox_count), (vec![blue, blue], Some(7)));
+
+        let text = std::fs::read_to_string(&cache).unwrap();
+        assert!(text.contains(",\"version\":1"));
+        std::fs::write(&cache, text.replace(",\"version\":1", "")).unwrap();
+        let mut old = Collection::open(&cache).unwrap();
+        assert_eq!((colors(&old), old.rekordbox_count), (vec![blue, None], Some(-1)));
+        assert_eq!(old.rekordbox_prints[Path::new("/a.mp3")], rekordbox_print(&old.tracks[0]));
+        old.save().unwrap();
+        assert!(std::fs::read_to_string(&cache).unwrap().contains(",\"version\":1"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Saving splits the collection: the cache has rekordbox's library

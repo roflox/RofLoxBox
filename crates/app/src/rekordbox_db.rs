@@ -475,8 +475,9 @@ pub(crate) fn hot_cue_color(index: i64) -> Option<[u8; 3]> {
     HOT_CUE_COLORS.iter().find(|(i, _)| *i == index).map(|(_, rgb)| *rgb)
 }
 
-/// The colours of memory cues and loops, numbered from 1 in the order of
-/// [`crate::browser::COLOR_NAMES`]: the numbers tracks' colours have too.
+/// The colours of memory cues and loops, in the order of
+/// [`crate::browser::COLOR_NAMES`]. Analysis files number them from 1, as
+/// tracks' colours are; the library's `djmdCue.Color` from 0 (-1: none).
 pub(crate) const MEMORY_COLORS: [[u8; 3]; 8] = [
     [248, 112, 248],
     [248, 0, 0],
@@ -488,7 +489,7 @@ pub(crate) const MEMORY_COLORS: [[u8; 3]; 8] = [
     [152, 8, 248],
 ];
 
-/// A memory cue's colour by its number; other numbers mean none.
+/// A memory cue's colour by its number from 1; other numbers mean none.
 pub(crate) fn memory_color(number: i64) -> Option<[u8; 3]> {
     MEMORY_COLORS.get(usize::try_from(number).ok()?.checked_sub(1)?).copied()
 }
@@ -514,7 +515,7 @@ fn read(db: &rusqlite::Connection, share: &Path) -> Result<XmlLibrary> {
         let end = Some(integer(row, 2)?).filter(|ms| *ms > 0).map(|ms| ms as f64 / 1000.0);
         let color = match kind {
             CueKind::Hot(_) => hot_cue_color(integer(row, 4)?),
-            CueKind::Memory => memory_color(integer(row, 8)?),
+            CueKind::Memory => memory_color(cue_color(row, 8)?.saturating_add(1)),
         };
         let end = end.filter(|e| *e > start);
         cues.entry(row.get(0)?).or_default().push(Cue {
@@ -680,6 +681,12 @@ fn children(
             _ => None,
         })
         .collect()
+}
+
+/// A `djmdCue.Color`; empty is -1, no colour, rather than the first one.
+pub(crate) fn cue_color(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<i64> {
+    let empty = matches!(row.get_ref(i)?, rusqlite::types::ValueRef::Null);
+    if empty { Ok(-1) } else { integer(row, i) }
 }
 
 /// A number column, which rekordbox sometimes stores as text (0 if empty).
@@ -864,7 +871,7 @@ pub(crate) mod tests {
                 (CueKind::Memory, 0.1, Some(0.9), None),
                 (CueKind::Hot(0), 1.0, None, Some([40, 226, 20])),
                 (CueKind::Hot(3), 2.0, None, Some([230, 40, 40])),
-                (CueKind::Memory, 3.0, Some(5.0), Some(MEMORY_COLORS[3])),
+                (CueKind::Memory, 3.0, Some(5.0), Some(MEMORY_COLORS[4])),
             ]
         );
         assert_eq!(one.cues[2].name, "drop");
