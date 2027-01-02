@@ -228,6 +228,21 @@ Against the 304 tracks in rekordbox's share folder that have `PSSI`
   - Ground truth from here on: the user's hand-set sections. rekordbox's
     phrases are only a rough reference.
 
+- 2027-01-02, rules per style, the first for drum & bass
+  (`structure::Style`, by tempo: 158–182 BPM). Measured on 42 tracks with
+  sections corrected by hand and the 87 djay references
+  (`compare_sections refs.tsv --save=FILE`, later `--against=FILE`;
+  `PLAIN=1` leaves the rules out).
+  - Before the first drop: the end of a long intro is a build-up, and the
+    first of two build-ups is a verse. Same kind 79.4 → 82.4% of time
+    (references 78.1 → 79.2%), build-ups found 32 → 44 of 82; drops the same.
+    17 tracks better, 5 worse (references 27 and 8).
+  - Tried and dropped: tuning all settings on these tracks (fewer drops found
+    on the held-out half), and a bonus for 8- and 16-bar lines, meant for
+    tracks found 1–2 bars off (more tracks worse than better at every
+    strength).
+  - House needs its own corrected tracks before it gets rules.
+
 ## Order of work
 
 1. `PSSI` round-trip test on all references; move phrases when the grid is edited. ✅

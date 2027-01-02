@@ -5,7 +5,7 @@
 use crate::lang::{Text, fill, keep, tr};
 use crate::gui::Color32;
 use rofloxbox_analysis::structure::{
-    Label, LabelSettings, PhraseInput, PhraseSettings, beat_features, label_phrases, phrase_changes,
+    Label, LabelSettings, PhraseInput, PhraseSettings, Style, beat_features, phrases,
 };
 use rofloxbox_audio::TrackAudio;
 use rofloxbox_formats::anlz::{BeatGrid, Mood, Phrase, SongStructure};
@@ -122,7 +122,7 @@ pub struct Section {
 
 /// The section analysis' version: stored sections found by an older one are
 /// worked out again.
-pub const ANALYSIS_VERSION: u32 = 6;
+pub const ANALYSIS_VERSION: u32 = 7;
 
 /// The kinds a section can be set to by hand.
 pub const CHOICES: [SectionKind; 10] = [
@@ -403,22 +403,44 @@ pub fn phrases_for(
 
 /// The phrase section (`PSSI`) of an analysis file for sections set by
 /// hand (`marks`), one phrase per section, counting beats of `grid` (the
-/// beat grid in that file). Tracks with verses, choruses or bridges get the
-/// vocal-track kinds, others the build-up/drop ones. `existing` is the
-/// file's own: its lighting bank and how it was stored are kept.
+/// beat grid in that file). Tracks with choruses or bridges, or verses and no
+/// drop, get the vocal-track kinds, others the build-up/drop ones (a verse
+/// is a build-up there). `existing` is the
+/// file's own: its lighting bank is kept. Stored as on a stick
+/// ([`SongStructure::for_library`] for a computer's library).
 pub fn song_structure(
     marks: &[rofloxbox_library::SectionMark],
     grid: &BeatGrid,
     existing: Option<&SongStructure>,
+) -> Option<SongStructure> {
+    structure_as(marks, grid, existing, false)
+}
+
+/// Like [`song_structure`], as versions before 0.56 wrote it: any verse gave
+/// the track the vocal kinds. To know files written by them.
+pub fn song_structure_before(
+    marks: &[rofloxbox_library::SectionMark],
+    grid: &BeatGrid,
+    existing: Option<&SongStructure>,
+) -> Option<SongStructure> {
+    structure_as(marks, grid, existing, true)
+}
+
+fn structure_as(
+    marks: &[rofloxbox_library::SectionMark],
+    grid: &BeatGrid,
+    existing: Option<&SongStructure>,
+    any_verse_is_vocal: bool,
 ) -> Option<SongStructure> {
     let kinds: Vec<(f64, SectionKind)> =
         marks.iter().filter_map(|m| Some((m.start, SectionKind::parse(&m.kind)?))).collect();
     if kinds.is_empty() || grid.beats.is_empty() {
         return None;
     }
-    let vocal = kinds
-        .iter()
-        .any(|k| matches!(k.1, SectionKind::Verse(_) | SectionKind::Chorus | SectionKind::Bridge));
+    let has = |wanted: fn(SectionKind) -> bool| kinds.iter().any(|k| wanted(k.1));
+    let drops = has(|k| matches!(k, SectionKind::Drop | SectionKind::FakeDrop | SectionKind::BuildDrop));
+    let vocal = has(|k| matches!(k, SectionKind::Chorus | SectionKind::Bridge))
+        || (has(|k| matches!(k, SectionKind::Verse(_))) && (any_verse_is_vocal || !drops));
     let mood = if vocal { Mood::Mid } else { Mood::High };
     let beat_at = |t: f64| {
         let ms = (t * 1000.0).max(0.0) as u32;
@@ -455,8 +477,8 @@ pub fn song_structure(
         bank: existing.map_or(0, |e| e.bank),
         phrases,
         unknown: existing.map_or(0, |e| e.unknown),
-        masked: existing.is_none_or(|e| e.masked),
-        masked_whole: existing.is_some_and(|e| e.masked_whole),
+        masked: true,
+        masked_whole: true,
     })
 }
 
@@ -517,10 +539,9 @@ pub fn analyse(audio: &TrackAudio, beats: &[(f64, u16)]) -> (Vec<Section>, Vec<f
     let times: Vec<f64> = beats.iter().map(|b| b.0).collect();
     let features = beat_features(&audio.to_f32(), audio.sample_rate, &times);
     let input = PhraseInput::new(&features, downbeat);
-    let changes = phrase_changes(&input, &PhraseSettings::default());
-    let mut starts = vec![0];
-    starts.extend(changes.iter().map(|c| c.0));
-    let labels = label_phrases(&input, &starts, beats.len(), &LabelSettings::default());
+    let style = Style::from_beats(times.iter().copied());
+    let (search, labels) = (PhraseSettings::default(), LabelSettings::default());
+    let phrases = phrases(&input, beats.len(), &search, &labels, style);
     let kind_of = |label: Label| match label {
         Label::Intro => SectionKind::Intro,
         Label::Up => SectionKind::BuildUp,
@@ -528,15 +549,16 @@ pub fn analyse(audio: &TrackAudio, beats: &[(f64, u16)]) -> (Vec<Section>, Vec<f
         Label::Chorus => SectionKind::Drop,
         Label::Down => SectionKind::Break,
         Label::Outro => SectionKind::Outro,
+        Label::Verse => SectionKind::Verse(1),
     };
     let duration = audio.duration_secs();
     // (first beat, kind) of each section.
     let mut sections: Vec<(usize, SectionKind)> = Vec::new();
     let mut ticks = Vec::new();
-    for (i, (&beat, label)) in starts.iter().zip(labels).enumerate() {
-        let kind = kind_of(label);
-        let end = starts.get(i + 1).copied().unwrap_or(beats.len());
-        let strong = i > 0 && changes[i - 1].1 >= STRONG_CHANGE;
+    for (i, phrase) in phrases.iter().enumerate() {
+        let (beat, kind) = (phrase.start, kind_of(phrase.label));
+        let end = phrases.get(i + 1).map_or(beats.len(), |next| next.start);
+        let strong = i > 0 && phrase.change >= STRONG_CHANGE;
         if kind == SectionKind::Drop {
             sections.push((beat, kind));
             continue;
@@ -720,7 +742,7 @@ mod tests {
         assert_eq!(structure.mood, Mood::High);
         let beats: Vec<(u16, u16)> = structure.phrases.iter().map(|p| (p.beat, p.kind)).collect();
         assert_eq!(beats, [(1, 1), (33, 2), (65, 5), (129, 6)]);
-        assert!(structure.masked && !structure.masked_whole);
+        assert!(structure.masked && structure.masked_whole);
         let back = from_file(&structure, &grid, &[], 100.0);
         let kinds: Vec<SectionKind> = back.iter().map(|s| s.kind).collect();
         use SectionKind::{BuildUp, Drop, Intro, Outro};
@@ -733,6 +755,32 @@ mod tests {
 
     /// A fake drop stays one here; analysis files get a drop, or a chorus in
     /// a vocal track.
+    /// A verse before the drop doesn't turn the drops into choruses.
+    #[test]
+    fn a_verse_keeps_the_drops() {
+        let beats = (0..64).map(|i| Beat {
+            bar_position: (i % 4 + 1) as u16,
+            tempo: 17_400,
+            time_ms: i * 345,
+        });
+        let grid = BeatGrid { beats: beats.collect() };
+        let codes = |kinds: &[&str]| {
+            let marks: Vec<_> = kinds
+                .iter()
+                .enumerate()
+                .map(|(i, k)| rofloxbox_library::SectionMark { start: i as f64 * 8.0 * 0.345, kind: (*k).into() })
+                .collect();
+            let written = song_structure(&marks, &grid, None).unwrap();
+            (written.mood, written.phrases.iter().map(|p| p.kind).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            codes(&["Intro", "Verse 1", "Build-up", "Drop", "Break", "Outro"]),
+            (Mood::High, vec![1, 2, 2, 5, 3, 6])
+        );
+        assert_eq!(codes(&["Intro", "Verse 1", "Chorus"]), (Mood::Mid, vec![1, 2, 9]));
+        assert_eq!(codes(&["Intro", "Verse 1", "Verse 2"]).0, Mood::Mid);
+    }
+
     #[test]
     fn a_fake_drop_is_a_drop_elsewhere() {
         let fake = SectionKind::FakeDrop;

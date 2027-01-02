@@ -5,7 +5,7 @@ use rofloxbox_control::input_ports;
 use super::RofLoxBoxApp;
 use super::controller_pictures::{Setup, Sketch, faders, library_card, setup_card};
 use super::hotplug::is_controller;
-use crate::config::DeckSplit;
+use crate::config::{CHANNEL_ORDERS, DeckSplit};
 use crate::controller::{Controller, DjDecks};
 use crate::gui as egui;
 use crate::gui::{Choices as _, Worded as _};
@@ -55,10 +55,10 @@ impl RofLoxBoxApp {
         self.config.back_to_back = on;
         if on {
             self.config.four_before_back_to_back = self.config.four_decks;
-            self.config.four_decks = true;
+            self.config.show_decks(true);
             self.start_back_to_back(ctx);
         } else {
-            self.config.four_decks = self.config.four_before_back_to_back;
+            self.config.show_decks(self.config.four_before_back_to_back);
             self.controllers[1].close();
             self.controllers[1].forget_mapping();
             self.edit_controller(0);
@@ -85,9 +85,17 @@ impl RofLoxBoxApp {
         }
     }
 
-    /// A controller as the pictures show it: its channel faders, and the
-    /// decks they work for a DJ with `decks` (`None`: one DJ, on all).
-    fn sketch(&self, slot: usize, decks: Option<[usize; 2]>) -> Sketch {
+    /// The mixer's four channels from left to right.
+    pub(super) fn set_channel_order(&mut self, order: [usize; 4]) {
+        self.config.channel_order = order;
+        self.share_decks();
+        self.config.save();
+    }
+
+    /// A controller as the pictures show it, with the channels on screen in
+    /// `order`: its channel faders, and the decks they work for a DJ with
+    /// `decks` (`None`: one DJ, on all).
+    fn sketch(&self, slot: usize, order: [usize; 4], decks: Option<[usize; 2]>) -> Sketch {
         use rofloxbox_control::{Action, DeckAction};
         let mapping = self.controllers[slot].mapping();
         let has = |deck| {
@@ -95,7 +103,7 @@ impl RofLoxBoxApp {
         };
         // Two channels until a mapping says there are four.
         let physical: Vec<usize> = if has(2) || has(3) {
-            let order = mapping.channel_order.unwrap_or(self.config.channel_order);
+            let order = mapping.channel_order.unwrap_or(order);
             order.iter().map(|ch| ch.clamp(&1, &4) - 1).collect()
         } else {
             vec![0, 1]
@@ -107,31 +115,31 @@ impl RofLoxBoxApp {
         Sketch { name, faders: faders(&physical, decks) }
     }
 
-    /// What two controllers work with the decks split like `split`.
-    fn split_setup(&self, split: DeckSplit) -> Setup {
-        let sketch = |slot| self.sketch(slot, Some(self.config.dj_decks_split(split, slot)));
+    /// What two controllers work with the decks split like `split` and the
+    /// channels in `order`.
+    fn split_setup(&self, split: DeckSplit, order: [usize; 4]) -> Setup {
+        let sketch = |slot| self.sketch(slot, order, Some(split.decks_in(order, slot)));
         Setup {
-            channels: self.config.channel_order.map(|ch| ch.clamp(1, 4) - 1).to_vec(),
+            channels: order.map(|ch| ch.clamp(1, 4) - 1).to_vec(),
             controllers: vec![sketch(0), sketch(1)],
             crossfader: split.has_crossfaders(),
         }
+    }
+
+    /// What the only controller works, with two or `four` channels in `order`.
+    fn single_setup(&self, four: bool, order: [usize; 4]) -> Setup {
+        let channels = if four { order.map(|ch| ch.clamp(1, 4) - 1).to_vec() } else { vec![0, 1] };
+        Setup { channels, controllers: vec![self.sketch(0, order, None)], crossfader: true }
     }
 
     /// One controller, or two DJs back to back.
     fn mode_choice(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let on = self.config.back_to_back;
         let four = if on { self.config.four_before_back_to_back } else { self.config.four_decks };
-        let single = Setup {
-            channels: if four {
-                self.config.channel_order.map(|ch| ch.clamp(1, 4) - 1).to_vec()
-            } else {
-                vec![0, 1]
-            },
-            controllers: vec![self.sketch(0, None)],
-            crossfader: true,
-        };
-        let both = self.split_setup(self.config.deck_split);
+        let single = self.single_setup(four, self.config.channel_order);
+        let both = self.split_setup(self.config.deck_split, self.config.channel_order);
         let mut wanted = on;
+        ui.label(tr("Controllers"));
         ui.horizontal(|ui| {
             if setup_card(ui, &single, &tr("Single: one controller"), !on)
                 .on_hover_text(tr("One DJ, one controller for all decks"))
@@ -153,6 +161,9 @@ impl RofLoxBoxApp {
 
     /// One controller or two, and which are connected.
     pub(super) fn controller_ports(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // Always there, so that the choices below stay in place.
+        self.channel_order_choice(ui);
+        ui.add_space(4.0);
         self.mode_choice(ui, ctx);
         ui.add_space(4.0);
         if !self.config.back_to_back {
@@ -196,7 +207,7 @@ impl RofLoxBoxApp {
                     tr("The crossfader is off: each DJ has both decks on one side of it"),
                 ),
             ] {
-                let setup = self.split_setup(choice);
+                let setup = self.split_setup(choice, self.config.channel_order);
                 if setup_card(ui, &setup, &name, split == choice).on_hover_text(hover).clicked() {
                     split = choice;
                 }
@@ -206,6 +217,32 @@ impl RofLoxBoxApp {
             self.config.deck_split = split;
             self.share_decks();
             self.config.save();
+        }
+    }
+
+    /// How the mixer's channels are in a row; also above the mixer itself.
+    fn channel_order_choice(&mut self, ui: &mut egui::Ui) {
+        let now = self.config.channel_order;
+        let mut wanted = now;
+        ui.label(tr("Channel order (4 decks)"));
+        ui.horizontal(|ui| {
+            let about = [
+                (tr("3 1 2 4 (as the decks are)"), tr("Left decks on the left, right decks on the right")),
+                (tr("1 2 3 4 (by number)"), tr("Decks 1 and 2 on the left, 3 and 4 on the right")),
+            ];
+            for (order, (name, hover)) in CHANNEL_ORDERS.into_iter().zip(about) {
+                let setup = if self.config.back_to_back {
+                    self.split_setup(self.config.deck_split, order)
+                } else {
+                    self.single_setup(true, order)
+                };
+                if setup_card(ui, &setup, &name, now == order).on_hover_text(hover).clicked() {
+                    wanted = order;
+                }
+            }
+        });
+        if wanted != now {
+            self.set_channel_order(wanted);
         }
     }
 

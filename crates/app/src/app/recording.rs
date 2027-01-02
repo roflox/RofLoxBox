@@ -12,7 +12,7 @@ use anyhow::Result;
 
 use crate::gui::{self as egui, RichText, Ui};
 
-use super::{DECKS, RofLoxBoxApp, WARN};
+use super::{DECKS, RofLoxBoxApp};
 
 /// Default folder: `Music/RofLoxBox Recordings` in the home folder.
 pub fn default_recordings_dir() -> PathBuf {
@@ -182,14 +182,20 @@ impl RofLoxBoxApp {
         let label = match recording {
             Some(r) => {
                 let secs = r.duration().as_secs();
-                format!("REC {}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+                format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
             }
             None => "REC".to_owned(),
         };
         let red = egui::Color32::from_rgb(230, 50, 50);
-        // Room on the left for the red dot.
+        // Room on the left for the red dot, and as wide as with the time.
+        let label = data(format!("    {label}"));
+        let width = |text: Text| {
+            let font = egui::FontId::proportional(12.0);
+            crate::gui::Write::one_line(ui.painter(), text, font, egui::Color32::WHITE).size().x
+        };
+        let padding = 10.0 + (width(keep!("    0:00:00")) - width(label.clone())).max(0.0);
         let mut response =
-            crate::widgets::lit_button(ui, data(format!("    {label}")), recording.is_some(), red);
+            crate::widgets::lit_button_sized(ui, label, recording.is_some(), red, 12.0, padding);
         // The red dot: steady when ready, blinking while recording.
         let lit = match recording {
             Some(r) => r.duration().as_millis() % 1000 < 600,
@@ -204,11 +210,6 @@ impl RofLoxBoxApp {
             red
         };
         ui.painter().circle_filled(dot, 4.5, color);
-        let dropped = recording.map_or(0, |r| r.dropped_frames());
-        if dropped > 0 {
-            ui.label(RichText::new(fill(tr("{} frames lost"), &[&dropped])).small().color(WARN))
-                .on_hover_text(tr("Disk too slow; try another drive"));
-        }
         response = response.on_hover_text(match recording {
             Some(r) => fill(tr("Recording to {}"), &[&r.path().display()]),
             None => fill(tr("Record to {}"), &[&self.recordings_dir().display()]),

@@ -9,6 +9,10 @@
 //! `--tune` searches the settings on the even-numbered tracks; both halves
 //! are scored after.
 //!
+//! `--save=FILE` keeps each track's result; `--against=FILE` lists the
+//! tracks that differ from such a file. `--bars` (with `--list`) prints how
+//! much changes at each bar near a section start.
+//!
 //! Prints, over all tracks: how many reference section starts we have
 //! within a bar, how many drop starts we find (and how many of ours fall
 //! inside a reference build-up: the drop called too early), and the share
@@ -18,8 +22,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use rofloxbox_analysis::beats::{DEFAULT_RANGE, beat_grid};
 use rofloxbox_analysis::structure::{
-    Label, LabelSettings, PhraseInput, PhraseSettings, beat_features, label_phrases, phrase_changes,
-    phrase_measures,
+    Label, LabelSettings, PhraseInput, PhraseSettings, Style, bar_scores, beat_features, phrase_changes,
+    phrase_measures, phrases,
 };
 
 /// One reference track, measured.
@@ -41,7 +45,7 @@ fn kind(name: &str) -> &'static str {
         "Drop" => "Drop",
         "Break" => "Break",
         "Outro" => "Outro",
-        "Verse" => "Verse",
+        "Verse" | "Verse 1" => "Verse",
         "Chorus" => "Chorus",
         _ => "Other",
     }
@@ -55,6 +59,7 @@ fn label_kind(label: Label) -> &'static str {
         Label::Chorus => "Drop",
         Label::Down => "Break",
         Label::Outro => "Outro",
+        Label::Verse => "Verse",
     }
 }
 
@@ -142,14 +147,15 @@ fn prepare(line: &str) -> Result<Track> {
 /// Our sections of a track: (start, kind) per phrase, and the phrase starts.
 fn ours(t: &Track, phrase: &PhraseSettings, label: &LabelSettings) -> Vec<(f64, &'static str)> {
     let Some(input) = &t.input else { return Vec::new() };
-    let changes = phrase_changes(input, phrase);
-    let mut starts = vec![0];
-    starts.extend(changes.iter().map(|c| c.0));
-    let labels = label_phrases(input, &starts, t.beats.len(), label);
-    starts
+    // `PLAIN=1`: without what is usual in the style.
+    let style = if std::env::var_os("PLAIN").is_some() {
+        Style::Other
+    } else {
+        Style::from_beats(t.beats.iter().map(|b| b.0))
+    };
+    phrases(input, t.beats.len(), phrase, label, style)
         .iter()
-        .zip(labels)
-        .map(|(&b, l)| (if b == 0 { 0.0 } else { t.beats[b].0 }, label_kind(l)))
+        .map(|p| (if p.start == 0 { 0.0 } else { t.beats[p.start].0 }, label_kind(p.label)))
         .collect()
 }
 
@@ -380,6 +386,12 @@ fn main() -> Result<()> {
     println!("{} tracks", tracks.len());
 
     let (mut phrase, mut label) = (PhraseSettings::default(), LabelSettings::default());
+    // `--lines=a,b,c`: bonus for starts on 4-, 8- and 16-bar lines.
+    if let Some(lines) = args.iter().find_map(|a| a.strip_prefix("--lines=")) {
+        for (slot, value) in phrase.lines.iter_mut().zip(lines.split(',')) {
+            *slot = value.parse().context("lines")?;
+        }
+    }
     if args.iter().any(|a| a == "--tune") {
         (phrase, label) = tune(&tracks, phrase, label);
         println!("{phrase:?}\n{label:?}");
@@ -392,11 +404,57 @@ fn main() -> Result<()> {
         t
     };
     println!("train (even): {}\ntest (odd):   {}", half(0).text(), half(1).text());
+    let option = |name: &str| args.iter().find_map(|a| a.strip_prefix(name));
+    let before: std::collections::HashMap<String, String> = match option("--against=") {
+        Some(file) => std::fs::read_to_string(file)?
+            .lines()
+            .filter_map(|l| l.split_once('\t').map(|(n, r)| (n.to_owned(), r.to_owned())))
+            .collect(),
+        None => Default::default(),
+    };
+    let mut results = String::new();
+    let (mut better, mut worse, mut same) = (0, 0, 0);
     let mut all = Totals::default();
     for t in &tracks {
         let guess = ours(t, &phrase, &label);
         let s = score(t, &guess);
         all.add(&s);
+        {
+            let bar = t.beats.get(4).map_or(2.0, |b| b.0 - t.beats[0].0);
+            let value = objective(&s);
+            let result = format!("{value:.4}\t{}", timeline(&guess, bar));
+            results += &format!("{}\t{result}\n", t.name);
+            if let Some((was, line)) = before.get(&t.name).and_then(|r| r.split_once('\t')) {
+                let was: f64 = was.parse().unwrap_or(0.0);
+                if value > was + 1e-3 {
+                    better += 1;
+                } else if value < was - 1e-3 {
+                    worse += 1;
+                } else {
+                    same += 1;
+                }
+                if line != timeline(&guess, bar) {
+                    println!(
+                        "\n{} {was:.2} -> {value:.2}\n  ref:    {}\n  before: {line}\n  now:    {}",
+                        t.name,
+                        timeline(&t.truth, bar),
+                        timeline(&guess, bar)
+                    );
+                }
+            }
+            if args.iter().any(|a| a == "--bars")
+                && let Some(input) = &t.input
+            {
+                let starts: Vec<f64> = t.truth.iter().chain(&guess).map(|s| s.0 / bar).collect();
+                let near: Vec<String> = bar_scores(input, &phrase)
+                    .iter()
+                    .map(|&(b, s)| (t.beats[b].0 / bar, s))
+                    .filter(|(at, _)| starts.iter().any(|s| (s - at).abs() < 2.6))
+                    .map(|(at, s)| format!("{at:.0}:{s:+.1}"))
+                    .collect();
+                println!("\n{}\n  {}", t.name, near.join(" "));
+            }
+        }
         if list {
             let bar = t.beats.get(4).map_or(2.0, |b| b.0 - t.beats[0].0);
             println!(
@@ -432,5 +490,11 @@ fn main() -> Result<()> {
         }
     }
     println!("{}", all.text());
+    if !before.is_empty() {
+        println!("against the saved run: {better} better, {worse} worse, {same} the same");
+    }
+    if let Some(file) = option("--save=") {
+        std::fs::write(file, results)?;
+    }
     Ok(())
 }

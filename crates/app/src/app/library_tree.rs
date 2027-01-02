@@ -151,6 +151,12 @@ impl RofLoxBoxApp {
         }
     }
 
+    /// Whether an export, a copy or a cleanup writes to a stick's database.
+    pub(super) fn writing_to_stick(&self) -> bool {
+        let tree = &self.tree;
+        tree.exporting.is_some() || tree.cleaning.is_some() || tree.transfer.is_some()
+    }
+
     /// Adds exports on newly mounted drives, drops those of removed ones,
     /// and finishes an eject. Call every frame.
     pub(super) fn poll_usb(&mut self, ctx: &egui::Context) {
@@ -158,6 +164,7 @@ impl RofLoxBoxApp {
         self.poll_export(ctx);
         self.poll_transfer(ctx);
         self.poll_cleaning(ctx);
+        self.poll_stick_saving(ctx);
         if let Some(ejecting) = &self.tree.ejecting
             && let Ok(result) = ejecting.done.try_recv()
         {
@@ -207,6 +214,7 @@ impl RofLoxBoxApp {
             self.status = Some(tr("An import is running already."));
             return;
         }
+        self.finish_stick_saving(Some(root));
         let Some(library) = self.libraries.iter().find(|l| l.root == root) else { return };
         let name = library.name();
         let all = &library.library;
@@ -255,6 +263,7 @@ impl RofLoxBoxApp {
         };
         let name = node.name.clone();
         self.status = Some(fill(tr("Exporting {} to {}…"), &[&data(&name), &data(volume_name(&root))]));
+        self.finish_stick_saving(Some(&root));
         self.tree.exporting =
             Some(Exporting { root, playlist: name, job: UsbExport::start(request) });
     }
@@ -305,6 +314,7 @@ impl RofLoxBoxApp {
             self.tree.cleanup = None;
         }
         if confirm && let Some(cleanup) = self.tree.cleanup.take() {
+            self.finish_stick_saving(Some(&cleanup.root));
             let (tx, done) = mpsc::channel();
             let root = cleanup.root.clone();
             std::thread::spawn(move || {
@@ -396,6 +406,7 @@ impl RofLoxBoxApp {
     /// Changes the playlists of an export in its `export.pdb` (backed up
     /// before the first change) and reads it again.
     pub(super) fn edit_usb(&mut self, root: &Path, edit: UsbEdit) {
+        self.before_stick_load(root);
         let Some(library) = self.libraries.iter().find(|l| l.root == root) else { return };
         let pdb = library.pdb_path();
         let one_library = library.has_one_library();
@@ -469,13 +480,18 @@ impl RofLoxBoxApp {
 
     fn start_eject(&mut self, root: PathBuf) {
         if self.tree.importing.as_ref().is_some_and(|i| i.root == root)
-            || self.tree.exporting.as_ref().is_some_and(|e| e.root == root)
+            || self.writing_to_stick()
         {
             self.status = Some(tr("Wait for the import or export to finish, then eject."));
             return;
         }
         if self.decks.iter().any(|d| d.is_settling()) {
             self.status = Some(tr("Wait for the track to finish loading, then eject."));
+            return;
+        }
+        if !self.finish_stick_saving(Some(&root)) {
+            // Says what wasn't saved; ejecting again leaves it.
+            self.drop_failed_stick_edits(Some(&root));
             return;
         }
         let (tx, done) = mpsc::channel();
@@ -998,7 +1014,13 @@ fn remove_unused(root: &Path, ids: &[u32]) -> anyhow::Result<(usize, u64)> {
         }
         if !track.analyze_path.is_empty() && !still_used(&track.analyze_path, |t| &t.analyze_path) {
             let dat = root.join(track.analyze_path.trim_start_matches('/'));
-            for extension in ["EXT", "2EX"] {
+            for extension in [
+                "EXT",
+                "2EX",
+                "rofloxbox.json",
+                "DAT.rofloxbox-backup",
+                "EXT.rofloxbox-backup",
+            ] {
                 delete(dat.with_extension(extension), &mut bytes);
             }
             delete(dat, &mut bytes);

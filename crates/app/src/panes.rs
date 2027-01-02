@@ -66,6 +66,10 @@ pub trait Needs {
     fn width(&self, section: Section) -> (f32, f32);
     /// The lowest, the usual and the highest at this width.
     fn height(&self, section: Section, width: f32) -> [f32; 3];
+    /// Left out before all others, and stays out when one of them has to go.
+    fn goes_first(&self, _section: Section) -> bool {
+        false
+    }
     /// Takes room nobody else has use for, across or down.
     fn grows(&self, section: Section, across: bool) -> bool;
     /// All the room is used, also when nothing grows.
@@ -74,19 +78,20 @@ pub trait Needs {
     }
 }
 
-/// Left out first to last when there is no room; those not listed stay.
+/// Left out first to last when there is no room; those not listed stay: the
+/// track and its waveform.
 const LEFT_OUT: [Section; 11] = [
     Section::CueList,
     Section::Memory,
     Section::Key,
     Section::Jump,
     Section::Loop,
-    Section::Overview,
     Section::Fader,
     Section::Functions,
     Section::Transport,
     Section::Tempo,
     Section::Pads,
+    Section::Play,
 ];
 
 /// Where everything is.
@@ -401,14 +406,15 @@ impl Pane {
         // The least important ones go until the rest fits; then those come
         // back that weren't in the way.
         let mut out: Vec<Section> = Vec::new();
-        for section in LEFT_OUT {
+        let (first, rest): (Vec<_>, Vec<_>) = LEFT_OUT.into_iter().partition(|s| needs.goes_first(*s));
+        for section in first.into_iter().chain(rest) {
             if fits(&node) {
                 break;
             }
             out.push(section);
             node = without(&out);
         }
-        for section in out.clone().into_iter().rev() {
+        for section in out.clone().into_iter().rev().filter(|s| !needs.goes_first(*s)) {
             let less: Vec<Section> = out.iter().copied().filter(|s| *s != section).collect();
             let more = without(&less);
             if fits(&more) {
@@ -421,6 +427,16 @@ impl Pane {
         let sections = self.sections();
         placed.left_out = out.into_iter().filter(|s| shown(*s) && sections.contains(s)).collect();
         placed
+    }
+
+    /// Whether `section`, or a pane it is in, was given a size.
+    pub fn is_sized(&self, section: Section) -> bool {
+        match self {
+            Self::One(_) => false,
+            Self::Row(parts) | Self::Column(parts) => parts.iter().any(|part| {
+                part.pane.sections().contains(&section) && (part.size.is_some() || part.pane.is_sized(section))
+            }),
+        }
     }
 
     /// How high it usually is at this width.

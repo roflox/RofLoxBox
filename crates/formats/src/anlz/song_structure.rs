@@ -1,9 +1,13 @@
 //! `PSSI`: phrase analysis ("song structure").
 //!
-//! Newer files XOR the section body with a fixed 19-byte pattern, offset by
-//! the phrase count. Older files mask the whole body; newer ones leave body
-//! bytes 2–7 and 12–13 (zero in every file seen, the lighting bank among
-//! them) unmasked.
+//! On a stick the whole section body is XORed with a fixed 19-byte pattern,
+//! offset by the phrase count, and players undo that for every byte. In the
+//! library on a computer the body is plain, and read as it is: a masked one
+//! shows no phrases there. See [`SongStructure::for_stick`] and
+//! [`SongStructure::for_library`].
+//!
+//! RofLoxBox up to 0.55 masked only part of it (not body bytes 2–7 and
+//! 12–13), in both places; such files are still read.
 
 use super::RawSection;
 use crate::bytes::{u8_at, u16_be_at};
@@ -13,11 +17,11 @@ const MASK: [u8; 19] = [
     0xcb, 0xe1, 0xee, 0xfa, 0xe5, 0xee, 0xad, 0xee, 0xe9, 0xd2, 0xe9, 0xeb, 0xe1, 0xe9, 0xf3, 0xe8,
     0xe9, 0xf4, 0xe1,
 ];
-/// Body bytes that newer files leave unmasked.
+/// Body bytes that partly masked files leave alone.
 const UNMASKED: [std::ops::Range<usize>; 2] = [2..8, 12..14];
 
 /// Masks or unmasks a body (XOR is its own inverse); `whole` masks the
-/// bytes newer files leave alone too.
+/// bytes partly masked files leave alone too.
 pub(super) fn apply_mask(body: &mut [u8], count: u16, whole: bool) {
     for (at, (byte, mask)) in body.iter_mut().zip(MASK.iter().cycle()).enumerate() {
         if whole || !UNMASKED.iter().any(|r| r.contains(&at)) {
@@ -44,9 +48,20 @@ pub struct SongStructure {
     pub unknown: u16,
     /// Whether the body was stored XOR-masked.
     pub masked: bool,
-    /// Whether the mask covered the whole body (older files), not only the
-    /// fields newer files mask.
+    /// Whether the mask covered the whole body, as it should.
     pub masked_whole: bool,
+}
+
+impl SongStructure {
+    /// As it has to be stored on a stick.
+    pub fn for_stick(self) -> Self {
+        Self { masked: true, masked_whole: true, ..self }
+    }
+
+    /// As it has to be stored in the library on a computer.
+    pub fn for_library(self) -> Self {
+        Self { masked: false, masked_whole: false, ..self }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +130,7 @@ pub(super) fn parse(section: &RawSection<'_>) -> Result<SongStructure> {
     let mut body = section.bytes().get(BODY_START..).unwrap_or_default().to_vec();
 
     let masked = u16_be_at(&body, 0)? > MAX_PLAUSIBLE_MOOD;
-    // Newer files leave these bytes unmasked, and they are zero there.
+    // Partly masked files leave these bytes alone, and they are zero there.
     let masked_whole = masked
         && UNMASKED.iter().any(|r| body.get(r.clone()).is_some_and(|b| b.iter().any(|&x| x != 0)));
     if masked {

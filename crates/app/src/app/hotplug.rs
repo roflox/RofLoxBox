@@ -149,7 +149,8 @@ impl RofLoxBoxApp {
                 let mut before = config.view_before_controller.clone().unwrap_or_else(|| {
                     let linked = [config.linked(), config.linked()];
                     let layout = config.deck_layout(four).clone();
-                    crate::layout::SavedView { four, layout, view: config.view(), linked }
+                    let preset = config.presets_used[usize::from(four)].clone();
+                    crate::layout::SavedView { four, layout, view: config.view(), preset, linked }
                 });
                 self.status = Some(fill(tr("{}: layout “{}”"), &[&data(port.clone()), &data(&preset.name)]));
                 self.config.use_view(preset, four);
@@ -158,6 +159,7 @@ impl RofLoxBoxApp {
             }
             None => {
                 let Some(saved) = self.config.view_before_controller.take() else { return };
+                self.config.presets_used[usize::from(saved.four)] = saved.preset;
                 *self.config.deck_layout_mut(saved.four) = saved.layout;
                 self.config.set_view(saved.view);
                 let [before, after] = saved.linked;

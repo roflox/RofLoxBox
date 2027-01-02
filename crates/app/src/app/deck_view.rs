@@ -152,7 +152,7 @@ impl RofLoxBoxApp {
         set_button_scale(self.config.prefs.button_scale);
         set_ring_scale(self.config.prefs.tempo_display_scale);
         let layout = self.config.shown_layout();
-        let (sizes, inner) = (Sizes { layout }, width - 2.0 * FRAME);
+        let (sizes, inner) = (Sizes { layout, keep_overview: false, controller: false }, width - 2.0 * FRAME);
         let waveforms = self.config.show_waveforms;
         let shown = |s| layout.section_shown(s) && (waveforms || s != Section::Waveform);
         let height = layout.panes.usual_height(inner, base(f32::from(layout.gap)), &sizes, &shown);
@@ -171,9 +171,12 @@ impl RofLoxBoxApp {
         let four = self.config.four();
         let layout = self.config.shown_layout().clone();
         let editing = self.editing_layout;
+        // While editing its lines can be dragged; a height set there counts.
+        let keep_overview = self.config.keep_overview && !editing && !layout.panes.is_sized(Section::Overview);
+        let controller = self.controllers[self.config.dj_of(index)].port().is_some();
         let mirror = mirror && layout.mirror;
         let (whole, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-        let sizes = Sizes { layout: &layout };
+        let sizes = Sizes { layout: &layout, keep_overview, controller };
         let place = |area| {
             let waveforms = self.config.show_waveforms;
             let shown = |s| layout.section_shown(s) && (waveforms || s != Section::Waveform);
@@ -1116,6 +1119,8 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
     match element {
         // Drawn as sections.
         E::Waveform | E::CueList => {}
+        // With the overview.
+        E::SectionLabels => {}
         // In the track's bar.
         E::Header | E::Title | E::Info => {}
         E::Overview => {
@@ -1123,8 +1128,12 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             let width = place.width();
             // Below it the sections as labels to click, and with stems which
             // parts of the track have them (room kept without them, so every
-            // deck looks the same). Without the labels where it is low.
-            let labels_height = if place.height() < 46.0 { 0.0 } else { (place.height() * 0.28).clamp(15.0, 20.0) };
+            // deck looks the same).
+            let labels_height = if p.layout.is_shown(E::SectionLabels) {
+                (place.height() * 0.28).clamp(super::deck_sizes::SECTION_LABELS - 4.0, 20.0)
+            } else {
+                0.0
+            };
             let strip_height = 3.0;
             let below = strip_height + 2.0 + if labels_height > 0.0 { labels_height + 2.0 } else { 0.0 };
             let height = place.height() - below;

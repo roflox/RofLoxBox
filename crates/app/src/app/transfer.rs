@@ -118,6 +118,7 @@ impl RofLoxBoxApp {
                     analysis: self.config.prefs.analysis,
                     own_phrases: !self.config.prefs.file_sections,
                 };
+                self.finish_stick_saving(Some(&root));
                 self.status = Some(fill(tr("Copying {} track(s) to {}…"), &[&tracks.len(), &name]));
                 self.tree.transfer = Some(Transfer {
                     target: Target::Usb(root, playlist),

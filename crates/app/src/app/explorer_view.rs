@@ -418,8 +418,10 @@ impl RofLoxBoxApp {
         let options = TableOptions {
             selected: self.selected,
             selected_position: None,
+            reveal_position: self.range_end(),
             reveal_selected: std::mem::take(&mut self.reveal_selected),
             loaded: &loaded,
+            played: &self.played_files,
             draggable: true,
             marked: &self.marked,
             editable_rating: false,

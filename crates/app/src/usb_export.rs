@@ -434,7 +434,14 @@ pub(crate) fn write_analysis(
         }
     };
     std::fs::write(&dat_path, dat.to_bytes())?;
-    if let Some(ext) = ext {
+    if let Some(mut ext) = ext {
+        // Paths in the computer's library start with `?`, a stick's don't.
+        let library = file_path.starts_with('?');
+        for section in &mut ext.sections {
+            if let Section::SongStructure(s) = section {
+                *s = if library { s.clone().for_library() } else { s.clone().for_stick() };
+            }
+        }
         std::fs::write(dat_path.with_extension("EXT"), ext.to_bytes())?;
     }
     if let Some(two_ex) = two_ex {
@@ -445,7 +452,7 @@ pub(crate) fn write_analysis(
 
 /// rekordbox's analysis with the new path, the collection's cues and, when
 /// it differs from rekordbox's, the collection's beat grid.
-fn rekordbox_analysis(
+pub(crate) fn rekordbox_analysis(
     mut dat: AnlzFile,
     ext: Option<AnlzFile>,
     two_ex: Option<AnlzFile>,
@@ -462,12 +469,11 @@ fn rekordbox_analysis(
     };
     let grid = collection_grid(track);
     let original_grid = dat.beat_grid().cloned();
-    let original_cues: Vec<AnlzCue> = ext
-        .iter()
-        .chain([&dat])
-        .flat_map(AnlzFile::cue_lists)
-        .flat_map(|l| l.cues.clone())
-        .collect();
+    // The extended lists first: only they have names and colours.
+    let mut lists: Vec<&CueList> =
+        ext.iter().chain([&dat]).flat_map(AnlzFile::cue_lists).collect();
+    lists.sort_by_key(|l| !l.extended);
+    let original_cues: Vec<AnlzCue> = lists.iter().flat_map(|l| l.cues.clone()).collect();
     let set_path = |file: &mut AnlzFile| {
         for section in &mut file.sections {
             if let Section::Path(path) = section {
@@ -703,6 +709,9 @@ fn collection_cues(track: &CollectionTrack, original: &[AnlzCue]) -> (CueList, C
             trailer: Vec::new(),
         });
         let mut entry = entry;
+        if entry.comment.is_none() {
+            entry.comment = Some(cue.name.clone());
+        }
         if let (Some(_), Some(rgb)) = (hot_cue, cue.color)
             && recolored(entry.hot_cue_color, rgb)
         {

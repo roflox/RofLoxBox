@@ -417,10 +417,15 @@ pub struct TableOptions<'a> {
     pub selected: Option<u32>,
     /// The selected row's position, for duplicates (`None`: first copy).
     pub selected_position: Option<usize>,
+    /// The row to scroll to instead of the selected one: where a selected
+    /// range goes to.
+    pub reveal_position: Option<usize>,
     /// Scroll so the selected row is visible (after the controller moved it).
     pub reveal_selected: bool,
     /// Track loaded on each deck, for the `[1]` markers.
     pub loaded: &'a [Option<u32>],
+    /// Files played since the app started; their rows are green.
+    pub played: &'a std::collections::HashSet<std::path::PathBuf>,
     /// Rows can be dragged; the list sets what they carry when
     /// [`TableOutput::drag_started`] says so.
     pub draggable: bool,
@@ -487,7 +492,11 @@ pub fn track_table(
             .position(|r| r.id == s && Some(r.position) == options.selected_position)
             .or_else(|| rows.iter().position(|r| r.id == s))
     });
-    if let Some(row) = selected_row.filter(|_| options.reveal_selected) {
+    let reveal_row = options
+        .reveal_position
+        .and_then(|at| rows.iter().position(|r| r.position == at))
+        .or(selected_row);
+    if let Some(row) = reveal_row.filter(|_| options.reveal_selected) {
         table = table.scroll_to_row(row, None);
     }
     table
@@ -573,6 +582,7 @@ pub fn track_table(
                     options.marked.contains(&row.position)
                 };
                 table_row.set_selected(highlighted);
+                let played = options.played.contains(row.path.as_path());
                 table_row.cell(|ui| {
                     let texture = row
                         .artwork
@@ -588,6 +598,9 @@ pub fn track_table(
                 });
                 for &column in &shown {
                     table_row.cell(|ui| {
+                        if played {
+                            ui.visuals_mut().override_text_color = Some(played_color(ui.visuals().dark_mode));
+                        }
                         if column == TrackColumn::Preview {
                             let rect = ui.max_rect().shrink2(vec2(1.0, 2.0));
                             let preview = row
@@ -689,6 +702,11 @@ pub fn track_table(
             });
         });
     output
+}
+
+/// The text of tracks already played.
+fn played_color(dark: bool) -> Color32 {
+    if dark { Color32::from_rgb(95, 205, 120) } else { Color32::from_rgb(20, 125, 50) }
 }
 
 /// A small triangle pointing down (descending) or up.
@@ -815,8 +833,10 @@ mod tests {
                     let options = TableOptions {
                         selected: None,
                         selected_position: None,
+                        reveal_position: None,
                         reveal_selected: false,
                         loaded: &[],
+                        played: &Default::default(),
                         draggable: true,
                         marked: &marked,
                         editable_rating: false,

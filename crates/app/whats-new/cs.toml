@@ -1,6 +1,16 @@
 # Co je nového, česky: see en.toml.
 
 [[version]]
+number = 56
+items = [
+    "Změny sekcí, cue bodů a beat gridu u skladby z flashky se uloží na flashku",
+    "Knihovna: zahrané skladby jsou zelené; Shift + nahoru či dolů vybere víc skladeb",
+    "Vaše sekce se v rekordboxu ukážou jako fráze, po příštím uložení do něj",
+    "Nová předvolba rozložení B2B; křivky v deccích zůstanou vysoké, i když zvětšíte knihovnu",
+    "Drum & bassové skladby mají před prvním dropem build-up a sloku",
+]
+
+[[version]]
 number = 55
 items = [
     "EXPORT, rozložení na přípravu skladeb, s jedním deckem nebo dvěma: Předvolby rozložení",

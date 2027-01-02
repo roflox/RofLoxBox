@@ -34,7 +34,8 @@ or ads.
 [Stems](#stems) · [Library](#library) · [Layout editing](#layout-editing) ·
 [Controllers](#controllers-and-keyboard) · [B2B](#back-to-back-b2b-very-experimental) ·
 [Recording and EDIT](#recording-and-edit-mode-work-in-progress) ·
-[Building](#building-and-running)
+[Building](#building-and-running) ·
+[Feature requests](#feature-requests-and-bugs)
 
 ## Disclaimer: back up your rekordbox library first
 
@@ -69,7 +70,9 @@ shows once after an update.
 
 Pick a ready-made layout, for two or four decks, and make it yours from there.
 The first start shows each one with example tracks loaded; later they are
-under **Layout presets** in the top bar.
+under **Layout presets** in the top bar, with a check mark by the one in use.
+Changing between two and four decks keeps the layout and always the same
+buttons; sections you moved for that many decks stay where you put them.
 
 Coming from rekordbox? The layout **rekordbox-like** puts things where you are
 used to them, and the skin of the same name has the colors to go with it.
@@ -121,7 +124,10 @@ saves it as a file for others, **Import a skin…** adds one you got.
   Stems modes, as on rekordbox-compatible controllers.
 - Drag a running waveform to scrub: the deck stops under the mouse and plays
   on from there when you let go. Zoom from half a second to a minute.
-- The track overview runs across the whole deck, at its top.
+- The track overview runs across the whole deck, at its top, and keeps its
+  height and its section labels when the library is made higher: the rest
+  gives way first (with a controller connected, CUE and Play before all
+  others). **Layout** has switches for both.
 
 ### Sections
 
@@ -130,6 +136,8 @@ saves it as a file for others, **Import a skin…** adds one you got.
 - Every track is split into **sections** (intro, build-up, drop, break,
   outro), shown on the waveforms and as labels under the overview. They
   are worked out in the background, once per track, from its beat grid.
+  Drum & bass (by tempo, about 158–182 BPM) has its own rules: a build-up
+  before the first drop, and a verse before that.
 - **Click** a section to play from its start. **Shift-click** queues it:
   when the section playing ends, the deck jumps there, right on the beat.
   Queue several to play them in that order; a number shows how often a
@@ -145,7 +153,8 @@ saves it as a file for others, **Import a skin…** adds one you got.
   Cmd/Ctrl-click its pad. Cue templates have colors for hot and memory cues too.
   They are rekordbox's colors, so they stay the same there.
 - Sections go into the analysis files when saving into rekordbox's library
-  and exporting to USB, so CDJs and rekordbox show them as phrases.
+  and exporting to USB, as phrases for rekordbox and CDJs. rekordbox shows
+  phrases only for tracks in its own library, not for ones opened from a stick.
   Sections already in a track's analysis files, on a USB stick too, are used
   as they are; **Settings → Analysis → Sections** can have RofLoxBox work
   them out for every track instead; sections you set by
@@ -207,6 +216,10 @@ saves it as a file for others, **Import a skin…** adds one you got.
 - Add folders or files (or drop them on the window, or straight into a
   playlist), make playlists and folders, drag tracks onto playlists, edit
   tags, ratings and colours.
+- Select several tracks with Shift + up or down (Page Up/Down, Home and End
+  too), Shift-click, or Cmd/Ctrl-click for single ones.
+- Tracks played for 30 seconds with the channel fader up are green in the
+  lists until the app closes, and go into the day's playlist under HISTORY.
 - **Saving into rekordbox** (off until you turn it on; read the disclaimer
   above first): changes made in RofLoxBox, deletions and sections
   included, go into rekordbox's library and analysis files. If rekordbox
@@ -218,6 +231,10 @@ saves it as a file for others, **Import a skin…** adds one you got.
   playlists to a stick for CDJs and XDJs. `export.pdb`, `exportExt.pdb`, the
   analysis files and the settings files are written byte-identical to
   rekordbox's.
+- **Edits on a stick**: sections, cues and the beat grid changed on a track
+  loaded straight from a stick are saved into its analysis files there, a
+  second after the last change. The files from before stay beside them as
+  `.rofloxbox-backup`. The stick's OneLibrary isn't changed.
 - The track lists show each track's cover and a **Preview** column: the
   whole waveform with its hot cues and memory cues. Columns can be chosen,
   moved and sorted.
@@ -326,6 +343,10 @@ pictures show which fader on which controller moves which one on screen.
 
 <p align="center"><img src="docs/screenshots/b2b.png" alt="The Controller window: pictures of one controller or two, how the decks are split, and each DJ's half of the library" width="500"></p>
 
+- The layout preset **B2B** is for this: like Simple, without what the
+  controllers have (CUE, Play, pads, the beat grid button, the mixer's master section).
+- **Channel order** of the mixer, 3 1 2 4 or 1 2 3 4: the first choice there,
+  and also right above the mixer.
 - **Split the decks** top / bottom (1+2 and 3+4, a crossfader for each DJ)
   or left / right (1+3 and 2+4, crossfader off).
 - **The library is in two halves**, each with its own playlist, search and
@@ -498,6 +519,12 @@ The icon is `packaging/icon.svg`; `packaging/make-icons.sh` renders the
 - `crates/audio` (`rofloxbox-audio`): decoding and the real-time mixer
 - `crates/control` (`rofloxbox-control`): MIDI input, mappings, learn mode
 - `crates/app` (`rofloxbox-app`): the desktop application
+
+## Feature requests and bugs
+
+Pull requests are not accepted. If you want a feature, or something doesn't
+work, please [open an issue](https://github.com/RofLox/RofLoxBox/issues) and
+describe it there.
 
 ## Support me
 

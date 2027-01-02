@@ -38,6 +38,7 @@ mod screen_layout;
 mod sections;
 mod skin;
 mod stems;
+mod stick_edits;
 mod tour;
 mod update;
 mod usb_export;

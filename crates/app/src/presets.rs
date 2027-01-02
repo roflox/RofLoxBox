@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{BeforeExport, Config, Preferences};
 use crate::lang::{Text, data, fill, keep, tr};
-use crate::layout::{DeckLayout, LayoutPreset};
+use crate::layout::{DeckLayout, LayoutPreset, ViewSettings};
 use crate::own_skins::Look;
 use crate::skin::Skin;
 
@@ -345,7 +345,10 @@ impl Config {
         let before = (self.view(), self.linked());
         // EXPORT has layouts of its own: the others are there afterwards.
         match preset.view.as_ref().map_or(self.export_decks, |v| v.export_decks) {
-            0 => *self.deck_layout_mut(four) = preset.layout,
+            0 => {
+                self.presets_used[usize::from(four)] = preset.key();
+                *self.deck_layout_mut(four) = preset.layout;
+            }
             _ if preset.id == EXPORT_VIEW => self.layout_export = [1, 2].map(DeckLayout::prepare),
             decks => self.layout_export[usize::from(decks.min(2)) - 1] = preset.layout,
         }
@@ -360,6 +363,62 @@ impl Config {
             let linked = [before.1, self.linked()];
             self.before_export = Some(Box::new(BeforeExport { view: before.0, linked }));
         }
+    }
+
+    /// Two or four decks, in the layout used until now and always with the
+    /// same buttons. An arrangement made by hand for that many decks stays.
+    pub fn show_decks(&mut self, four: bool) {
+        if std::mem::replace(&mut self.four_decks, four) == four {
+            return;
+        }
+        let (to, there) = (LayoutPreset::built_in(four), self.deck_layout(four));
+        let given = if four { &self.given_four } else { &self.given_two };
+        let own = self.layout_presets.iter();
+        let unchanged = to.iter().chain(own).map(|p| &p.layout).chain(given).any(|l| l.same_as(there));
+        let now = self.deck_layout(!four).clone();
+        // A preset can be a little different for that many decks.
+        let same = LayoutPreset::built_in(!four).iter().position(|p| p.layout.same_as(&now));
+        let layout = same.map_or(now, |i| to[i].layout.clone());
+        self.presets_used[usize::from(four)] = self.presets_used[usize::from(!four)].clone();
+        if !unchanged {
+            self.deck_layout_mut(four).show_same_as(&layout);
+            return;
+        }
+        *(if four { &mut self.given_four } else { &mut self.given_two }) = Some(layout.clone());
+        *self.deck_layout_mut(four) = layout;
+    }
+
+    /// The preset on screen (its [`LayoutPreset::key`]), and whether
+    /// something in it was changed since.
+    pub fn preset_in_use(&self) -> Option<(String, bool)> {
+        let (exporting, view) = (self.exporting(), self.view());
+        let chosen = match exporting {
+            Some(_) => EXPORT_VIEW,
+            None => &self.presets_used[usize::from(self.four_decks)],
+        };
+        let fits = |preset: &LayoutPreset| {
+            let layout = match exporting {
+                Some(decks) if preset.id == EXPORT_VIEW => &DeckLayout::prepare(decks),
+                _ => &preset.layout,
+            };
+            // EXPORT is the same one with one deck or two.
+            let same_view = |v: &ViewSettings| {
+                let decks = if preset.id == EXPORT_VIEW { exporting.unwrap_or(1) } else { v.export_decks };
+                ViewSettings { export_decks: decks, ..v.clone() }.matches(&view)
+            };
+            layout.same_as(self.shown_layout()) && preset.view.as_ref().is_none_or(same_view)
+        };
+        let mut all = LayoutPreset::built_in(self.four_decks);
+        all.extend(self.layout_presets.iter().cloned());
+        // Of two that are the same, the one chosen.
+        all.sort_by_key(|p| p.key() != chosen);
+        let fitting = all.iter().find(|p| fits(p)).map(|p| (p.key(), false));
+        // None known, as in older settings: the one the decks are from.
+        let from = || {
+            let chosen = all.first().filter(|p| p.key() == chosen);
+            chosen.or_else(|| all.iter().find(|p| p.layout.same_as(self.shown_layout())))
+        };
+        fitting.or_else(|| from().map(|p| (p.key(), true)))
     }
 
     /// From EXPORT back to the view before it, with its shortcuts and skin.
@@ -588,6 +647,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::DeckElement;
 
     fn view(name: &str, links: ViewLinks) -> LayoutPreset {
         LayoutPreset { name: name.into(), links, ..LayoutPreset::built_in(false).remove(0) }.own()
@@ -632,6 +692,74 @@ mod tests {
         config.leave_export();
         assert!(config.four() && config.view() == view && *config.shown_layout() == four);
         assert_eq!(config.prefs.keys, club);
+    }
+
+    #[test]
+    fn the_number_of_decks_keeps_the_preset() {
+        let preset = |id: &str, four| LayoutPreset::built_in(four).into_iter().find(|p| p.id == id).unwrap();
+        let mut config = Config::default();
+        config.use_view(preset("classic", true), true);
+        config.use_view(preset("advanced", false), false);
+        config.show_decks(true);
+        assert!(config.layout_four.same_as(&preset("advanced", true).layout));
+        assert_eq!(config.preset_in_use(), Some(("advanced".into(), false)));
+        // One that differs a little for four.
+        config.show_decks(false);
+        config.use_view(preset("stack", false), false);
+        config.show_decks(true);
+        assert!(config.layout_four.same_as(&preset("stack", true).layout));
+        // Changed for two: four follow, with every later change.
+        config.show_decks(false);
+        for element in [DeckElement::Title, DeckElement::Slip] {
+            config.layout_two.set_shown(element, false);
+            assert_eq!(config.preset_in_use(), Some(("stack".into(), true)));
+            let two = config.layout_two.clone();
+            config.show_decks(true);
+            assert!(config.layout_four.same_as(&two), "{element:?}");
+            config.show_decks(false);
+            assert!(config.layout_two.same_as(&two), "{element:?}");
+        }
+        // Changed for both: each keeps its arrangement, with the same buttons,
+        // also in the saved settings.
+        config.show_decks(true);
+        config.layout_four.gap = 20;
+        let panes = config.layout_four.panes.clone();
+        let mut config: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        config.show_decks(false);
+        assert_ne!(config.layout_two.gap, 20);
+        config.use_view(preset("simple", false), false);
+        config.show_decks(true);
+        assert_eq!((config.layout_four.gap, &config.layout_four.panes), (20, &panes));
+        for element in DeckElement::GROUPS.iter().flat_map(|(_, elements)| elements.iter()) {
+            assert_eq!(config.layout_four.is_shown(*element), config.layout_two.is_shown(*element), "{element:?}");
+        }
+        assert_eq!(config.preset_in_use(), Some(("simple".into(), true)));
+    }
+
+    #[test]
+    fn the_preset_in_use_is_known() {
+        let mut config = Config::default();
+        assert_eq!(config.preset_in_use(), Some(("simple".into(), false)));
+        // Hidden and shown again: as it was.
+        for shown in [false, true] {
+            config.layout_two.set_shown(DeckElement::Title, shown);
+            assert_eq!(config.preset_in_use(), Some(("simple".into(), !shown)));
+        }
+        // One's own with the same layout: the one chosen.
+        config.layout_presets.push(view("Club", ViewLinks::default()));
+        config.use_view(named(&config, "Club"), false);
+        assert_eq!(config.preset_in_use(), Some(("own:Club".into(), false)));
+        config.use_view(named(&config, "EXPORT"), false);
+        for decks in [1, 2] {
+            config.export_decks = decks;
+            assert_eq!(config.preset_in_use(), Some((EXPORT_VIEW.into(), false)));
+        }
+        config.leave_export();
+        config.layout_presets.clear();
+        config.show_mixer = false;
+        assert_eq!(config.preset_in_use(), Some(("simple".into(), true)), "the one chosen is gone");
+        config.layout_two.gap = 20;
+        assert_eq!(config.preset_in_use(), None);
     }
 
     #[test]

@@ -28,10 +28,13 @@ impl RofLoxBoxApp {
                 let (a, b) = (from.min(to), from.max(to));
                 self.marked = rows[a..=b].iter().map(|r| r.1).collect();
                 // The anchor stays where the range started.
+                self.selected_position = Some(rows[from].1);
+                self.range = Some((rows[from].1, position));
                 self.focus = Focus::Tracks;
                 return;
             }
         }
+        self.range = None;
         if modifiers.command {
             if self.marked.is_empty()
                 && let Some(current) = self.selected_position
@@ -46,6 +49,28 @@ impl RofLoxBoxApp {
         }
         (self.selected, self.selected_position) = (Some(id), Some(position));
         self.focus = Focus::Tracks;
+    }
+
+    /// Where the range selected with Shift goes to, while it is selected.
+    pub(super) fn range_end(&self) -> Option<usize> {
+        let (start, end) = self.range?;
+        (self.selected_position == Some(start) && self.marked.contains(&end)).then_some(end)
+    }
+
+    /// Shift with the arrows: the selection goes `steps` rows further, or
+    /// back toward the row it started at.
+    fn stretch_selection(&mut self, steps: i32) {
+        let rows = self.visible_rows();
+        let Some(range) = stretched(&rows, self.selected, self.selected_position, self.range_end(), steps) else {
+            // Nothing selected yet.
+            self.browse(steps);
+            return;
+        };
+        let (from, to) = range;
+        self.marked = rows[from.min(to)..=from.max(to)].iter().map(|r| r.1).collect();
+        (self.selected, self.selected_position) = (Some(rows[from].0), Some(rows[from].1));
+        self.range = Some((rows[from].1, rows[to].1));
+        self.reveal_selected = true;
     }
 
     /// The selected tracks in list order (each once).
@@ -66,6 +91,7 @@ impl RofLoxBoxApp {
     pub(super) fn select_all(&mut self) {
         let rows = self.visible_rows();
         self.marked = rows.iter().map(|r| r.1).collect();
+        self.range = None;
         if let Some(&(id, position)) = rows.first() {
             (self.selected, self.selected_position) = (Some(id), Some(position));
         }
@@ -249,6 +275,7 @@ impl RofLoxBoxApp {
                     return;
                 }
                 self.mark_double(deck, id, false);
+                self.before_stick_load(root);
                 let Some(library) = self.libraries.iter().find(|l| &l.root == root) else { return };
                 let Some(track) = library.library.track(id) else { return };
                 self.decks[deck].start_load(track, library, ctx);
@@ -276,7 +303,8 @@ impl RofLoxBoxApp {
 
     /// Library keys, when no text field is being typed in: arrows browse
     /// (up/down move, left goes to the playlists or folders, right to the
-    /// tracks), Page Up/Down and Home/End jump, Cmd/Ctrl+A selects all.
+    /// tracks), Page Up/Down and Home/End jump, with Shift they select the
+    /// tracks on the way, Cmd/Ctrl+A selects all.
     pub(super) fn library_keys(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
             return;
@@ -294,6 +322,11 @@ impl RofLoxBoxApp {
             (Key::End, 100_000),
         ];
         for (key, steps) in steps {
+            // (Without Shift asked for, a key counts with it too.)
+            let tracks = self.focus == Focus::Tracks;
+            if tracks && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, key)) {
+                self.stretch_selection(steps);
+            }
             if pressed(key) {
                 self.browse(steps);
             }
@@ -304,5 +337,48 @@ impl RofLoxBoxApp {
         if pressed(Key::ArrowRight) {
             self.focus = Focus::Tracks;
         }
+    }
+}
+
+/// The rows (by their place in `rows`) a selection starts at and goes to
+/// after `steps` more; `None` when the selected track isn't in the list.
+/// Rows are ids with positions; `end` is the position it goes to now.
+fn stretched(
+    rows: &[(u32, usize)],
+    selected: Option<u32>,
+    position: Option<usize>,
+    end: Option<usize>,
+    steps: i32,
+) -> Option<(usize, usize)> {
+    let id = selected?;
+    let from = rows
+        .iter()
+        .position(|&(row, at)| row == id && Some(at) == position)
+        .or_else(|| rows.iter().position(|r| r.0 == id))?;
+    let now = end.and_then(|end| rows.iter().position(|r| r.1 == end)).unwrap_or(from);
+    let to = (now as i64 + i64::from(steps)).clamp(0, rows.len() as i64 - 1) as usize;
+    Some((from, to))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_and_arrows_stretch_the_selection() {
+        // Sorted, so positions aren't in order; track 7 is there twice.
+        let rows = [(7, 4), (5, 0), (7, 2), (9, 1), (3, 3)];
+        // Down twice, then back up past the start.
+        assert_eq!(stretched(&rows, Some(7), Some(2), None, 1), Some((2, 3)));
+        assert_eq!(stretched(&rows, Some(7), Some(2), Some(1), 1), Some((2, 4)));
+        assert_eq!(stretched(&rows, Some(7), Some(2), Some(1), -1), Some((2, 2)));
+        assert_eq!(stretched(&rows, Some(7), Some(2), Some(2), -1), Some((2, 1)));
+        // It stops at the ends.
+        assert_eq!(stretched(&rows, Some(7), Some(2), None, 100_000), Some((2, 4)));
+        assert_eq!(stretched(&rows, Some(7), Some(2), None, -10), Some((2, 0)));
+        // Nothing selected, or not in this list.
+        assert_eq!(stretched(&rows, None, None, None, 1), None);
+        assert_eq!(stretched(&rows, Some(8), Some(0), None, 1), None);
+        assert_eq!(stretched(&[], Some(8), Some(0), None, 1), None);
     }
 }

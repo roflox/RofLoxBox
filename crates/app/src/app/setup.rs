@@ -477,6 +477,7 @@ impl RofLoxBoxApp {
     fn show_setup_view(&mut self, i: usize) {
         for four in [false, true] {
             let Some((preset, _)) = LayoutPreset::choices(four).into_iter().nth(i) else { return };
+            self.config.presets_used[usize::from(four)] = preset.key();
             *self.config.deck_layout_mut(four) = preset.layout;
             if let Some(view) = preset.view {
                 self.config.set_view(view);

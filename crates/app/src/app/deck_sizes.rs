@@ -27,6 +27,10 @@ pub(super) const BIG_TRACK: f32 = 92.0;
 
 pub(super) struct Sizes<'a> {
     pub layout: &'a DeckLayout,
+    /// The whole-track waveform keeps its height in a low deck.
+    pub keep_overview: bool,
+    /// A controller works the deck: CUE and Play are the first to go.
+    pub controller: bool,
 }
 
 /// The controls of a section that are shown.
@@ -133,6 +137,10 @@ impl Needs for Sizes<'_> {
         [least, usual, if self.layout.filled { most } else { usual }]
     }
 
+    fn goes_first(&self, section: Section) -> bool {
+        section == Section::Play && self.controller
+    }
+
     fn grows(&self, section: Section, across: bool) -> bool {
         match section {
             Section::Track | Section::Overview => across || self.layout.filled,
@@ -222,7 +230,12 @@ impl Sizes<'_> {
             Section::Track if !self.layout.filled && width >= NARROW_TRACK => [24.0, BIG_TRACK, BIG_TRACK],
             Section::Track if width < NARROW_TRACK => [24.0, 62.0, 64.0],
             Section::Track => [24.0, 46.0, 48.0],
-            Section::Overview => [26.0, 68.0, 86.0],
+            Section::Overview => {
+                // The labels below it always have their room.
+                let labels = if self.layout.is_shown(DeckElement::SectionLabels) { SECTION_LABELS } else { 0.0 };
+                let usual = 48.0 + labels;
+                [if self.keep_overview { usual } else { 26.0 + labels }, usual, usual + 18.0]
+            }
             Section::Waveform => [40.0, 110.0, f32::INFINITY],
             Section::CueList => [base(60.0), base(130.0), f32::INFINITY],
             Section::Jump if self.jump_stacked() => [44.0, 60.0, 84.0].map(|h| base(h) + pads),
@@ -261,6 +274,9 @@ impl Sizes<'_> {
     }
 }
 
+/// What the section labels take, with the gap above them.
+pub(super) const SECTION_LABELS: f32 = 20.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,7 +297,7 @@ mod tests {
         for four in [false, true] {
             for preset in LayoutPreset::built_in(four) {
                 let layout = &preset.layout;
-                let sizes = Sizes { layout };
+                let sizes = Sizes { layout, keep_overview: true, controller: false };
                 let size = match preset.id {
                     // As wide as the window.
                     "export" => vec2(1240.0, 330.0),
@@ -296,13 +312,105 @@ mod tests {
         }
     }
 
+    /// The library pulled up: the waveform stays as it is, the rest gives
+    /// way, and the beat grid button is still there.
+    #[test]
+    fn the_waveform_keeps_its_height_in_a_low_deck() {
+        for preset in LayoutPreset::built_in(true).iter().filter(|p| !["export", "stack"].contains(&p.id)) {
+            let layout = &preset.layout;
+            let height = |keep_overview, high| {
+                let rect = Rect::from_min_size(Pos2::ZERO, vec2(650.0, high));
+                let sizes = Sizes { layout, keep_overview, controller: false };
+                let placed = layout.panes.place(rect, 6.0, false, &sizes, &|s| layout.section_shown(s));
+                assert!(!placed.left_out.contains(&Section::Functions), "{}", preset.name);
+                placed.sections.iter().find(|(s, _)| *s == Section::Overview).map(|(_, r)| r.height().round())
+            };
+            for high in [420.0, 330.0, 270.0, 230.0] {
+                assert!(height(true, high) >= Some(68.0), "{} {high}", preset.name);
+            }
+            // Switched off, it gives way too where it is tight.
+            assert!(preset.id != "advanced" || height(false, 230.0) < Some(60.0), "{:?}", height(false, 230.0));
+        }
+    }
+
+    /// With hardly any room the track and its waveform are what is left.
+    #[test]
+    fn the_track_and_its_waveform_go_last() {
+        for preset in LayoutPreset::built_in(false).iter().filter(|p| p.id != "export") {
+            let layout = &preset.layout;
+            let left = |high| {
+                let sizes = Sizes { layout, keep_overview: true, controller: false };
+                let rect = Rect::from_min_size(Pos2::ZERO, vec2(650.0, high));
+                let placed = layout.panes.place(rect, 6.0, false, &sizes, &|s| layout.section_shown(s));
+                let mut left: Vec<Section> = placed.sections.iter().map(|(s, _)| *s).collect();
+                left.sort_by_key(|s| *s != Section::Track);
+                left
+            };
+            assert_eq!(left(100.0), [Section::Track, Section::Overview], "{}", preset.name);
+        }
+    }
+
+    /// CUE and Play are on the controller, if there is one; without it they
+    /// stay longest.
+    #[test]
+    fn cue_and_play_go_first_with_a_controller() {
+        for preset in LayoutPreset::built_in(false).iter().filter(|p| p.id != "export") {
+            let layout = &preset.layout;
+            let out = |controller, high: u16| {
+                let sizes = Sizes { layout, keep_overview: true, controller };
+                let rect = Rect::from_min_size(Pos2::ZERO, vec2(650.0, f32::from(high)));
+                layout.panes.place(rect, 6.0, false, &sizes, &|s| layout.section_shown(s)).left_out
+            };
+            assert_eq!(out(true, 420), [], "{}", preset.name);
+            for high in (100..420).rev() {
+                let (with, without) = (out(true, high), out(false, high));
+                if layout.section_shown(Section::Play) {
+                    assert!(with.is_empty() || with.contains(&Section::Play), "{} {high}: {with:?}", preset.name);
+                }
+                // No more of the others go because of it.
+                let others = with.iter().filter(|s| **s != Section::Play).count();
+                assert!(others <= without.len(), "{} {high}: {with:?}, {without:?}", preset.name);
+            }
+        }
+        let layout = &DeckLayout::advanced();
+        let sizes = Sizes { layout, keep_overview: true, controller: false };
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(650.0, 170.0));
+        let placed = layout.panes.place(rect, 6.0, false, &sizes, &|s| layout.section_shown(s));
+        assert!(!placed.left_out.contains(&Section::Play), "{:?}", placed.left_out);
+    }
+
+    /// In the same window four decks are half as high: they never have room
+    /// for more sections than two decks.
+    #[test]
+    fn two_decks_have_room_for_all_that_four_have() {
+        let mut wrong = Vec::new();
+        for (two, four) in LayoutPreset::built_in(false).iter().zip(LayoutPreset::built_in(true)) {
+            if two.id == "export" {
+                continue; // never has four
+            }
+            for width in [420.0, 520.0, 620.0, 720.0, 840.0, 1000.0] {
+                for height in [300.0, 380.0, 460.0, 540.0, 660.0, 800.0] {
+                    let placed = |layout: &crate::layout::DeckLayout, height| {
+                        let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+                        layout.panes.place(rect, 6.0, false, &Sizes { layout, keep_overview: true, controller: false }, &|s| layout.section_shown(s))
+                    };
+                    let (few, many) = (placed(&two.layout, height), placed(&four.layout, height / 2.0 - 3.0));
+                    if few.left_out.len() > many.left_out.len() {
+                        wrong.push(format!("{} {width}x{height}: {:?}", two.id, few.left_out));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// Four decks on a laptop, with the effects and waveform settings above
     /// them: GRID still has room in every preset.
     #[test]
     fn small_decks_keep_the_beat_grid_button() {
         for preset in LayoutPreset::built_in(true).iter().filter(|p| p.id != "export") {
             let layout = &preset.layout;
-            let sizes = Sizes { layout };
+            let sizes = Sizes { layout, keep_overview: true, controller: false };
             for size in [vec2(650.0, 250.0), vec2(560.0, 230.0)] {
                 let rect = Rect::from_min_size(Pos2::ZERO, size);
                 let placed = layout.panes.place(rect, 6.0, false, &sizes, &|s| layout.section_shown(s));
@@ -324,7 +432,7 @@ mod tests {
                 for (filled, mirror) in [(false, false), (false, true), (true, false), (true, true)] {
                     let mut layout = preset.layout.clone();
                     layout.filled = filled;
-                    let sizes = Sizes { layout: &layout };
+                    let sizes = Sizes { layout: &layout, keep_overview: false, controller: false };
                     let place = |panes: &crate::panes::Pane| {
                         panes.place(rect, 6.0, mirror, &sizes, &|s| layout.section_shown(s))
                     };

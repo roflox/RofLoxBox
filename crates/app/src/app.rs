@@ -18,6 +18,7 @@ mod missing_files;
 mod mix_editor;
 mod recording;
 mod selection;
+mod stick_saving;
 mod session;
 mod setup;
 mod status_bar;
@@ -80,6 +81,8 @@ const CUE_COLOR: Color32 = Color32::from_rgb(255, 170, 0);
 const ZOOM_SECONDS: std::ops::RangeInclusive<f64> = 0.5..=60.0;
 const PLAY_COLOR: Color32 = Color32::from_rgb(40, 190, 90);
 const WARN: Color32 = Color32::from_rgb(255, 120, 90);
+/// A newer version is out.
+const UPDATE: Color32 = Color32::from_rgb(110, 200, 110);
 /// Mixer sizes: a channel strip's narrowest width, the gap between strips,
 /// and the master/phones column with its gap.
 const MIXER_STRIP: f32 = 50.0;
@@ -146,6 +149,7 @@ pub struct RofLoxBoxApp {
     libraries: Vec<crate::library::UsbLibrary>,
     library_error: Option<Text>,
     tree: library_tree::LibraryTree,
+    stick_saving: stick_saving::StickSaving,
     source: Source,
     collection: Collection,
     collection_view: CollectionView,
@@ -234,6 +238,9 @@ pub struct RofLoxBoxApp {
     /// Position of the selected row in the list, telling duplicate tracks
     /// apart (`None`: the first copy).
     selected_position: Option<usize>,
+    /// A range selected with Shift: the positions of the row it started at
+    /// (the selected one) and of the row it goes to.
+    range: Option<(usize, usize)>,
     /// The playlist sidebar scrolls to the selected playlist (browse knob).
     reveal_playlist: bool,
     /// The list scrolls to the selected track on the next frame (set when the
@@ -248,6 +255,8 @@ pub struct RofLoxBoxApp {
     action_filter: String,
     import_choice: Option<usize>,
     cue_held: [bool; DECKS],
+    /// Files played since the start, green in the track lists.
+    played_files: std::collections::HashSet<PathBuf>,
     /// Playing time per deck, for the history.
     played: [history::Played; DECKS],
     history_tick: Instant,
@@ -310,7 +319,7 @@ impl RofLoxBoxApp {
             config.library_root = Some(root.into());
         }
         if std::env::var_os("ROFLOXBOX_FOUR_DECKS").is_some() {
-            config.four_decks = true;
+            config.show_decks(true);
         }
         if std::env::var_os("ROFLOXBOX_VERTICAL").is_some() {
             config.vertical_waveforms = true;
@@ -353,6 +362,7 @@ impl RofLoxBoxApp {
             libraries: Vec::new(),
             library_error: None,
             tree: Default::default(),
+            stick_saving: Default::default(),
             source: Source::Collection,
             collection: Collection::default(),
             collection_view: CollectionView::default(),
@@ -403,6 +413,7 @@ impl RofLoxBoxApp {
             reveal_selected: false,
             reveal_playlist: false,
             selected_position: None,
+            range: None,
             active_decks: [0, 1],
             export_side: 0,
             keyboard,
@@ -440,6 +451,7 @@ impl RofLoxBoxApp {
             import_choice: None,
             cue_held: [false; DECKS],
             played: Default::default(),
+            played_files: Default::default(),
             history_tick: Instant::now(),
             pad_held: [[None; HOT_CUES]; DECKS],
             seconds_visible: keyboard::DEFAULT_SECONDS_VISIBLE,
@@ -708,6 +720,9 @@ impl RofLoxBoxApp {
         }
         let Some(id) = self.selected else { return };
         self.mark_double(deck, id, false);
+        if let Source::Usb(root) = self.source.clone() {
+            self.before_stick_load(&root);
+        }
         // Borrowing fields one by one, so a deck can be changed meanwhile.
         let Source::Usb(root) = &self.source else { return };
         let Some(library) = self.libraries.iter().find(|l| &l.root == root) else { return };
@@ -883,16 +898,17 @@ impl RofLoxBoxApp {
         use crate::layout::LayoutPreset;
         let current = self.config.shown_layout().clone();
         let view = self.config.view();
-        let exporting = self.config.exporting();
+        let in_use = self.config.preset_in_use();
         // Two DJs need their four decks.
         let both = self.config.back_to_back;
         let offered = |preset: &LayoutPreset| !both || preset.view.as_ref().is_none_or(|v| v.export_decks == 0);
-        let is_current = |preset: &LayoutPreset| {
-            let layout = match exporting {
-                Some(decks) if preset.id == crate::presets::EXPORT_VIEW => &crate::layout::DeckLayout::prepare(decks),
-                _ => &preset.layout,
-            };
-            *layout == current && preset.view.as_ref().is_none_or(|v| v.matches(&view))
+        // A check mark by the one in use, and its name.
+        let button = |ui: &mut Ui, preset: &LayoutPreset| {
+            let used = in_use.as_ref().filter(|(key, _)| *key == preset.key());
+            ui.label(if used.is_some() { keep!("✔") } else { keep!("") });
+            let name = data(&preset.name);
+            let name = if used.is_some_and(|(_, changed)| *changed) { fill(tr("{} (changed)"), &[&name]) } else { name };
+            ui.add_enabled(offered(preset), egui::Button::selectable(used.is_some(), name)).clicked()
         };
         let mut chosen = None;
         let mut delete = None;
@@ -907,10 +923,9 @@ impl RofLoxBoxApp {
         }));
         ports.sort();
         ports.dedup();
-        egui::Grid::new("view presets").num_columns(3).spacing([10.0, 3.0]).show_in(ui, |ui| {
+        egui::Grid::new("view presets").num_columns(4).min_col_width(12.0).spacing([6.0, 3.0]).show_in(ui, |ui| {
             for preset in LayoutPreset::built_in(four) {
-                let name = egui::Button::selectable(is_current(&preset), data(&preset.name));
-                if ui.add_enabled(offered(&preset), name).clicked() {
+                if button(ui, &preset) {
                     chosen = Some(preset.clone());
                 }
                 let mut links = self.config.links_of(&preset);
@@ -923,12 +938,12 @@ impl RofLoxBoxApp {
             if !self.config.layout_presets.is_empty() {
                 ui.separator();
                 ui.separator();
+                ui.separator();
                 ui.end_row();
             }
             for i in 0..self.config.layout_presets.len() {
                 let preset = &self.config.layout_presets[i];
-                let name = egui::Button::selectable(is_current(preset), data(&preset.name));
-                if ui.add_enabled(offered(preset), name).clicked() {
+                if button(ui, preset) {
                     chosen = Some(preset.clone());
                 }
                 let (mut links, mut controller) = (preset.links.clone(), preset.controller.clone());
@@ -968,14 +983,18 @@ impl RofLoxBoxApp {
                     links.skin = crate::presets::SkinRef::of(self.config.prefs.chosen_skin());
                 }
                 self.config.layout_presets.retain(|p| p.name != name);
-                self.config.layout_presets.push(LayoutPreset {
+                let preset = LayoutPreset {
                     name,
                     layout: current.clone(),
                     view: Some(view.clone()),
                     controller,
                     links,
                     id: "",
-                });
+                };
+                if self.config.exporting().is_none() {
+                    self.config.presets_used[usize::from(four)] = preset.key();
+                }
+                self.config.layout_presets.push(preset);
                 self.preset_name.clear();
                 self.config.save();
             }
@@ -1795,7 +1814,10 @@ impl RofLoxBoxApp {
 
     /// The browse knob moves through playlists or tracks, whichever has focus.
     fn browse(&mut self, steps: i32) {
+        // From where a range goes to, not from where it started.
+        let from = self.range_end().or(self.selected_position);
         self.marked.clear();
+        self.range = None;
         self.reveal_selected = true;
         self.reveal_playlist = true;
         let step = |current: Option<usize>, len: usize| -> Option<usize> {
@@ -1813,7 +1835,7 @@ impl RofLoxBoxApp {
                 // The selected row itself, or the first copy of the track.
                 let current = self.selected.and_then(|s| {
                     rows.iter()
-                        .position(|&r| r == (s, self.selected_position.unwrap_or(usize::MAX)))
+                        .position(|&(_, at)| Some(at) == from)
                         .or_else(|| rows.iter().position(|&(id, _)| id == s))
                 });
                 if let Some(next) = step(current, rows.len()) {
@@ -2544,17 +2566,17 @@ impl RofLoxBoxApp {
         let mut start = None;
         egui::TopBottomPanel::top("bar").show_in(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(keep!("{}", crate::APP_NAME)).on_hover_text(fill(tr("Version {}"), &[&keep!("{}", crate::VERSION)]));
-                if let Some(release) = self.update.offer.clone() {
-                    let open = ui
-                        .button(RichText::new(fill(tr("Update {} available"), &[&data(&release.version)])).color(Color32::from_rgb(110, 200, 110)))
-                        .on_hover_text(fill(tr("This is {}. Opens the page with the downloads."), &[&keep!("{}", crate::VERSION)]));
-                    if open.clicked() {
+                // What comes and goes is at the end, so that nothing moves.
+                let version = fill(tr("Version {}"), &[&keep!("{}", crate::VERSION)]);
+                let name = RichText::new(keep!("{}", crate::APP_NAME)).heading();
+                if let Some(release) = &self.update.offer {
+                    let offer = fill(tr("Update {} available"), &[&data(&release.version)]);
+                    let name = egui::Label::new(name.color(UPDATE)).sense(egui::Sense::click());
+                    if ui.add(name).on_hover_text(offer).clicked() {
                         ctx.open_url(egui::OpenUrl::new_tab(crate::update::DOWNLOAD_PAGE));
                     }
-                    if ui.small_button(keep!("×")).on_hover_text(tr("Hide until the next start")).clicked() {
-                        self.update.offer = None;
-                    }
+                } else {
+                    ui.label(name).on_hover_text(version);
                 }
                 ui.separator();
                 use mix_editor::Mode;
@@ -2566,29 +2588,56 @@ impl RofLoxBoxApp {
                     .tour(Target::ModeEdit);
                 ui.separator();
 
-                let device = self
-                    .engine
-                    .as_ref()
-                    .map_or_else(|| tr("No audio"), |e| data(e.info().device.clone()));
                 let mut chosen = None;
-                egui::ComboBox::from_id_salt("audio")
-                    .worded(device)
-                    .choices(ui, |ui| {
-                        for name in Engine::output_devices() {
+                let working = self.engine.as_ref().filter(|e| !e.is_lost());
+                let device = working.map_or_else(|| tr("No audio"), |e| data(e.info().device.clone()));
+                let silent = working.is_none();
+                // Blinks while nothing can be heard, so that it gets opened.
+                ui.scope(|ui| {
+                    if silent {
+                        let on = ui.input(|i| i.time) % 1.0 < 0.5;
+                        let color = if on { Color32::from_rgb(200, 45, 35) } else { Color32::from_rgb(80, 25, 20) };
+                        let widgets = &mut ui.visuals_mut().widgets;
+                        for look in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.open] {
+                            (look.bg_fill, look.weak_bg_fill) = (color, color);
+                            look.bg_stroke = Stroke::new(1.0_f32, WARN);
+                            look.fg_stroke.color = Color32::WHITE;
+                        }
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    }
+                    let list = egui::ComboBox::from_id_salt("audio").width(150.0).truncate().worded(device).choices(ui, |ui| {
+                        let names = Engine::output_devices();
+                        if silent {
+                            let what = if names.is_empty() {
+                                tr("No sound output found. Connect one, then open this again.")
+                            } else {
+                                tr("There is no sound. Choose where it should play:")
+                            };
+                            ui.label(RichText::new(what).color(WARN));
+                            if let Some(err) = &self.engine_error {
+                                ui.label(RichText::new(err).small().weak());
+                            }
+                            ui.separator();
+                        }
+                        for name in names {
                             if ui.selectable_label(false, data(&name)).clicked() {
                                 chosen = Some(name);
                             }
                         }
-                    })
-                    .response
-                    .tour(Target::AudioDevice);
+                    });
+                    let response = list.response;
+                    let response = if silent { response.on_hover_text(tr("No sound output works. Click to choose one.")) } else { response };
+                    response.tour(Target::AudioDevice);
+                });
                 if let Some(name) = chosen {
                     self.start_engine(Some(name));
                 }
-                if let Some(engine) = &self.engine {
-                    let info = engine.info();
-                    ui.label(fill(tr("{} Hz · {} ch"), &[&info.sample_rate, &info.channels]));
-                }
+                let format = match self.engine.as_ref().filter(|e| !e.is_lost()).map(Engine::info) {
+                    Some(info) => fill(tr("{} Hz · {} ch"), &[&info.sample_rate, &info.channels]),
+                    None => keep!("–"),
+                };
+                let size = vec2(112.0, ui.spacing().interact_size.y);
+                ui.add_sized(size, egui::Label::new(format).truncate());
                 ui.toggle_value(&mut self.show_prefs, tr("⚙ Settings")).tour(Target::Preferences);
                 ui.toggle_value(&mut self.status_bar.log_open, tr("📜 Log"))
                     .on_hover_text(tr("All messages"))
@@ -2604,7 +2653,7 @@ impl RofLoxBoxApp {
                     let four_decks = ui.selectable_value(&mut four, true, tr("4 decks"));
                     two_decks.union(four_decks).tour(Target::DeckCount);
                     if four != self.config.four_decks {
-                        self.config.four_decks = four;
+                        self.config.show_decks(four);
                         self.config.save();
                     }
                 }
@@ -2620,15 +2669,6 @@ impl RofLoxBoxApp {
                     self.whats_new |= ui.button(tr("What's new")).clicked();
                 });
                 ui.separator();
-                let label = if self.config.back_to_back {
-                    let connected = self.controllers.iter().filter(|c| c.port().is_some()).count();
-                    keep!("B2B {connected}/2")
-                } else {
-                    let port = self.controllers[0].port();
-                    port.map_or_else(|| tr("🎛 Controller"), |p| keep!("🎛 {p}"))
-                };
-                ui.toggle_value(&mut self.show_controller, label).tour(Target::Controller);
-                ui.separator();
                 let mut stems = self.config.prefs.live_stems;
                 if ui
                     .toggle_value(&mut stems, tr("STEMS"))
@@ -2641,10 +2681,42 @@ impl RofLoxBoxApp {
                     self.set_live_stems(stems);
                     self.config.save();
                 }
+                ui.separator();
+                let label = if self.config.back_to_back {
+                    let connected = self.controllers.iter().filter(|c| c.port().is_some()).count();
+                    keep!("B2B {connected}/2")
+                } else {
+                    let port = self.controllers[0].port();
+                    port.map_or_else(|| tr("🎛 Controller"), |p| keep!("🎛 {p}"))
+                };
+                ui.toggle_value(&mut self.show_controller, label).tour(Target::Controller);
+                self.notices(ui);
             });
         });
         if let Some(id) = start {
             self.start_tour(&id);
+        }
+    }
+
+    /// What is only there at times, at the end of the top bar.
+    fn notices(&mut self, ui: &mut Ui) {
+        let dropped = self.recording.as_ref().map_or(0, |r| r.dropped_frames());
+        if dropped > 0 {
+            ui.separator();
+            ui.label(RichText::new(fill(tr("{} frames lost"), &[&dropped])).small().color(WARN))
+                .on_hover_text(tr("Disk too slow; try another drive"));
+        }
+        if let Some(release) = self.update.offer.clone() {
+            ui.separator();
+            let open = ui
+                .button(RichText::new(fill(tr("Update {} available"), &[&data(&release.version)])).color(UPDATE))
+                .on_hover_text(fill(tr("This is {}. Opens the page with the downloads."), &[&keep!("{}", crate::VERSION)]));
+            if open.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(crate::update::DOWNLOAD_PAGE));
+            }
+            if ui.small_button(keep!("×")).on_hover_text(tr("Hide until the next start")).clicked() {
+                self.update.offer = None;
+            }
         }
     }
 
@@ -2716,6 +2788,10 @@ impl RofLoxBoxApp {
         ui.add_enabled_ui(self.config.show_waveforms, |ui| {
             ui.checkbox(&mut self.config.show_waveform_settings, tr("Zoom and colors by the waveforms"));
         });
+        let keep = ui.checkbox(&mut self.config.keep_overview, tr("Waveform in the decks keeps its height"));
+        if keep.on_hover_text(tr("With little room, the buttons and pads get smaller first")).changed() {
+            self.config.save();
+        }
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.config.show_mixer, tr("Mixer"));
             sticky_menu(ui, tr("parts"), |ui| {
@@ -2757,7 +2833,6 @@ impl RofLoxBoxApp {
         };
         sticky_menu(ui, fill(tr("Deck elements ({} layout)"), &[&which]), |ui| {
             use crate::layout::DeckElement;
-            let before = self.config.shown_layout().hidden.clone();
             let layout = self.config.shown_layout_mut();
             let all = || DeckElement::GROUPS.iter().flat_map(|(_, elements)| elements.iter().copied());
             let mut hidden: Vec<DeckElement> = all().filter(|e| !layout.is_shown(*e)).collect();
@@ -2786,12 +2861,6 @@ impl RofLoxBoxApp {
             changed |= ui.checkbox(&mut layout.filled, tr("Buttons and pads fill the deck")).changed();
             changed |= ui.checkbox(&mut layout.platter, tr("Tempo as a white platter")).changed();
             if changed {
-                // The deck's buttons stay the same when the number of decks
-                // changes; what needs more room is for each to say.
-                if !exporting {
-                    let now = self.config.shown_layout().hidden.clone();
-                    self.config.deck_layout_mut(!four).follow_buttons(&before, &now);
-                }
                 self.config.save();
             }
         });
@@ -3356,7 +3425,6 @@ impl RofLoxBoxApp {
         let room = ui.available_height() - 125.0 - 90.0;
         let channel_knob = (room / knobs.max(1.0) - 16.0).clamp(16.0, 24.0);
         const KNOB: f32 = 24.0;
-        const ORDERS: [[usize; 4]; 2] = [[3, 1, 2, 4], [1, 2, 3, 4]];
         let channels = self.mixer_channels();
         let four = self.config.four();
         let current_order = self.config.channel_order;
@@ -3382,7 +3450,7 @@ impl RofLoxBoxApp {
                 if four && show(P::ChannelOrder) {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(tr("Channel order")).small().weak());
-                        for order in ORDERS {
+                        for order in crate::config::CHANNEL_ORDERS {
                             let label = data(order.map(|c| c.to_string()).join(" "));
                             if ui
                                 .selectable_label(
@@ -3663,9 +3731,7 @@ impl RofLoxBoxApp {
         }
         // One order for the app, with or without a controller.
         if let Some(order) = new_order {
-            self.config.channel_order = order;
-            self.share_decks();
-            self.config.save();
+            self.set_channel_order(order);
         }
     }
 
@@ -3937,8 +4003,10 @@ impl RofLoxBoxApp {
         let options = TableOptions {
             selected: self.selected,
             selected_position: self.selected_position,
+            reveal_position: self.range_end(),
             reveal_selected: std::mem::take(&mut self.reveal_selected),
             loaded: &loaded,
+            played: &self.played_files,
             draggable: true,
             marked: &self.marked,
             editable_rating: false,

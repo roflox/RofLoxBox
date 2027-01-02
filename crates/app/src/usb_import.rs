@@ -182,7 +182,7 @@ fn added_seconds(date: &str) -> Option<u64> {
 
 /// Hot cues, memory cues and loops, and the beat grid as tempo markers,
 /// from rekordbox's analysis.
-fn cues_and_grid(dat: Option<&AnlzFile>, ext: Option<&AnlzFile>) -> (Vec<Cue>, Vec<TempoMarker>) {
+pub(crate) fn cues_and_grid(dat: Option<&AnlzFile>, ext: Option<&AnlzFile>) -> (Vec<Cue>, Vec<TempoMarker>) {
     let tempo = dat.and_then(AnlzFile::beat_grid).map(grid_markers).unwrap_or_default();
     // Extended cue lists carry colors and names; fall back to the basic ones.
     let lists: Vec<_> = ext

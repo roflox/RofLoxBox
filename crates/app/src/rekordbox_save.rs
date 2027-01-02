@@ -277,6 +277,9 @@ pub fn save(
     Ok(plan.saved)
 }
 
+/// The bit of `ContentLink` that says a track's analysis has phrases.
+const HAS_PHRASES: i64 = 1 << 16;
+
 /// What is left to do once the database is saved.
 #[derive(Default)]
 struct Plan {
@@ -579,8 +582,14 @@ impl<'a> Library<'a> {
                     let mut moved = existing.clone();
                     crate::usb_export::regrid_phrases(&mut moved, &old, &grid).then_some(moved)
                 }
+                // Masked ones, as RofLoxBox once wrote them here, don't show.
+                (None, Some(existing)) if existing.masked => Some(existing.clone()),
                 _ => None,
             };
+            let wanted = wanted.map(SongStructure::for_library);
+            if wanted.as_ref().or(existing).is_some_and(|s| !s.phrases.is_empty()) {
+                queued |= self.mark_phrases(&row.id)?;
+            }
             let Some(wanted) = wanted else { continue };
             if existing != Some(&wanted) {
                 self.db.execute(
@@ -592,6 +601,22 @@ impl<'a> Library<'a> {
             }
         }
         Ok(queued)
+    }
+
+    /// Marks that a track's analysis has phrases: without it they are never
+    /// read from the file. Returns whether the mark was missing.
+    fn mark_phrases(&mut self, id: &str) -> Result<bool> {
+        let link: Option<i64> =
+            self.db.query_row("SELECT ContentLink FROM djmdContent WHERE ID = ?1", [id], |r| r.get(0))?;
+        let link = link.unwrap_or(0);
+        if link & HAS_PHRASES != 0 {
+            return Ok(false);
+        }
+        self.db.execute(
+            "UPDATE djmdContent SET ContentLink = ?2, rb_local_usn = ?3, updated_at = ?4 WHERE ID = ?1",
+            params![id, link | HAS_PHRASES, self.usn.next(), self.now],
+        )?;
+        Ok(true)
     }
 
     /// Writes the queued analysis files, several tracks at a time (each is
@@ -660,6 +685,16 @@ impl<'a> Library<'a> {
             progress.track(track, || write(uuid, track, job))
         });
         for ((id, _, _, job), analysis) in jobs.iter().zip(written) {
+            let has_phrases = analysis
+                .as_ref()
+                .and_then(|file| {
+                    let dat = share.join(file.trim_start_matches('/'));
+                    AnlzFile::open(dat.with_extension("EXT")).ok()
+                })
+                .is_some_and(|ext| ext.song_structure().is_some_and(|s| !s.phrases.is_empty()));
+            if has_phrases {
+                self.mark_phrases(id)?;
+            }
             match (analysis, job) {
                 (Some(_), AnalysisJob::Added) => {}
                 (Some(_), AnalysisJob::ThreeBand(_) | AnalysisJob::Rewrite(_)) => {
@@ -838,6 +873,8 @@ impl<'a> Library<'a> {
             )
             .optional()?;
         let (device, master_db, link) = device.unwrap_or_default();
+        // Set once its phrases are written (see `write_analyses`).
+        let link = link.map(|link| link & !HAS_PHRASES);
         let artist = self.name_id("djmdArtist", &track.artist)?;
         let album = self.name_id("djmdAlbum", &track.album)?;
         let genre = self.name_id("djmdGenre", &track.genre)?;
@@ -2659,10 +2696,64 @@ mod tests {
         let structure = written.song_structure().unwrap();
         let phrases: Vec<(u16, u16)> = structure.phrases.iter().map(|p| (p.beat, p.kind)).collect();
         assert_eq!(phrases, [(1, 1), (5, 5)]);
+        assert!(!structure.masked, "read as it is there");
         assert!(written.path().is_some(), "the rest of the file stays");
+        assert_eq!(content_link(&root), 77 | HAS_PHRASES, "the other marks stay");
         c.saved_to_rekordbox(&saved.ids, saved.count, &saved.removed, &saved.added_files);
         let again = save(&root.join("master.db"), "secret", &snapshot(&c), &backups, false, false);
         assert!(again.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn content_link(root: &Path) -> i64 {
+        plain(root)
+            .query_row("SELECT ContentLink FROM djmdContent WHERE ID = 't1'", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// A file that has phrases already, without the mark: only that is added.
+    #[test]
+    fn phrases_without_the_mark_get_it() {
+        let root = folder("unmarked-phrases");
+        let ext = root.join("share/PIONEER/USBANLZ/a/ANLZ0000.EXT");
+        let dat = AnlzFile::open(ext.with_extension("DAT")).unwrap();
+        let marks = [rofloxbox_library::SectionMark { start: 0.0, kind: "Drop".into() }];
+        let theirs = crate::sections::song_structure(&marks, dat.beat_grid().unwrap(), None);
+        let file = AnlzFile { sections: vec![Section::SongStructure(theirs.unwrap().for_library())] };
+        std::fs::write(&ext, file.to_bytes()).unwrap();
+        let before = std::fs::read(&ext).unwrap();
+        let mut c = collection(&root);
+        assert_eq!(content_link(&root), 77);
+        let backups = root.join("b");
+        let saved = save(&root.join("master.db"), "secret", &snapshot(&c), &backups, false, false);
+        let saved = saved.unwrap();
+        assert_eq!(saved.phrases, 1);
+        assert_eq!(content_link(&root), 77 | HAS_PHRASES);
+        assert_eq!(std::fs::read(&ext).unwrap(), before);
+        c.saved_to_rekordbox(&saved.ids, saved.count, &saved.removed, &saved.added_files);
+        let again = save(&root.join("master.db"), "secret", &snapshot(&c), &backups, false, false);
+        assert!(again.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Phrases an older RofLoxBox wrote masked into the library are written
+    /// again as they should be.
+    #[test]
+    fn masked_phrases_in_the_library_are_repaired() {
+        let root = folder("masked-phrases");
+        let ext = root.join("share/PIONEER/USBANLZ/a/ANLZ0000.EXT");
+        let dat = AnlzFile::open(ext.with_extension("DAT")).unwrap();
+        let marks = [rofloxbox_library::SectionMark { start: 0.0, kind: "Drop".into() }];
+        let theirs = crate::sections::song_structure(&marks, dat.beat_grid().unwrap(), None);
+        let theirs = SongStructure { masked_whole: false, ..theirs.unwrap() };
+        let file = AnlzFile { sections: vec![Section::SongStructure(theirs.clone())] };
+        std::fs::write(&ext, file.to_bytes()).unwrap();
+        let c = collection(&root);
+        let backups = root.join("b");
+        let saved = save(&root.join("master.db"), "secret", &snapshot(&c), &backups, false, false);
+        assert_eq!(saved.unwrap().phrases, 1);
+        let now = AnlzFile::open(&ext).unwrap();
+        assert_eq!(now.song_structure(), Some(&theirs.for_library()));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2713,7 +2804,7 @@ mod tests {
                 bank: 0,
                 phrases: Vec::new(),
                 unknown: 0,
-                masked: true,
+                masked: false,
                 masked_whole: false,
             };
             let path = Section::Path("/music/One.wav".into());

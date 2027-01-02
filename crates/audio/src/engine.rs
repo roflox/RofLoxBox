@@ -418,6 +418,8 @@ impl DeckMeter {
 
 #[derive(Debug)]
 struct Shared {
+    /// The output device went away (unplugged, switched off).
+    lost: AtomicBool,
     decks: [DeckMeter; DECKS],
     master_peak: AtomicU32,
     sampler_playing: [AtomicBool; SAMPLER_SLOTS],
@@ -431,6 +433,7 @@ impl Default for Shared {
             decks: Default::default(),
             master_peak: AtomicU32::default(),
             sampler_playing: std::array::from_fn(|_| AtomicBool::default()),
+            lost: AtomicBool::new(false),
             epoch: Instant::now(),
         }
     }
@@ -636,6 +639,11 @@ impl Engine {
         self.mirror.as_ref().map(|m| m.device.as_str())
     }
 
+    /// The output device went away: nothing is heard until another start.
+    pub fn is_lost(&self) -> bool {
+        self.shared.lost.load(Ordering::Relaxed)
+    }
+
     pub fn info(&self) -> &OutputInfo {
         &self.info
     }
@@ -767,10 +775,16 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let channels = usize::from(config.channels);
+    let shared = mixer.shared.clone();
     Ok(device.build_output_stream(
         config,
         move |data: &mut [T], _| mixer.render(data, channels),
-        |err| eprintln!("audio stream error: {err}"),
+        move |err| {
+            eprintln!("audio stream error: {err}");
+            if matches!(err.kind(), cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated) {
+                shared.lost.store(true, Ordering::Relaxed);
+            }
+        },
         None,
     )?)
 }

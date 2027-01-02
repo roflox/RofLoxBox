@@ -1142,6 +1142,12 @@ impl RofLoxBoxApp {
     /// Starts quitting: changes due for rekordbox are saved into it first,
     /// in the background (a window says so), then the app quits.
     pub(super) fn begin_quit(&mut self, ctx: &egui::Context) {
+        if !self.finish_stick_saving(None) {
+            // Says what wasn't saved; quitting again leaves it.
+            self.drop_failed_stick_edits(None);
+            self.restart = false;
+            return;
+        }
         let prefs = &self.config.prefs;
         let view = &self.collection_view;
         let due = prefs.rekordbox_write
@@ -2220,7 +2226,10 @@ impl RofLoxBoxApp {
     /// beat grid of loaded collection tracks into the collection. Call
     /// every frame.
     pub(super) fn save_track_edits(&mut self) {
-        use rofloxbox_library::{Cue, CueKind, TempoMarker};
+        use rofloxbox_library::TempoMarker;
+        for deck in 0..self.decks.len() {
+            self.queue_stick_edits(deck);
+        }
         for deck in &mut self.decks {
             // Track gain, measured on load or changed on the deck.
             if let Some(loaded) = deck.track.as_ref().filter(|t| t.from_collection)
@@ -2280,54 +2289,8 @@ impl RofLoxBoxApp {
             let grid_edited = std::mem::take(&mut deck.grid_edited);
             let Some(loaded) = deck.track.as_ref().filter(|t| t.from_collection) else { continue };
             let Some(stored) = self.collection.track(loaded.id) else { continue };
-            // Names, colours and hot-loop ends the deck does not track are kept.
-            let previous = |kind: CueKind, start: f64| {
-                stored
-                    .cues
-                    .iter()
-                    .find(|c| c.kind == kind && (c.start - start).abs() < 0.001)
-                    .cloned()
-            };
-            let mut cues = Vec::new();
-            for (n, hot) in loaded.hot_cues.iter().enumerate() {
-                let Some(hot) = hot else { continue };
-                let kind = CueKind::Hot(n as u8);
-                let old = previous(kind, hot.seconds);
-                cues.push(Cue {
-                    kind,
-                    start: hot.seconds,
-                    end: old.as_ref().and_then(|c| c.end),
-                    color: Some([hot.color.r(), hot.color.g(), hot.color.b()]),
-                    name: old.map(|c| c.name).unwrap_or_default(),
-                    active: false,
-                    loop_beats: None,
-                });
-            }
-            let memory = loaded.memory_cues.iter().map(|&s| (s, None));
-            let loops = loaded.memory_loops.iter().map(|&(s, e)| (s, Some(e)));
-            for (start, end) in memory.chain(loops) {
-                let old = previous(CueKind::Memory, start);
-                let (old_end, old_loop_beats) =
-                    (old.as_ref().and_then(|c| c.end), old.as_ref().and_then(|c| c.loop_beats));
-                cues.push(Cue {
-                    kind: CueKind::Memory,
-                    start,
-                    end,
-                    color: loaded
-                        .memory_color(start)
-                        .map(|c| [c.r(), c.g(), c.b()])
-                        .or(old.as_ref().and_then(|c| c.color)),
-                    name: old.map(|c| c.name).unwrap_or_default(),
-                    active: end.is_some_and(|end| loaded.is_active_loop((start, end))),
-                    // A beat loop's length: as the deck knows it, else as stored
-                    // for this same loop.
-                    loop_beats: end.and_then(|end| {
-                        loaded.loop_beats_of((start, end)).or_else(|| {
-                            old_loop_beats.filter(|_| old_end.is_some_and(|e| (e - end).abs() < 0.001))
-                        })
-                    }),
-                });
-            }
+            let mut cues = crate::stick_edits::deck_cues(loaded);
+            crate::stick_edits::keep_details(&mut cues, &stored.cues);
             // Grid edits always leave one straight grid: one marker.
             let tapped = (grid_edited && loaded.bpm > 0.0)
                 .then(|| loaded.beats.first().map(|&(start, beat)| (start, beat)))
@@ -2864,8 +2827,10 @@ impl RofLoxBoxApp {
         let options = TableOptions {
             selected: self.selected,
             selected_position: self.selected_position,
+            reveal_position: self.range_end(),
             reveal_selected: std::mem::take(&mut self.reveal_selected),
             loaded: &loaded,
+            played: &self.played_files,
             draggable: true,
             marked: &self.marked,
             editable_rating: true,

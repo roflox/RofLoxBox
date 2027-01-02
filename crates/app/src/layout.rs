@@ -97,7 +97,7 @@ impl Section {
         use DeckElement as E;
         match self {
             Self::Track => &[E::Header, E::Title, E::Info],
-            Self::Overview => &[E::Overview],
+            Self::Overview => &[E::Overview, E::SectionLabels],
             Self::Play => &[E::Cue, E::Play],
             Self::Transport => &[
                 E::Sync,
@@ -130,6 +130,7 @@ pub enum DeckElement {
     Title,
     Info,
     Overview,
+    SectionLabels,
     Cue,
     Play,
     Sync,
@@ -165,11 +166,12 @@ pub enum DeckElement {
 
 impl DeckElement {
     #[cfg(test)]
-    pub const ALL: [DeckElement; 33] = [
+    pub const ALL: [DeckElement; 34] = [
         Self::Header,
         Self::Title,
         Self::Info,
         Self::Overview,
+        Self::SectionLabels,
         Self::Cue,
         Self::Play,
         Self::Sync,
@@ -204,7 +206,7 @@ impl DeckElement {
     /// Groups for the Layout menu, as the decks' sections: (name, elements).
     pub const GROUPS: [(Msg, &'static [DeckElement]); 14] = [
         (msg("Track info"), &[Self::Header, Self::Title, Self::Info]),
-        (msg("Overview waveform"), &[Self::Overview]),
+        (msg("Overview waveform"), &[Self::Overview, Self::SectionLabels]),
         (msg("CUE / Play"), &[Self::Cue, Self::Play]),
         (
             msg("Transport"),
@@ -239,6 +241,7 @@ impl DeckElement {
             Self::Title => tr("Title and artist"),
             Self::Info => tr("BPM, key and time"),
             Self::Overview => tr("Overview waveform"),
+            Self::SectionLabels => tr("Section labels under it"),
             Self::Cue => keep!("CUE"),
             Self::Play => tr("Play/pause"),
             Self::Sync => keep!("SYNC"),
@@ -339,8 +342,8 @@ pub struct DeckLayout {
     old_overview_wide: bool,
 }
 
-/// The "Advanced" preset for two decks: the controller does the transport, loops, memory
-/// cues and key, so the screen keeps what it shows best.
+/// The controller does the loops, memory cues and key, so the screen keeps
+/// what it shows best.
 impl Default for DeckLayout {
     fn default() -> Self {
         use DeckElement as E;
@@ -393,6 +396,9 @@ pub struct SavedView {
     pub four: bool,
     pub layout: DeckLayout,
     pub view: ViewSettings,
+    /// The preset it was from (see [`LayoutPreset::key`]).
+    #[serde(default)]
+    pub preset: String,
     /// The shortcuts and the skin then, and the ones the preset brought.
     #[serde(default)]
     pub linked: [Linked; 2],
@@ -495,20 +501,10 @@ impl ViewSettings {
 
 impl LayoutPreset {
     /// Presets that come with the app, for the deck count (`four`); the
-    /// first is what a new user starts with.
+    /// first is what a new user starts with. Four decks never show a control
+    /// that two don't.
     pub fn built_in(four: bool) -> Vec<LayoutPreset> {
-        let mut advanced = if four { DeckLayout::four_decks() } else { DeckLayout::default() };
-        // The ring has the range and − +; CUE and Play stay in view under it.
-        for element in [
-            DeckElement::TempoFader,
-            DeckElement::TempoRange,
-            DeckElement::TempoReset,
-            DeckElement::Nudge,
-        ] {
-            if !advanced.hidden.contains(&element) {
-                advanced.hidden.push(element);
-            }
-        }
+        let advanced = DeckLayout::advanced();
         let preset = |name: &str, layout, view| LayoutPreset {
             name: name.to_owned(),
             layout,
@@ -589,6 +585,22 @@ impl LayoutPreset {
                 },
             ),
             preset(&tr("Everything"), DeckLayout::everything(), ViewSettings::default()),
+            // Two controllers do the rest, the master too.
+            preset(
+                &keep!("B2B"),
+                DeckLayout::back_to_back(),
+                ViewSettings {
+                    show_fx: false,
+                    show_waveform_settings: false,
+                    hidden_mixer_parts: vec![
+                        MixerPart::MasterLevel,
+                        MixerPart::MasterMeter,
+                        MixerPart::PhonesMix,
+                        MixerPart::PhonesLevel,
+                    ],
+                    ..ViewSettings::default()
+                },
+            ),
             LayoutPreset {
                 links: ViewLinks { keys: Some(KeysRef::App(KeyBase::Export)), skin: None },
                 ..preset(
@@ -605,13 +617,18 @@ impl LayoutPreset {
                 )
             },
         ];
-        const IDS: [&str; 9] = [
-            "simple", "stack", "platters", "classic", "ring", "advanced", "upright", "everything", "export",
+        const IDS: [&str; 10] = [
+            "simple", "stack", "platters", "classic", "ring", "advanced", "upright", "everything", "b2b", "export",
         ];
         for (preset, id) in presets.iter_mut().zip(IDS) {
             preset.id = id;
         }
         presets
+    }
+
+    /// What the settings remember it by; an own one goes by its name.
+    pub fn key(&self) -> String {
+        if self.id.is_empty() { format!("own:{}", self.name) } else { self.id.to_owned() }
     }
 
     /// As one of people's own.
@@ -633,6 +650,7 @@ impl LayoutPreset {
             Some(tr("Adds waveform settings and more deck buttons.")),
             None,
             Some(tr("Every control there is, with effects, the sampler, loops and memory cues.")),
+            None,
             None,
         ];
         let offered = Self::built_in(four).into_iter().zip(about);
@@ -672,9 +690,44 @@ impl DeckLayout {
         }
     }
 
-    /// The four-deck default: every control on screen (loops, beat jump,
-    /// the pads' ◀ ▶, key, tempo fader…), since four decks are more than a
-    /// two-deck controller has buttons for.
+    /// The "Advanced" preset: the usual deck with loops and beat jump.
+    pub fn advanced() -> Self {
+        let mut layout = Self::default();
+        for section in [Section::Loop, Section::Jump] {
+            layout.set_section_shown(section, true);
+        }
+        layout
+    }
+
+    /// The same layout (hidden and stacked ones in any order).
+    pub fn same_as(&self, other: &Self) -> bool {
+        fn sorted<T: std::fmt::Debug + Clone>(list: &[T]) -> Vec<T> {
+            let mut list = list.to_vec();
+            list.sort_by_cached_key(|x| format!("{x:?}"));
+            list
+        }
+        let plain = |layout: &Self| Self {
+            hidden: sorted(&layout.hidden),
+            stacked: sorted(&layout.stacked),
+            ..layout.clone()
+        };
+        plain(self) == plain(other)
+    }
+
+    /// Takes the "Advanced" preset as it is now, if this is the one from when
+    /// two and four decks had different buttons, unchanged.
+    pub fn renew_advanced(&mut self) {
+        let mut four = Self::four_decks();
+        let before = four.clone();
+        for element in [DeckElement::TempoRange, DeckElement::TempoReset, DeckElement::Nudge] {
+            four.set_shown(element, false);
+        }
+        if [Self::default(), before, four].iter().any(|old| self.same_as(old)) {
+            *self = Self::advanced();
+        }
+    }
+
+    /// Four decks in settings that don't say: every control on screen.
     pub fn four_decks() -> Self {
         let mut layout = Self::everything();
         // − + by the BPM instead, as rekordbox has.
@@ -692,6 +745,17 @@ impl DeckLayout {
             ..Self::of_rows(rows, vec![S::Tempo, S::Play, S::Key])
         };
         for element in [E::Slip, E::Vinyl, E::Gate] {
+            layout.set_shown(element, false);
+        }
+        layout
+    }
+
+    /// [`Self::simple`] without what each DJ's own controller has: CUE and
+    /// Play, the pads and the beat grid button.
+    fn back_to_back() -> Self {
+        use DeckElement as E;
+        let mut layout = Self::simple();
+        for element in [E::Cue, E::Play, E::PadModes, E::Pads, E::GridEdit] {
             layout.set_shown(element, false);
         }
         layout
@@ -884,6 +948,15 @@ impl DeckLayout {
         }
     }
 
+    /// Shows and hides the same controls as `other`.
+    pub fn show_same_as(&mut self, other: &Self) {
+        for element in DeckElement::GROUPS.iter().flat_map(|(_, elements)| elements.iter().copied()) {
+            if self.is_shown(element) != other.is_shown(element) {
+                self.set_shown(element, other.is_shown(element));
+            }
+        }
+    }
+
     /// Shows and hides the same deck buttons (the on/off ones) as `other`
     /// does now, where that differs from what it did `before`.
     pub fn follow_buttons(&mut self, before: &[DeckElement], other: &[DeckElement]) {
@@ -954,6 +1027,10 @@ impl DeckLayout {
 
     /// Whether any of a section's controls is shown.
     pub fn section_shown(&self, section: Section) -> bool {
+        // The labels are only there with the waveform.
+        if section == Section::Overview {
+            return self.is_shown(DeckElement::Overview);
+        }
         matches!(section, Section::Space(..)) || section.elements().iter().any(|e| self.is_shown(*e))
     }
 
@@ -1235,9 +1312,20 @@ mod tests {
     }
 
     #[test]
+    fn four_decks_never_show_more_than_two() {
+        for (two, four) in LayoutPreset::built_in(false).iter().zip(LayoutPreset::built_in(true)) {
+            for (_, elements) in DeckElement::GROUPS {
+                for e in elements.iter().filter(|e| four.layout.is_shown(**e)) {
+                    assert!(two.layout.is_shown(*e), "{}: {e:?}", two.name);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_built_in_layout_has_the_beat_grid_button() {
         for four in [false, true] {
-            for preset in LayoutPreset::built_in(four) {
+            for preset in LayoutPreset::built_in(four).iter().filter(|p| p.id != "b2b") {
                 assert!(preset.layout.is_shown(DeckElement::GridEdit), "{}", preset.name);
             }
         }

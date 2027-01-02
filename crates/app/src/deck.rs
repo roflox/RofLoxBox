@@ -3151,8 +3151,16 @@ impl LoadRequest {
             // Phrases: the analysis file's (on the grid stored with them) when
             // they are wanted and that grid is still the track's, otherwise
             // worked out on the track's grid.
-            let structure =
-                ext.as_ref().and_then(AnlzFile::song_structure).filter(|_| self.file_sections);
+            // On a stick, the ones set by hand are beside them.
+            let on_stick = self.usb_root.as_ref().and(self.analysis_path.as_ref());
+            let own = on_stick
+                .zip(dat.as_ref().zip(ext.as_ref()))
+                .and_then(|(path, (dat, ext))| crate::stick_edits::own_sections(path, dat, ext));
+            let structure = match &own {
+                Some(own) => own.before.as_ref(),
+                None => ext.as_ref().and_then(AnlzFile::song_structure),
+            };
+            let structure = structure.filter(|_| self.file_sections);
             let from_file = match (structure, dat.as_ref().and_then(AnlzFile::beat_grid)) {
                 (Some(structure), Some(grid)) if crate::sections::file_grid_fits(grid, &beats) => {
                     crate::sections::from_file(structure, grid, &beats, audio.duration_secs())
@@ -3167,6 +3175,7 @@ impl LoadRequest {
                 crate::sections::merge_runs(&from_file)
             };
             // Set by hand: those win.
+            let stored_sections = own.map_or(stored_sections, |own| own.marks);
             let edited = crate::sections::from_marks(&stored_sections, audio.duration_secs());
             let sections_edited = !edited.is_empty();
             let sections = if sections_edited { edited } else { analysed_sections.clone() };

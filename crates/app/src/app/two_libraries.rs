@@ -21,6 +21,7 @@ pub struct OtherLibrary {
     search: String,
     selected: Option<u32>,
     selected_position: Option<usize>,
+    range: Option<(usize, usize)>,
     marked: HashSet<usize>,
     focus: Focus,
     reveal_playlist: bool,
@@ -42,6 +43,7 @@ impl Default for OtherLibrary {
             search: String::new(),
             selected: None,
             selected_position: None,
+            range: None,
             marked: HashSet::new(),
             focus: Focus::Tracks,
             reveal_playlist: false,
@@ -90,6 +92,7 @@ impl RofLoxBoxApp {
         swap(&mut self.search, &mut other.search);
         swap(&mut self.selected, &mut other.selected);
         swap(&mut self.selected_position, &mut other.selected_position);
+        swap(&mut self.range, &mut other.range);
         swap(&mut self.marked, &mut other.marked);
         swap(&mut self.focus, &mut other.focus);
         swap(&mut self.reveal_playlist, &mut other.reveal_playlist);

@@ -1,6 +1,7 @@
 //! History: what was played, in one playlist per day inside the HISTORY
 //! folder, like rekordbox's. A collection track goes in once it has played
 //! for `PLAYED_SECONDS` with its channel fader up; that also counts the play.
+//! Any track played is green in the track lists until the app closes.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -40,6 +41,7 @@ impl RofLoxBoxApp {
             played.seconds += dt;
             if played.seconds >= PLAYED_SECONDS {
                 played.logged = true;
+                self.played_files.insert(track.path.clone());
                 // USB tracks aren't in the collection.
                 if track.from_collection {
                     done.push(track.id);

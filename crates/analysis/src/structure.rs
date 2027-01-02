@@ -346,6 +346,13 @@ pub fn phrase_changes(input: &PhraseInput, settings: &PhraseSettings) -> Vec<(us
     starts.into_iter().map(|bar| (input.bar_starts[bar], score[bar])).collect()
 }
 
+/// How much the music changes at the start of each bar, as the phrase
+/// search sees it (standardised), with the bar's first beat.
+pub fn bar_scores(input: &PhraseInput, settings: &PhraseSettings) -> Vec<(usize, f64)> {
+    let (_, score) = phrase_starts(input, settings);
+    input.bar_starts.iter().copied().zip(score).collect()
+}
+
 /// What a phrase is, by its role in the track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Label {
@@ -360,6 +367,99 @@ pub enum Label {
     /// A build-up between two choruses that keeps their energy: half
     /// build-up, half drop.
     UpChorus,
+    /// Between the intro and the build-up to the first chorus. Only found in
+    /// styles that have it ([`Style`]).
+    Verse,
+}
+
+/// A track's style: what its parts usually are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    /// Intro, verse, build-up, drop.
+    DrumAndBass,
+    /// Any other: nothing is assumed.
+    Other,
+}
+
+impl Style {
+    /// By tempo, as most tracks have no genre.
+    pub fn from_bpm(bpm: f64) -> Self {
+        if (158.0..=182.0).contains(&bpm) { Self::DrumAndBass } else { Self::Other }
+    }
+
+    /// By the time of each beat, ascending.
+    pub fn from_beats(times: impl IntoIterator<Item = f64>) -> Self {
+        let times: Vec<f64> = times.into_iter().collect();
+        let mut steps: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+        steps.sort_by(f64::total_cmp);
+        steps.get(steps.len() / 2).map_or(Self::Other, |step| Self::from_bpm(60.0 / step.max(1e-9)))
+    }
+}
+
+/// One phrase of a track.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Phrase {
+    /// The beat it starts at.
+    pub start: usize,
+    pub label: Label,
+    /// How much the music changes there, as [`phrase_changes`] gives it.
+    pub change: f64,
+}
+
+/// A track's phrases up to beat `end`, labelled, with what is usual in its
+/// style.
+pub fn phrases(
+    input: &PhraseInput,
+    end: usize,
+    search: &PhraseSettings,
+    labels: &LabelSettings,
+    style: Style,
+) -> Vec<Phrase> {
+    let mut starts = vec![(0, 0.0)];
+    starts.extend(phrase_changes(input, search));
+    let beats: Vec<usize> = starts.iter().map(|s| s.0).collect();
+    let labels = label_phrases(input, &beats, end, labels);
+    let mut phrases: Vec<Phrase> =
+        starts.into_iter().zip(labels).map(|((start, change), label)| Phrase { start, label, change }).collect();
+    if style == Style::DrumAndBass {
+        drum_and_bass(&mut phrases);
+    }
+    phrases
+}
+
+/// Bars of an intro that holds a build-up too, and of two build-ups that are
+/// a verse and a build-up. (23: a phrase can begin a beat or two late.)
+const LONG_INTRO: usize = 24;
+const LONG_BUILD: usize = 23;
+
+/// What leads to the first drop: a build-up, and before it a verse. Checked
+/// on tracks with sections set by hand; the drops stay where they are.
+fn drum_and_bass(phrases: &mut Vec<Phrase>) {
+    let bars = |from: &Phrase, to: &Phrase| (to.start - from.start) / 4;
+    let Some(drop) = phrases.iter().position(|p| p.label == Label::Chorus) else { return };
+    if drop == 0 {
+        return;
+    }
+    // A long intro straight into the drop: its end is the build-up.
+    if phrases[..drop].iter().all(|p| p.label == Label::Intro)
+        && bars(&phrases[0], &phrases[drop]) >= LONG_INTRO
+    {
+        let last = bars(&phrases[drop - 1], &phrases[drop]);
+        if drop > 1 && last <= 17 {
+            phrases[drop - 1].label = Label::Up;
+        } else if last >= LONG_INTRO {
+            let start = phrases[drop].start - 16 * 4;
+            phrases.insert(drop, Phrase { start, label: Label::Up, change: 0.0 });
+        }
+        return;
+    }
+    // Two build-ups: the first is the verse.
+    if drop >= 3
+        && phrases[drop - 2..drop].iter().all(|p| p.label == Label::Up)
+        && bars(&phrases[drop - 2], &phrases[drop]) >= LONG_BUILD
+    {
+        phrases[drop - 2].label = Label::Verse;
+    }
 }
 
 /// Settings of the labelling.
@@ -868,6 +968,69 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 44_100;
+
+    /// Phrases starting at these bars.
+    fn at_bars(list: &[(usize, Label)]) -> Vec<Phrase> {
+        list.iter().map(|&(bar, label)| Phrase { start: bar * 4, label, change: 1.0 }).collect()
+    }
+
+    #[test]
+    fn drum_and_bass_has_a_build_up_and_a_verse() {
+        use Label::{Chorus, Down, Intro, Up, Verse};
+        let check = |before: &[(usize, Label)], after: &[(usize, Label)]| {
+            let mut phrases = at_bars(before);
+            drum_and_bass(&mut phrases);
+            let now: Vec<_> = phrases.iter().map(|p| (p.start / 4, p.label)).collect();
+            assert_eq!(now, after);
+        };
+        // The second half of the intro, or a part of its own.
+        check(&[(0, Intro), (16, Intro), (32, Chorus)], &[(0, Intro), (16, Up), (32, Chorus)]);
+        check(&[(0, Intro), (34, Chorus)], &[(0, Intro), (18, Up), (34, Chorus)]);
+        // Only before the first drop.
+        check(
+            &[(0, Intro), (16, Up), (32, Up), (48, Chorus), (64, Up), (80, Up), (96, Chorus)],
+            &[(0, Intro), (16, Verse), (32, Up), (48, Chorus), (64, Up), (80, Up), (96, Chorus)],
+        );
+        // Nothing to add.
+        for same in [
+            &[(0, Intro), (16, Chorus)][..],
+            &[(0, Intro), (16, Up), (32, Chorus)],
+            &[(0, Intro), (16, Down), (32, Chorus)],
+            &[(0, Intro), (8, Up), (16, Up), (24, Chorus)],
+            &[(0, Chorus), (16, Up)],
+            &[(0, Intro), (16, Down)],
+        ] {
+            check(same, same);
+        }
+    }
+
+    #[test]
+    fn only_fast_tracks_are_drum_and_bass() {
+        for (bpm, style) in [
+            (124.0, Style::Other),
+            (150.0, Style::Other),
+            (174.0, Style::DrumAndBass),
+            (200.0, Style::Other),
+        ] {
+            assert_eq!(Style::from_beats((0..64).map(|i| f64::from(i) * 60.0 / bpm)), style, "{bpm}");
+        }
+        assert_eq!(Style::from_beats([]), Style::Other);
+    }
+
+    /// Other styles get what the search and the labelling give, unchanged.
+    #[test]
+    fn other_styles_stay_as_they_are() {
+        let samples = signal(90.0, 440.0, 124.0, true);
+        let times: Vec<f64> = (0..180).map(|i| f64::from(i) * 60.0 / 124.0).collect();
+        let input = PhraseInput::new(&beat_features(&samples, RATE, &times), 0);
+        let (search, label) = (PhraseSettings::default(), LabelSettings::default());
+        let found = phrases(&input, times.len(), &search, &label, Style::from_beats(times.iter().copied()));
+        let mut starts = vec![0];
+        starts.extend(phrase_beats(&input, &search));
+        let labels = label_phrases(&input, &starts, times.len(), &label);
+        let plain: Vec<_> = starts.into_iter().zip(labels).collect();
+        assert_eq!(found.iter().map(|p| (p.start, p.label)).collect::<Vec<_>>(), plain);
+    }
 
     /// Stereo test signal: `seconds` of silence, then a sine at `hz` with a
     /// short bass thump on every beat of `bpm`.

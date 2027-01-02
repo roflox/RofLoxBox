@@ -6,6 +6,16 @@
 # A release that isn't in one shows in English.
 
 [[version]]
+number = 56
+items = [
+    "Sections, cues and grids changed on a USB stick's track are saved on the stick",
+    "Library: played tracks are green; Shift + up or down selects several tracks",
+    "Your sections show as phrases in rekordbox, after the next save into it",
+    "New layout preset B2B; waveforms in the decks stay high when the library is made higher",
+    "Drum & bass tracks get a build-up before the first drop, and verses",
+]
+
+[[version]]
 number = 55
 items = [
     "EXPORT, a layout for preparing tracks, with one deck or two: Layout presets",

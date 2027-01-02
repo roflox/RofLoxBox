@@ -13,6 +13,7 @@ pub struct SetupChoices {
     language: String,
     four_decks: bool,
     layouts: [crate::layout::DeckLayout; 2],
+    presets_used: [String; 2],
     view: crate::layout::ViewSettings,
     skin: crate::skin::Skin,
     corners: crate::skin::Corners,
@@ -80,6 +81,10 @@ pub struct Config {
     pub deck_rows: bool,
     #[serde(default = "yes")]
     pub show_waveform_settings: bool,
+    /// The whole-track waveform in the decks keeps its height where there is
+    /// little room.
+    #[serde(default = "yes")]
+    pub keep_overview: bool,
     #[serde(default = "yes")]
     pub show_waveforms: bool,
     #[serde(default = "yes")]
@@ -149,6 +154,20 @@ pub struct Config {
     /// Built-in layouts in use got the beat grid button they came without.
     #[serde(default)]
     pub grid_button_added: bool,
+    /// The "Advanced" preset in use got the same buttons for two and four
+    /// decks.
+    #[serde(default)]
+    pub advanced_renewed: bool,
+    /// The layout presets chosen for two and for four decks (by
+    /// [`crate::layout::LayoutPreset::key`]); empty: none known.
+    #[serde(default)]
+    pub presets_used: [String; 2],
+    /// What changing the number of decks last put in `layout_two` and
+    /// `layout_four`: while it is unchanged there, it is replaced again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_two: Option<crate::layout::DeckLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_four: Option<crate::layout::DeckLayout>,
     /// The EXPORT view is on, with 1 or 2 decks; 0: another view.
     #[serde(default)]
     pub export_decks: u8,
@@ -747,6 +766,13 @@ impl DeckSplit {
         }
     }
 
+    /// The same, as their channels are from left to right in `order`.
+    pub fn decks_in(self, order: [usize; 4], dj: usize) -> [usize; 2] {
+        let mut decks = self.decks(dj);
+        decks.sort_by_key(|&deck| order.iter().position(|&ch| ch == deck + 1));
+        decks
+    }
+
     pub fn has_crossfaders(self) -> bool {
         self == Self::Rows
     }
@@ -760,6 +786,10 @@ fn default_library_sides() -> [usize; 2] {
 fn default_channel_order() -> [usize; 4] {
     [3, 1, 2, 4]
 }
+
+/// The orders of four channels to choose from: as the decks are on screen,
+/// and by number.
+pub const CHANNEL_ORDERS: [[usize; 4]; 2] = [[3, 1, 2, 4], [1, 2, 3, 4]];
 
 fn default_grid_strength() -> f32 {
     1.0
@@ -780,15 +810,7 @@ impl Config {
     /// left to right: the controller's left side works the left one, so its
     /// faders move the way the ones on screen do.
     pub fn dj_decks(&self, dj: usize) -> [usize; 2] {
-        self.dj_decks_split(self.deck_split, dj)
-    }
-
-    /// [`Self::dj_decks`], were the decks split like `split`.
-    pub fn dj_decks_split(&self, split: DeckSplit, dj: usize) -> [usize; 2] {
-        let place = |deck: usize| self.channel_order.iter().position(|&ch| ch == deck + 1);
-        let mut decks = split.decks(dj);
-        decks.sort_by_key(|&deck| place(deck));
-        decks
+        self.deck_split.decks_in(self.channel_order, dj)
     }
 
     /// Whether the crossfader works, as it does unless two DJs split the
@@ -821,6 +843,7 @@ impl Default for Config {
             vertical_waveforms: false,
             deck_rows: false,
             show_waveform_settings: false,
+            keep_overview: true,
             show_waveforms: true,
             show_mixer: true,
             show_library: true,
@@ -845,6 +868,10 @@ impl Default for Config {
             layout_four: crate::layout::DeckLayout::simple(),
             buttons_shared: true,
             grid_button_added: true,
+            advanced_renewed: true,
+            presets_used: ["simple", "simple"].map(str::to_owned),
+            given_two: None,
+            given_four: None,
             export_decks: 0,
             layout_export: export_layouts(),
             before_export: None,
@@ -928,6 +955,10 @@ impl Config {
             config.layout_four.add_grid_button(true);
         }
         config.share_buttons();
+        if !std::mem::replace(&mut config.advanced_renewed, true) {
+            config.layout_two.renew_advanced();
+            config.layout_four.renew_advanced();
+        }
         // (Saved before the waveform had a place in them.)
         if !config.layout_export.iter().all(|l| l.has(crate::layout::Section::Waveform)) {
             config.layout_export = export_layouts();
@@ -1021,6 +1052,7 @@ impl Config {
             language: self.prefs.language.clone(),
             four_decks: self.four_decks,
             layouts: [self.layout_two.clone(), self.layout_four.clone()],
+            presets_used: self.presets_used.clone(),
             view: self.view(),
             skin: self.prefs.chosen_skin(),
             corners: self.prefs.corners,
@@ -1035,6 +1067,7 @@ impl Config {
         self.prefs.language = before.language;
         self.four_decks = before.four_decks;
         [self.layout_two, self.layout_four] = before.layouts;
+        self.presets_used = before.presets_used;
         self.set_view(before.view);
         self.prefs.choose_skin(before.skin);
         self.prefs.corners = before.corners;
