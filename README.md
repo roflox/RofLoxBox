@@ -178,8 +178,9 @@ saves it as a file for others, **Import a skin…** adds one you got.
   Phaser, Trans, Filter, …) on a channel, the master or the sampler, with
   TAP and Release FX. The depth knob is wet/dry: 0% leaves the sound alone,
   50% is half each, 100% is only the effect.
-- On a Mac, the update button downloads a new release, checks it, puts it in
-  place and restarts with the same tracks loaded.
+- The update button downloads a new release, checks it, puts it in place and
+  restarts with the same tracks loaded (an installed Windows copy runs the new
+  installer).
 - An 8-slot sampler playing the first eight audio files in the `samples`
   folder next to the settings.
 

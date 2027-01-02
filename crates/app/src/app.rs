@@ -1984,10 +1984,14 @@ impl RofLoxBoxApp {
             self.save_restart_state();
         }
         // An installed update is opened by its own helper.
-        if self.restart && !self.update.installed() {
-            start_again();
+        if self.restart && !self.update.installed()
+            && let Ok(exe) = std::env::current_exe()
+        {
+            start_again(exe);
         }
-        self.update.relaunch();
+        if let Some(program) = self.update.relaunch() {
+            start_again(program);
+        }
         exit_now();
     }
 
@@ -2005,8 +2009,7 @@ impl RofLoxBoxApp {
 
 /// Starts this program again, with its arguments; one-run choices (the
 /// drawing engine, closing by itself) are left out.
-fn start_again() {
-    let Ok(exe) = std::env::current_exe() else { return };
+fn start_again(exe: std::path::PathBuf) {
     let mut command = std::process::Command::new(exe);
     command
         .args(std::env::args_os().skip(1))
